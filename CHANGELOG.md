@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.1-beta.1 - 2026-12-19
 
 - Builds: baked lights were drawn twice in players (in the lightmap and again in realtime), because a player reads which
   lights are baked from Unity's own lighting data, which AnyBake does not write. The AnyBake Storage now stores it and
