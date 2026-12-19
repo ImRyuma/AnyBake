@@ -9,6 +9,8 @@
 - VRChat worlds (and any build that strips AnyBake's components) lost their lightmaps since additive scene support: the
   storage removed its lightmaps when the build stripped it, before Unity saved the scene. It now leaves them while a
   player is built; such a player matches the editor pixel for pixel again.
+- Light probes moved, added or removed after a first bake are picked up: the probe set is placed again when it no
+  longer matches the probe groups (before, the old positions were baked until Unity's baked data was cleared).
 
 ## 0.3.0-beta.1 - 2026-12-19
 
