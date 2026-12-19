@@ -1619,6 +1619,8 @@ namespace AnyBake
                 string path = outDir + "/ReflectionProbe-" + i + ".exr";
                 if (Lightmapping.BakeReflectionProbe(reflection[i], path)) reflectionTex[i] = AssetDatabase.LoadAssetAtPath<Texture>(path);
             }
+            store.lights = bakedLights.ToArray();
+            store.lightOutputs = outputs.Select(o => new Vector4((int)o.lightmapBakeType, (int)o.mixedLightingMode, o.occlusionMaskChannel, o.probeOcclusionLightIndex)).ToArray();
             store.reflectionProbes = reflection;
             store.reflectionTextures = reflectionTex;
             store.Apply();

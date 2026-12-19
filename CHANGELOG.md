@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Builds: baked lights were drawn twice in players (in the lightmap and again in realtime), because a player reads which
+  lights are baked from Unity's own lighting data, which AnyBake does not write. The AnyBake Storage now stores it and
+  sets it when the scene loads: a Windows player of a test scene now matches the editor pixel for pixel (it was 33%
+  brighter). Static batching was checked to work as is.
+- VRChat worlds (and any build that strips AnyBake's components) lost their lightmaps since additive scene support: the
+  storage removed its lightmaps when the build stripped it, before Unity saved the scene. It now leaves them while a
+  player is built; such a player matches the editor pixel for pixel again.
 - Light probes moved, added or removed after a first bake are picked up: the probe set is placed again when it no
   longer matches the probe groups (before, the old positions were baked until Unity's baked data was cleared).
 
