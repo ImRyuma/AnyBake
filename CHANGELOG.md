@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Light probes moved, added or removed after a first bake are picked up: the probe set is placed again when it no
+  longer matches the probe groups (before, the old positions were baked until Unity's baked data was cleared).
+
 ## 0.3.0-beta.1 - 2026-12-19
 
 First public beta. Licensed under the GNU GPL 3.0 with a runtime exception: games can ship AnyBake's runtime files and

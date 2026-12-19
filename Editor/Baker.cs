@@ -564,11 +564,20 @@ namespace AnyBake
 
         // Unity has no API to create the set of light probes a scene uses; only its own bake does. When the scene has probe
         // groups but no such set yet, run that bake once at its cheapest settings (only to place the probes), then fill it.
-        // shortcut: an existing set is reused as is, upgrade to rebuild it when probes were moved since (until then: clear Unity's baked data).
+        // A set whose probes no longer match the probe groups (probes moved, added or removed since) is placed again.
         static void EnsureProbeSet()
         {
             var set = LightmapSettings.lightProbes;
-            if ((set && set.count > 0) || All<LightProbeGroup>().Length == 0) return;
+            var groups = All<LightProbeGroup>().Where(g => g.isActiveAndEnabled).ToArray();
+            if (groups.Length == 0) return;
+            if (set && set.count > 0)
+            {
+                // to the centimetre: a probe landing on a rounding edge only costs one needless placement
+                Func<Vector3, Vector3Int> cm = q => Vector3Int.RoundToInt(q * 100);
+                var want = new HashSet<Vector3Int>(groups.SelectMany(g => g.probePositions.Select(q => cm(g.transform.TransformPoint(q)))));
+                if (want.SetEquals(set.positions.Select(cm))) return;
+                Debug.Log("AnyBake: light probes were moved since they were placed: placing them again.");
+            }
 #if UNITY_2020_1_OR_NEWER
             CheapUnityBake();
 #else

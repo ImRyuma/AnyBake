@@ -154,6 +154,14 @@ namespace AnyBake
                         int k = Array.FindIndex(set.positions, q => (q - new Vector3(3, 0.5f, 2)).sqrMagnitude < 1e-4f);
                         set.bakedProbes[k].Evaluate(new[] { Vector3.up }, inside);
                         Check(inside[0].r > 0.8f, "probe inside geometry takes its open neighbours' light instead of black (" + inside[0].r + ")");
+                        if (!hw)
+                        {
+                            var placed = group.probePositions;
+                            group.probePositions = placed.Concat(new[] { new Vector3(-2, 2, -3) }).ToArray();
+                            Baker.Bake(s);
+                            Check(Array.Exists(LightmapSettings.lightProbes.positions, q => (q - new Vector3(-2, 2, -3)).sqrMagnitude < 1e-4f), "a probe added after the first bake is placed and baked");
+                            group.probePositions = placed;
+                        }
                     }
                     // Soft shadows: a 20 degree shadow angle must blur the edge of the cube's shadow (hard, this spot is fully lit).
                     light.shadowAngle = 20; s.samples = 256;
