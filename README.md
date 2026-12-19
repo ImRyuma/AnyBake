@@ -83,7 +83,7 @@ global one), the way Bakery's shaders do:
   renderers inside it, and moving objects that carry an **AnyBake Volume Receiver** (as Bakery's volume trigger).
 - Builds: the AnyBake Storage component applies the lightmaps and tells Unity which lights are baked when the scene
   loads, so a player looks the same as the editor, with or without static batching (Windows builds of a test scene,
-  2022.3 and 6000.0, built-in pipeline and URP: identical pixels).
+  2021.3, 2022.3 and 6000.0, built-in pipeline and URP: identical pixels).
 - VRChat worlds: VRChat strips scripts it does not know, AnyBake's included. Lightmaps and baked lights still work: the
   scene is saved into the build as AnyBake left it in the editor (a Windows player with AnyBake's components removed
   while building matches the editor pixel for pixel, with and without light probes, 2022.3; 6000.0 without). Volumes are bound by
