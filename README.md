@@ -81,8 +81,13 @@ global one), the way Bakery's shaders do:
   Bakery volumes (common in VRChat worlds) light by them per pixel; your own shaders can read them too (see below).
   Voxels buried in geometry take their open neighbours' light. A global volume lights everything; a local one, the
   renderers inside it, and moving objects that carry an **AnyBake Volume Receiver** (as Bakery's volume trigger).
-- VRChat worlds: VRChat strips scripts it does not know, AnyBake's included. Lightmaps still work (a player build with
-  AnyBake's components removed keeps its lightmaps and bindings, tested). Volumes are bound by script, so press
+- Builds: the AnyBake Storage component applies the lightmaps and tells Unity which lights are baked when the scene
+  loads, so a player looks the same as the editor, with or without static batching (Windows builds of a test scene,
+  2021.3, 2022.3 and 6000.0, built-in pipeline and URP: identical pixels).
+- VRChat worlds: VRChat strips scripts it does not know, AnyBake's included. Lightmaps and baked lights still work: the
+  scene is saved into the build as AnyBake left it in the editor (a Windows player with AnyBake's components removed
+  while building matches the editor pixel for pixel, with and without light probes, 2022.3; 6000.0 without). Volumes are bound by
+  script, so press
   **Assign To Materials** on the volume: it writes the volume into the materials it lights, as Bakery's "Assign volume"
   does, and later bakes keep those materials up to date.
 - Baked reflection probes are rendered again after the lightmaps (Unity's Generate Lighting does the same), so shiny
@@ -165,7 +170,7 @@ Each one is marked with a `shortcut:` comment in the code.
 - One atlas rectangle per renderer (the bounding box of its lightmap UVs, packed tightly but never rotated), no per-chart repacking.
 - Directional lightmaps fall back to plain lighting on texels where differently oriented faces touch (small objects).
 - Scenes baked separately can be loaded additively; baking several open scenes at once puts them in one bake whose
-  storage lives in one scene. Static batching in builds is not handled.
+  storage lives in one scene.
 - Assumes a Linear color space project.
 - Hardware ray tracing is DX12 only (no Vulkan RT / Metal yet) and needs Unity 2021.2+.
 
