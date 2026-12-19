@@ -1,0 +1,421 @@
+// Shared by AnyBake.compute (software BVH) and AnyBakeRT.raytrace (hardware ray tracing).
+
+// Layouts must match Bvh.cs / Baker.cs.
+struct Node { float3 mn; int leftFirst; float3 mx; int count; };
+struct Tri { float4 v0, e1, e2; };
+#include "AnyBakeMat.hlsl"
+// pos.w: 0 directional (pos.xyz = direction to light), 1 point, 2 spot, 3 rectangle, 4 disc (pos.xyz = center). color.w: range.
+// dir: forward + cos(outer) for spots, forward + area for rectangles and discs. flags.x: 1 = bake direct light, flags.y: cos(inner).
+// u, v: rectangle half-extent axes (disc: radius axes). Other lights: u.w = shadow softness. ind: color for bounced light (Indirect Multiplier),
+// ind.w: shadowmask channel of a mixed light (-1: none).
+struct Light { float4 pos, color, dir, flags, u, v, ind; };
+
+#ifdef ANYBAKE_RT
+struct Payload { float t; int prim; float2 bary; };
+RaytracingAccelerationStructure _Scene;
+#else
+StructuredBuffer<Node> _Nodes;
+#endif
+StructuredBuffer<Tri> _Tris;
+StructuredBuffer<Light> _Lights;
+StructuredBuffer<float2> _Emit; // emissive triangles: (triangle, running sum of their chance to be picked)
+int _EmitCount;
+Texture2D<float4> _Pos, _Nrm;
+RWTexture2D<float4> _Accum, _Direct; // bounced light (sum, sample count); light straight from the lamps (sum, back-face hits)
+RWTexture2D<float4> _DirAcc;         // directions light arrives from, weighted by brightness (sum, total weight)
+RWTexture2D<float4> _Mask;           // shadowmask: how much of each mixed light's channel reaches the texel (sum)
+static float4 gMask;                 // Direct() adds the visibility of shadowmask lights here
+TextureCube<float4> _SkyCube;
+int _LightCount, _Samples, _Bounces;
+int _Probe; // 1: texels are light probe samples, see BakeTexel
+float4 _SkyTop, _SkyMid, _SkyBot; // gradient sky; _SkyTop.a = skybox intensity
+int _UseSkyCube;
+float4 _GI; // x: indirect intensity, y: 1 / albedo boost (Unity's Lighting settings of the same names)
+
+#define MISS 1e30
+
+uint Pcg(inout uint s)
+{
+    s = s * 747796405u + 2891336453u;
+    uint w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
+    return (w >> 22u) ^ w;
+}
+float Rnd(inout uint s) { return Pcg(s) * (1.0 / 4294967296.0); }
+
+float3 Sphere(inout uint s) // random point on the unit sphere
+{
+    float a = 6.2831853 * Rnd(s), z = 2 * Rnd(s) - 1, r = sqrt(max(0, 1 - z * z));
+    return float3(r * cos(a), r * sin(a), z);
+}
+
+float3 CosDir(float3 n, inout uint s)
+{
+    float3 v = n + Sphere(s);
+    return dot(v, v) < 1e-8 ? n : normalize(v);
+}
+
+#ifdef ANYBAKE_RT
+// Hardware path (DXR). The closest-hit shader lives in AnyBakeHit.shader, the miss shader in AnyBakeRT.raytrace.
+int Hit(float3 o, float3 d, inout float t, bool any, out float2 bary)
+{
+    RayDesc r;
+    r.Origin = o; r.Direction = d; r.TMin = 0; r.TMax = t;
+    Payload p;
+    p.t = t; p.prim = 0; p.bary = 0; // shadow rays skip the hit shader, so a hit leaves prim >= 0
+    uint flags = 0; // opaque triangles are marked so in the acceleration structure, cutout ones run the any-hit shader
+    if (any) flags |= RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER;
+    TraceRay(_Scene, flags, 0xFF, 0, 1, 0, r, p);
+    if (p.prim >= 0) t = p.t;
+    bary = p.bary;
+    return p.prim;
+}
+#else
+#define STACK 48
+float Slab(float3 o, float3 inv, float3 mn, float3 mx, float tmax)
+{
+    float3 t0 = (mn - o) * inv, t1 = (mx - o) * inv;
+    float3 a = min(t0, t1), b = max(t0, t1);
+    float tn = max(max(a.x, a.y), max(a.z, 0)), tf = min(min(b.x, b.y), min(b.z, tmax));
+    return tn <= tf ? tn : MISS;
+}
+
+bool TriHit(Tri t, float3 o, float3 d, inout float tmax, inout float2 bary)
+{
+    float3 p = cross(d, t.e2.xyz);
+    float det = dot(t.e1.xyz, p);
+    if (abs(det) < 1e-12) return false;
+    float inv = 1 / det;
+    float3 s = o - t.v0.xyz;
+    float u = dot(s, p) * inv;
+    if (u < 0 || u > 1) return false;
+    float3 q = cross(s, t.e1.xyz);
+    float v = dot(d, q) * inv;
+    if (v < 0 || u + v > 1) return false;
+    float tt = dot(t.e2.xyz, q) * inv;
+    if (tt <= 0 || tt >= tmax) return false;
+    tmax = tt;
+    bary = float2(u, v);
+    return true;
+}
+
+// Returns the hit triangle slot or -1; t is shortened to the hit distance. Two-sided.
+int Hit(float3 o, float3 d, inout float t, bool any, out float2 bary)
+{
+    bary = 0;
+    d = float3(abs(d.x) < 1e-9 ? 1e-9 : d.x, abs(d.y) < 1e-9 ? 1e-9 : d.y, abs(d.z) < 1e-9 ? 1e-9 : d.z);
+    float3 inv = 1 / d;
+    int stack[STACK];
+    int sp = 0, node = 0, hit = -1;
+    if (Slab(o, inv, _Nodes[0].mn, _Nodes[0].mx, t) >= MISS) return -1;
+    while (true)
+    {
+        Node n = _Nodes[node];
+        if (n.count > 0)
+        {
+            for (int i = 0; i < n.count; i++)
+            {
+                float tt = t;
+                float2 bb = 0;
+                if (TriHit(_Tris[n.leftFirst + i], o, d, tt, bb) && !Cut(n.leftFirst + i, bb))
+                {
+                    t = tt; bary = bb;
+                    hit = n.leftFirst + i;
+                    if (any) return hit;
+                }
+            }
+        }
+        else
+        {
+            int na = n.leftFirst, nb = na + 1;
+            float ta = Slab(o, inv, _Nodes[na].mn, _Nodes[na].mx, t);
+            float tb = Slab(o, inv, _Nodes[nb].mn, _Nodes[nb].mx, t);
+            if (tb < ta) { int ni = na; na = nb; nb = ni; float tf = ta; ta = tb; tb = tf; }
+            if (ta < MISS)
+            {
+                if (tb < MISS && sp < STACK) stack[sp++] = nb;
+                node = na;
+                continue;
+            }
+        }
+        if (sp == 0) break;
+        node = stack[--sp];
+    }
+    return hit;
+}
+
+#endif
+
+float3 Sky(float3 d)
+{
+    if (_UseSkyCube) return _SkyCube.SampleLevel(sampler_linear_repeat, d, 0).rgb * _SkyTop.a;
+    return d.y > 0 ? lerp(_SkyMid.rgb, _SkyTop.rgb, d.y) : lerp(_SkyMid.rgb, _SkyBot.rgb, -d.y);
+}
+
+// Part of the way (r in -0.5..0.5, the sign picks the side) along the surface to the next lightmap texel on axis d.
+// 0 across a chart edge, so the result stays on the surface instead of poking through a wall that meets it there.
+float3 TexelStep(uint2 id, int2 d, float r, float3 P, float3 N)
+{
+    int2 q = int2(id) + (r < 0 ? -d : d);
+    float4 Q = _Pos[q];
+    float3 n = _Nrm[q].xyz, v = Q.xyz - P;
+    bool same = Q.w != 0 && dot(n, n) > 0.25 && dot(normalize(n), N) > 0.9 && abs(dot(v, N)) < 0.2 * length(v);
+    return same ? v * abs(r) : 0;
+}
+
+// Lightmap-space lighting: the value a white diffuse surface would show.
+float Lum(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
+
+// wdir collects where the light comes from: direction * brightness, total brightness.
+// Unity's baked spot cone in the built-in pipeline at angle fractions 0.76, 0.77 ... 1.0 of the half angle (measured).
+static const float SpotCurve[25] = { 1.000, 0.999, 0.998, 0.995, 0.990, 0.980, 0.966, 0.946, 0.915, 0.878, 0.830, 0.769, 0.701,
+    0.626, 0.541, 0.458, 0.373, 0.294, 0.222, 0.159, 0.109, 0.071, 0.040, 0.011, 0.000 };
+
+// A point spread evenly over the solid angle a rectangle (corner, edges ex and ey at right angles) covers from p; returns
+// that solid angle. Urena, Fajardo and King 2013, "An Area-Preserving Parametrization for Spherical Rectangles", as in pbrt-v4.
+float SphericalRect(float3 p, float3 corner, float3 ex, float3 ey, float2 r, out float3 x)
+{
+    float exl = length(ex), eyl = length(ey);
+    float3 X = ex / exl, Y = ey / eyl, Z = cross(X, Y), d = corner - p;
+    float x0 = dot(d, X), y0 = dot(d, Y), z0 = dot(d, Z);
+    if (z0 > 0) { Z = -Z; z0 = -z0; }
+    float x1 = x0 + exl, y1 = y0 + eyl;
+    float3 v00 = float3(x0, y0, z0), v01 = float3(x0, y1, z0), v10 = float3(x1, y0, z0), v11 = float3(x1, y1, z0);
+    float3 n0 = normalize(cross(v00, v10)), n1 = normalize(cross(v10, v11)), n2 = normalize(cross(v11, v01)), n3 = normalize(cross(v01, v00));
+    float g0 = acos(clamp(-dot(n0, n1), -1, 1)), g1 = acos(clamp(-dot(n1, n2), -1, 1));
+    float g2 = acos(clamp(-dot(n2, n3), -1, 1)), g3 = acos(clamp(-dot(n3, n0), -1, 1));
+    float au = r.x * (g0 + g1 - 6.2831853) + (r.x - 1) * (g2 + g3);
+    float fu = (cos(au) * n0.z - n2.z) / sin(au);
+    float cu = clamp((fu >= 0 ? 1 : -1) / sqrt(fu * fu + n0.z * n0.z), -0.99999, 0.99999);
+    float xu = clamp(-(cu * z0) / sqrt(max(1 - cu * cu, 1e-12)), x0, x1);
+    float dd = sqrt(xu * xu + z0 * z0);
+    float h0 = y0 / sqrt(dd * dd + y0 * y0), h1 = y1 / sqrt(dd * dd + y1 * y1);
+    float hv = h0 + r.y * (h1 - h0), hv2 = hv * hv;
+    float yv = hv2 < 1 - 1e-6 ? hv * dd / sqrt(1 - hv2) : y1;
+    x = p + X * xu + Y * yv + Z * z0;
+    return g0 + g1 + g2 + g3 - 6.2831853;
+}
+
+float3 Direct(float3 p, float3 n, bool first, int from, int to, inout uint rng, inout float4 wdir)
+{
+    float3 sum = 0;
+    for (int i = from; i < to; i++)
+    {
+        Light l = _Lights[i];
+        bool maskOnly = first && l.flags.x == 0; // mixed light: direct stays realtime, only its shadowmask is baked
+        if (maskOnly && l.ind.w < 0) continue;
+        // u.w: Unity's baked shadow radius (directional: tan of half the shadow angle). A random point on that sphere
+        // stands in for the light, which gives soft shadow edges.
+        float3 L = l.pos.xyz, c = first ? l.color.rgb : l.ind.rgb;
+        float dist = MISS;
+        if (l.pos.w > 2)
+        {
+            // As in Unity's bake: no falloff to the range, a hard cut where the centre is farther than color.w (range + half diagonal).
+            float3 pc = l.pos.xyz - p;
+            if (dot(pc, pc) > l.color.w * l.color.w) continue;
+            // One random point on the rectangle (or disc, uniform over its area) per call; one-sided emitter.
+            float2 s = float2(2 * Rnd(rng) - 1, 2 * Rnd(rng) - 1);
+            float3 x;
+            // A rectangle seen from close by is sampled over the solid angle it covers: no noise from its distance falloff
+            // (a point under a big panel was 46% noisy texel to texel at 256 samples). Small or far: uniform over its area.
+            // A disc samples its bounding square that way and drops points outside it (shadowmask visibility excepted,
+            // which a dropped point would lower).
+            // Only lights that look big from here (area over squared distance above 0.2, also seen edge-on): elsewhere area
+            // sampling is already quiet. With the branch, HordeVR bakes as fast as before (90 s; 130 s when it always ran).
+            float omega = 0;
+            [branch] if (!maskOnly && l.dir.w > 0.2 * dot(pc, pc) && dot(-pc, l.dir.xyz) > 0) // HLSL's ?: would run it always
+                omega = SphericalRect(p, l.pos.xyz - l.u.xyz - l.v.xyz, 2 * l.u.xyz, 2 * l.v.xyz, s * 0.5 + 0.5, x);
+            bool solid = omega > 0.01; // also false for NaN
+            if (solid && l.pos.w > 3)
+            {
+                float3 q = x - l.pos.xyz;
+                float a = dot(q, l.u.xyz) / dot(l.u.xyz, l.u.xyz), b = dot(q, l.v.xyz) / dot(l.v.xyz, l.v.xyz);
+                if (a * a + b * b > 1) continue;
+            }
+            if (!solid)
+            {
+                if (l.pos.w > 3) { float a = 6.2831853 * s.y; s = sqrt(s.x * 0.5 + 0.5) * float2(cos(a), sin(a)); }
+                x = l.pos.xyz + l.u.xyz * s.x + l.v.xyz * s.y;
+            }
+            float3 v = x - p;
+            float d2 = dot(v, v);
+            dist = sqrt(d2);
+            L = v / max(dist, 1e-6);
+            float cosL = dot(-L, l.dir.xyz);
+            if (cosL <= 0) continue;
+            c *= solid ? omega / 3.14159265 : cosL * l.dir.w / (3.14159265 * max(d2, 1e-4));
+        }
+        else if (l.pos.w > 0)
+        {
+            float3 v = l.pos.xyz - p;
+            if (dot(v, v) > l.color.w * l.color.w) continue; // out of range: skip before spending random numbers
+            if (l.u.w > 0) v += l.u.w * Sphere(rng);
+            float d2 = dot(v, v);
+            dist = sqrt(d2);
+            if (dist > l.color.w) continue;
+            L = v / max(dist, 1e-6);
+            float x2 = d2 / (l.color.w * l.color.w);
+            // Built-in pipeline: Unity's legacy falloff, same as its realtime lights. Else inverse square, faded to the range.
+            c *= l.flags.w > 0 ? saturate((1 - x2) / 0.36) / (1 + 25 * x2) : (1 - x2 * x2) * (1 - x2 * x2) / max(d2, 1e-4);
+            if (l.pos.w > 1) // spot cone as Unity's own bake shapes it
+            {
+                if (l.flags.w > 0)
+                {
+                    // Built-in pipeline: a curve over the angle from the axis as a fraction of the half angle, the same for any
+                    // spot angle (measured on Unity's bake at 20-120 degrees, within 0.03): full light up to 0.76, none at 1.
+                    // shortcut: in the outer 10% of the cone it still runs 5-15% darker than Unity at some heights and ranges
+                    // (the curve also depends on something else), upgrade by finding that second variable.
+                    float f = acos(clamp(dot(-L, l.dir.xyz), -1, 1)) / acos(l.dir.w);
+                    float x = saturate((f - 0.76) / 0.24) * 24;
+                    int k = min((int)x, 23);
+                    c *= lerp(SpotCurve[k], SpotCurve[k + 1], x - k);
+                }
+                else
+                {
+                    float ramp = saturate((dot(-L, l.dir.xyz) - l.dir.w) / (l.flags.y - l.dir.w));
+                    c *= ramp * ramp; // other pipelines: squared ramp between the outer and inner cone (fitted to Unity's bake)
+                }
+            }
+        }
+        else if (l.u.w > 0) L = normalize(L + l.u.w * Sphere(rng));
+        float ndl = dot(n, L);
+        if (ndl <= 0) continue;
+        float t = dist;
+        float2 unused;
+        if (l.flags.z == 0 || Hit(p, L, t, true, unused) < 0) // flags.z: light casts shadows
+        {
+            if (maskOnly) { gMask += float4(l.ind.w == 0, l.ind.w == 1, l.ind.w == 2, l.ind.w == 3); continue; } // no dynamic index: FXC cannot unroll it
+            float w = _Probe ? 1 : ndl; // a probe takes the light itself, not its cosine to the axis: it is placed by direction later
+            sum += c * w;
+            wdir += float4(L, 1) * Lum(c * w);
+        }
+    }
+    return sum;
+}
+
+// Light from glowing surfaces, aimed at directly: one emissive triangle picked by its power, a point evenly over it.
+// Weighed against the bounce ray that could hit the same triangle (balance heuristic), so neither counts it twice.
+float3 Emitted(float3 p, float3 n, inout uint rng)
+{
+    if (_EmitCount == 0) return 0;
+    float r = Rnd(rng);
+    int lo = 0, hi = _EmitCount - 1;
+    while (lo < hi) { int mid = (lo + hi) / 2; if (_Emit[mid].y < r) lo = mid + 1; else hi = mid; }
+    int prim = (int)_Emit[lo].x;
+    Tri tr = _Tris[prim];
+    TriUV tu = _TriUVs[prim];
+    Mat m = _Mats[(int)tu.uv2m.z];
+    float2 b = float2(Rnd(rng), Rnd(rng));
+    if (b.x + b.y > 1) b = 1 - b;
+    float3 v = tr.v0.xyz + tr.e1.xyz * b.x + tr.e2.xyz * b.y - p, cr = cross(tr.e1.xyz, tr.e2.xyz);
+    float d2 = dot(v, v), dist = sqrt(d2), area2 = length(cr);
+    float3 L = v / max(dist, 1e-9);
+    float cosL = -dot(cr, L) / area2, cosN = dot(n, L); // emissive surfaces light their front side only
+    if (cosL <= 0 || cosN <= 0) return 0;
+    float t = dist * 0.999;
+    float2 unused;
+    if (Hit(p, L, t, true, unused) >= 0) return 0;
+    float pl = tu.uv2m.w * 2 / area2 * d2 / cosL, pb = cosN / 3.14159265; // both as densities over directions
+    return m.emission.rgb * _Tex.SampleLevel(sampler_linear_repeat, float3(MatUV(tu, m, b), m.slices.y), 0).rgb * pb / (pl + pb);
+}
+
+void BakeTexel(uint2 id)
+{
+    float4 P = _Pos[id];
+    float4 Nw = _Nrm[id];
+    float3 N = Nw.xyz;
+    if (P.w == 0 || dot(N, N) < 0.25) return;
+    N = normalize(N);
+    float4 acc = _Accum[id];
+    // Seed from the samples already accumulated: every pass gets a new sequence without a per-dispatch uniform.
+    uint pix = id.x + id.y * 8192u, done = (uint)acc.a;
+    uint rng = Pcg(pix) ^ (Pcg(done) * 2654435769u); // hashed, so neighbor texels and passes get unrelated sequences
+    float eps = 1e-4 * max(1, max(abs(P.x), max(abs(P.y), abs(P.z))));
+    float3 p0 = P.xyz + N * eps;
+    float3 sum = 0, dsum = 0;
+    float4 wd = 0, unusedDir = 0, msum = 0;
+    // Light probes reuse this function. A probe texel holds the probe position and a direction: the light arriving from
+    // that direction (first ray goes straight along it), or, with a light number in Nw.w, that one light's direct light.
+    if (_Probe && Nw.w > 0)
+    {
+        // An area light gets one random point per call: close to a big one that is very noisy, so it takes 16 per sample.
+        int reps = _Lights[(int)Nw.w - 1].pos.w > 2 ? 16 : 1;
+        for (int k = 0; k < _Samples * reps; k++) { gMask = 0; dsum += Direct(P.xyz, N, true, (int)Nw.w - 1, (int)Nw.w, rng, wd) / reps; msum += gMask / reps; }
+        _DirAcc[id] = _DirAcc[id] + wd; // where the light came from on average: the probe puts it there, not at the light's centre
+        _Accum[id] = acc + float4(0, 0, 0, _Samples);
+        _Direct[id] = _Direct[id] + float4(dsum, 0);
+        _Mask[id] = _Mask[id] + msum; // a Shadowmask light's visibility from the probe: Unity's probe occlusion
+        return;
+    }
+    float back = 0; // first-bounce rays that hit the back of a surface: the texel is inside or behind geometry
+    for (int s = 0; s < _Samples; s++)
+    {
+        float3 p = p0, n = N, thr = 1;
+        // Direct light is taken at a random spot inside the texel, so shadow edges are anti-aliased. It has far less
+        // noise than bounced light, so every 4th sample is enough (weighted to stand for all of them).
+        if (!_Probe && s % 4 == 0)
+        {
+            float3 pj = p0 + TexelStep(id, int2(1, 0), Rnd(rng) - 0.5, P.xyz, N) + TexelStep(id, int2(0, 1), Rnd(rng) - 0.5, P.xyz, N);
+            // A spot under a wall standing on this texel would be in the wall's shadow: keep the open side's light instead.
+            // Only when the wall's front faces the texel's centre; a back face means the centre itself is buried.
+            float3 pv = pj - p0;
+            float pl = length(pv), pt = pl;
+            float2 pb;
+            int ph = pl > 1e-6 ? Hit(p0, pv / pl, pt, false, pb) : -1;
+            if (ph >= 0 && dot(cross(_Tris[ph].e1.xyz, _Tris[ph].e2.xyz), pv) < 0) pj = p0;
+            float4 wdl = 0;
+            float every = _Samples / (float)((_Samples + 3) / 4);
+            gMask = 0;
+            dsum += Direct(pj, N, true, 0, _LightCount, rng, wdl) * every;
+            msum += gMask * every;
+            wd += wdl * every;
+        }
+        float3 before = sum, d0 = 0;
+        if (!_Probe && _Bounces > 0) sum += Emitted(p, n, rng); // a probe's first ray goes one fixed way: nothing to aim
+        for (int b = 0; b < _Bounces; b++)
+        {
+            float3 d = CosDir(n, rng);
+            if (_Probe && b == 0) d = N;
+            if (b == 0) d0 = d;
+            float t = MISS;
+            float2 bary;
+            int h = Hit(p, d, t, false, bary);
+            if (h < 0) { sum += thr * Sky(d); break; }
+            Tri tr = _Tris[h];
+            TriUV tu = _TriUVs[h];
+            Mat m = _Mats[(int)tu.uv2m.z];
+            float2 uv = MatUV(tu, m, bary);
+            // shortcut: fixed 256px texture slices, upgrade with per-material resolution.
+            float3 albedo = pow(saturate(m.albedo.rgb * _Tex.SampleLevel(sampler_linear_repeat, float3(uv, m.slices.x), 0).rgb + m.slices.w), _GI.y);
+            float3 emission = m.emission.rgb * _Tex.SampleLevel(sampler_linear_repeat, float3(uv, m.slices.y), 0).rgb;
+            float3 gn = normalize(cross(tr.e1.xyz, tr.e2.xyz));
+            if (dot(gn, d) > 0)
+            {
+                gn = -gn;
+                if (b == 0) back++;
+                if (m.emission.w == 0) break; // as in Unity's bake: a back face absorbs, unless its material has Double Sided GI
+            }
+            else // emissive surfaces light their front side only, as in Unity's bake
+            {
+                // Weighed against aiming at this triangle from the last point (Emitted), where that was done.
+                float pb = dot(n, d) / 3.14159265, pl = tu.uv2m.w * 2 / length(cross(tr.e1.xyz, tr.e2.xyz)) * t * t / -dot(gn, d);
+                sum += thr * emission * (_Probe && b == 0 || tu.uv2m.w == 0 ? 1 : pb / (pb + pl));
+            }
+            thr *= albedo;
+            p = p + d * t + gn * eps;
+            n = gn;
+            sum += thr * Direct(p, n, false, 0, _LightCount, rng, unusedDir);
+            if (b + 1 < _Bounces) sum += thr * Emitted(p, n, rng); // only where a next bounce ray could also find it
+        }
+        if (_Probe && _Bounces == 0) // no bounce still needs the first ray: it tells whether the probe sits inside geometry
+        {
+            float t = MISS;
+            float2 bary;
+            int h = Hit(p, N, t, false, bary);
+            if (h >= 0 && dot(cross(_Tris[h].e1.xyz, _Tris[h].e2.xyz), N) > 0) back++;
+        }
+        wd += float4(d0, 1) * Lum(sum - before); // bounced light arrives along the first ray
+    }
+    if (!_Probe) { _DirAcc[id] = _DirAcc[id] + wd; _Mask[id] = _Mask[id] + msum; }
+    _Accum[id] = acc + float4(sum * _GI.x, _Samples);
+    _Direct[id] = _Direct[id] + float4(dsum, back);
+}

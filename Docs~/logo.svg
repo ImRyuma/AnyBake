@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 44 44" width="256" height="256">
+  <title>AnyBake</title>
+  <rect x="2.5" y="2.5" width="9" height="9" rx="1.5" fill="#FFE6B0"/>
+  <rect x="12.5" y="2.5" width="9" height="9" rx="1.5" fill="#FAC775"/>
+  <rect x="22.5" y="2.5" width="9" height="9" rx="1.5" fill="#F5B04A"/>
+  <rect x="32.5" y="2.5" width="9" height="9" rx="1.5" fill="#EF9F27"/>
+  <rect x="2.5" y="12.5" width="9" height="9" rx="1.5" fill="#FAC775"/>
+  <rect x="12.5" y="12.5" width="9" height="9" rx="1.5" fill="#F5B04A"/>
+  <rect x="22.5" y="12.5" width="9" height="9" rx="1.5" fill="#EF9F27"/>
+  <rect x="32.5" y="12.5" width="9" height="9" rx="1.5" fill="#D4881E"/>
+  <rect x="2.5" y="22.5" width="9" height="9" rx="1.5" fill="#F5B04A"/>
+  <rect x="12.5" y="22.5" width="9" height="9" rx="1.5" fill="#EF9F27"/>
+  <rect x="22.5" y="22.5" width="9" height="9" rx="1.5" fill="#D4881E"/>
+  <rect x="32.5" y="22.5" width="9" height="9" rx="1.5" fill="#BA7517"/>
+  <rect x="2.5" y="32.5" width="9" height="9" rx="1.5" fill="#EF9F27"/>
+  <rect x="12.5" y="32.5" width="9" height="9" rx="1.5" fill="#D4881E"/>
+  <rect x="22.5" y="32.5" width="9" height="9" rx="1.5" fill="#BA7517"/>
+  <rect x="32.5" y="32.5" width="9" height="9" rx="1.5" fill="#985F11"/>
+</svg>

@@ -1,0 +1,309 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using UnityEditor;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+using UnityEngine.Rendering;
+
+namespace AnyBake
+{
+    public class BakeWindow : EditorWindow
+    {
+        public enum Mode { Simple, Advanced, Expert }
+
+        public BakeSettings settings = new BakeSettings();
+        public bool checkDetails;
+        public Mode mode;
+
+        static readonly int[] Sizes = { 256, 512, 1024, 2048, 4096 };
+        static readonly string[] SizeNames = { "256", "512", "1024", "2048", "4096" };
+        static readonly int[] TexSizes = { 64, 128, 256, 512, 1024 };
+        static readonly string[] TexSizeNames = { "64", "128", "256", "512", "1024" };
+        // Quality presets: samples and bounces. Any other pair shows as Custom.
+        static readonly string[] Qualities = { "Preview", "Standard", "High", "Custom" };
+        static readonly int[] PresetSamples = { 64, 256, 1024 }, PresetBounces = { 2, 3, 4 };
+        // Detail presets: texels per unit. Any other value shows as Custom.
+        static readonly string[] Details = { "Low", "Medium", "High", "Very High", "Custom" };
+        static readonly float[] PresetTexels = { 5, 10, 20, 40 };
+        static readonly string[] CompressionNames = { "None", "Low Quality", "Normal Quality", "High Quality" };
+        static readonly LightmapCompression[] Compressions = { LightmapCompression.None, LightmapCompression.LowQuality, LightmapCompression.NormalQuality, LightmapCompression.HighQuality };
+
+        static GUIStyle titleStyle, sub, bakeButton;
+        Vector2 scroll;
+
+        [MenuItem("Tools/AnyBake")]
+        static void Open() { GetWindow<BakeWindow>("AnyBake").minSize = new Vector2(340, 260); }
+
+        // System check: a prompt before the first run, then one status line with a Re-run button and the details on demand.
+        void CheckGUI()
+        {
+            if (!SystemCheck.Done)
+            {
+                EditorGUILayout.HelpBox("AnyBake checks this computer once before the first bake: GPU, memory, and a tiny test bake. It takes a few seconds.", MessageType.Info);
+                if (GUILayout.Button("Check This Computer")) { SystemCheck.Run(true); GUIUtility.ExitGUI(); }
+                return;
+            }
+            var all = SystemCheck.Items;
+            bool fail = !SystemCheck.Passed, warn = all.Exists(i => i.level == SystemCheck.Level.Warn);
+            string icon = fail ? "console.erroricon.sml" : warn ? "console.warnicon.sml" : "TestPassed";
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                checkDetails = EditorGUILayout.Foldout(checkDetails || fail, new GUIContent(fail ? " System check failed" : warn ? " System check passed, with warnings" : " System check passed", EditorGUIUtility.IconContent(icon).image), true);
+                if (GUILayout.Button(new GUIContent("Re-run", "Checks this computer again, for example after a driver update."), EditorStyles.miniButton, GUILayout.Width(60))) { SystemCheck.Run(true); GUIUtility.ExitGUI(); }
+            }
+            if (!checkDetails && !fail) return;
+            EditorGUI.indentLevel++;
+            EditorGUIUtility.SetIconSize(new Vector2(14, 14)); // the editor's icons come in different sizes
+            foreach (var i in all)
+            {
+                string itemIcon = i.level == SystemCheck.Level.Fail ? "console.erroricon.sml" : i.level == SystemCheck.Level.Warn ? "console.warnicon.sml" : i.level == SystemCheck.Level.Ok ? "TestPassed" : "console.infoicon.sml";
+                EditorGUILayout.LabelField(new GUIContent(" " + i.text, EditorGUIUtility.IconContent(itemIcon).image), sub);
+            }
+            EditorGUIUtility.SetIconSize(Vector2.zero);
+            EditorGUI.indentLevel--;
+        }
+
+        // What the scene holds, found again when it changes.
+        List<ModelImporter> noUv; // models without lightmap UVs
+        List<Renderer> tinyEmitters; // emissive objects whose glow Unity's bake would drop
+        int noUvOther, lightmapped = -1, bakedLights;
+        bool hasStorage;
+
+        void OnEnable()
+        {
+            titleContent = new GUIContent("AnyBake", AssetDatabase.LoadAssetAtPath<Texture2D>("Packages/com.imryuma.anybake/Editor/AnyBakeIcon.png")); // Unity 6 shows the class name otherwise
+            mode = (Mode)EditorPrefs.GetInt("AnyBake.Mode", 0);
+            EditorApplication.hierarchyChanged += Rescan;
+            EditorSceneManager.activeSceneChangedInEditMode += SceneChanged;
+            LoadSceneSettings();
+        }
+        void OnDisable()
+        {
+            EditorApplication.hierarchyChanged -= Rescan;
+            EditorSceneManager.activeSceneChangedInEditMode -= SceneChanged;
+        }
+        void OnFocus() { Rescan(); }
+        void Rescan() { noUv = null; lightmapped = -1; Repaint(); }
+        void SceneChanged(UnityEngine.SceneManagement.Scene a, UnityEngine.SceneManagement.Scene b) { LoadSceneSettings(); Rescan(); }
+
+        // A baked scene keeps the settings it was baked with: reopen with them.
+        void LoadSceneSettings()
+        {
+            foreach (var store in Baker.All<AnyBakeStorage>())
+                if (!string.IsNullOrEmpty(store.settings)) { JsonUtility.FromJsonOverwrite(store.settings, settings); return; }
+        }
+
+        void Scan()
+        {
+            noUv = Baker.ModelsWithoutLightmapUVs(out noUvOther);
+            tinyEmitters = Baker.TinyEmitters(settings.texelsPerUnit);
+            lightmapped = 0; bakedLights = 0;
+            foreach (var r in Baker.All<MeshRenderer>())
+                if (r.enabled && r.gameObject.activeInHierarchy && r.receiveGI == ReceiveGI.Lightmaps && GameObjectUtility.AreStaticEditorFlagsSet(r.gameObject, StaticEditorFlags.ContributeGI)) lightmapped++;
+            foreach (var t in Baker.All<Terrain>())
+                if (t.enabled && t.gameObject.activeInHierarchy && t.terrainData && GameObjectUtility.AreStaticEditorFlagsSet(t.gameObject, StaticEditorFlags.ContributeGI)) lightmapped++;
+            foreach (var l in Baker.All<Light>())
+                if (l.isActiveAndEnabled && l.lightmapBakeType != LightmapBakeType.Realtime) bakedLights++;
+            hasStorage = Baker.All<AnyBakeStorage>().Length > 0;
+        }
+
+        // Things in the scene that stop a good bake, each with its fix when there is one.
+        void SceneGUI()
+        {
+            if (lightmapped < 0 && Event.current.type == EventType.Layout) Scan();
+            if (lightmapped < 0) return;
+            var scene = EditorSceneManager.GetActiveScene();
+            GUILayout.Label(string.Format("{0} lightmapped object(s), {1} baked or mixed light(s)", lightmapped, bakedLights), sub);
+            if (string.IsNullOrEmpty(scene.path))
+            {
+                EditorGUILayout.HelpBox("Save the scene first: lightmaps are stored next to it.", MessageType.Warning);
+                if (GUILayout.Button("Save Scene")) { EditorSceneManager.SaveScene(scene); Rescan(); GUIUtility.ExitGUI(); }
+            }
+            if (lightmapped == 0)
+                EditorGUILayout.HelpBox("Nothing to bake: mark the objects that should get lightmaps as Static (Contribute GI), with Receive Global Illumination set to Lightmaps.", MessageType.Warning);
+            bool sky = RenderSettings.ambientMode == AmbientMode.Skybox ? RenderSettings.skybox != null
+                : RenderSettings.ambientMode == AmbientMode.Trilight ? RenderSettings.ambientSkyColor.maxColorComponent > 0 || RenderSettings.ambientEquatorColor.maxColorComponent > 0 || RenderSettings.ambientGroundColor.maxColorComponent > 0
+                : RenderSettings.ambientLight.maxColorComponent > 0;
+            if (lightmapped > 0 && bakedLights == 0 && !sky)
+                EditorGUILayout.HelpBox("No light to bake: set lights to Baked or Mixed (Realtime lights are not baked). Emissive materials still bake if their Global Illumination is set to Baked.", MessageType.Info);
+            LightingSettings ls;
+            if (Lightmapping.TryGetLightingSettings(out ls) && ls.autoGenerate)
+            {
+                EditorGUILayout.HelpBox("Unity's Auto Generate lighting is on: Unity will bake on its own and replace AnyBake's lightmaps.", MessageType.Warning);
+                if (GUILayout.Button("Turn Off Auto Generate")) { ls.autoGenerate = false; EditorUtility.SetDirty(ls); }
+            }
+            if (noUv != null && (noUv.Count > 0 || noUvOther > 0))
+            {
+                EditorGUILayout.HelpBox(string.Format("Lightmapped meshes without lightmap UVs: {0} model(s){1}. Their texture UVs are used instead, and those usually overlap.",
+                    noUv.Count, noUvOther > 0 ? " and " + noUvOther + " other mesh(es), to fix in the tool that made them" : ""), MessageType.Warning);
+                if (noUv.Count > 0 && GUILayout.Button("Generate Lightmap UVs (" + noUv.Count + " models)")
+                    && EditorUtility.DisplayDialog("AnyBake", "Turn on 'Generate Lightmap UVs' in the import settings of " + noUv.Count + " models and reimport them?", "Generate", "Cancel"))
+                {
+                    Baker.GenerateLightmapUVs(noUv);
+                    int left = Baker.ModelsWithoutLightmapUVs(out noUvOther).Count;
+                    // Bakery's "Adjust UV padding" import step throws on models holding empty meshes, and the import is then lost.
+                    if (left > 0) EditorUtility.DisplayDialog("AnyBake", left + " model(s) still have no lightmap UVs after the reimport. Check the Console for import errors." +
+                        (Type.GetType("ftModelPostProcessor, Assembly-CSharp-Editor") != null ? " Bakery's 'Adjust UV padding' import step is installed and fails on models that contain empty meshes: remove those meshes, or set Bakery's Asset UV processing to 'Don't change'." : ""), "OK");
+                    Rescan();
+                    GUIUtility.ExitGUI();
+                }
+            }
+            if (tinyEmitters != null && tinyEmitters.Count > 0)
+            {
+                EditorGUILayout.HelpBox(string.Format("{0} emissive object(s) glow on faces smaller than a lightmap texel: Unity's own bake ignores their light, AnyBake keeps it, " +
+                    "so AnyBake's result is brighter near them. To match Unity, set their material's Global Illumination to None; to light the scene with them in Unity too, raise their Scale In Lightmap or fix their lightmap UVs.",
+                    tinyEmitters.Count), MessageType.Info);
+                if (GUILayout.Button("Select Them (" + tinyEmitters.Count + ")")) Selection.objects = tinyEmitters.Select(r => (UnityEngine.Object)r.gameObject).ToArray();
+            }
+            string project = SystemCheck.ProjectWarning();
+            if (project != null) EditorGUILayout.HelpBox(project, MessageType.Warning);
+        }
+
+        void QualityGUI()
+        {
+            int q = Array.FindIndex(PresetSamples, n => n == settings.samples);
+            if (q < 0 || PresetBounces[q] != settings.bounces) q = 3;
+            int picked = EditorGUILayout.Popup(new GUIContent("Quality", "Preview: 64 samples, 2 bounces. Standard: 256, 3. High: 1024, 4."), q, Qualities);
+            if (picked != q && picked < 3) { settings.samples = PresetSamples[picked]; settings.bounces = PresetBounces[picked]; }
+        }
+
+        void SimpleGUI()
+        {
+            QualityGUI();
+            int d = Array.IndexOf(PresetTexels, settings.texelsPerUnit);
+            if (d < 0) d = 4;
+            int picked = EditorGUILayout.Popup(new GUIContent("Lightmap Detail", "Texels per meter. Low: 5, Medium: 10, High: 20, Very High: 40. More detail: sharper shadows, bigger lightmaps, slower bakes."), d, Details);
+            if (picked != d && picked < 4) settings.texelsPerUnit = PresetTexels[picked];
+            if (d == 4 || Array.FindIndex(PresetSamples, n => n == settings.samples) < 0) GUILayout.Label("Custom: set in Advanced mode.", sub);
+        }
+
+        void AdvancedGUI()
+        {
+            QualityGUI();
+            EditorGUI.indentLevel++;
+            settings.samples = Mathf.Max(1, EditorGUILayout.IntField(new GUIContent("Samples", "Paths per texel. More: less noise, slower."), settings.samples));
+            settings.bounces = EditorGUILayout.IntSlider(new GUIContent("Bounces", "How many times light bounces off surfaces."), settings.bounces, 0, mode == Mode.Expert ? 16 : 8);
+            EditorGUI.indentLevel--;
+            settings.texelsPerUnit = EditorGUILayout.Slider(new GUIContent("Texels Per Unit", "Lightmap detail: texels per world unit (meter)."), settings.texelsPerUnit, 0.5f, 128);
+            settings.atlasSize = EditorGUILayout.IntPopup(new GUIContent("Lightmap Size", "Size of each lightmap texture."), settings.atlasSize, Array.ConvertAll(SizeNames, n => new GUIContent(n)), Sizes);
+            int c = Mathf.Max(0, Array.IndexOf(Compressions, settings.compression));
+            settings.compression = Compressions[EditorGUILayout.Popup(new GUIContent("Compression", "Texture compression of the lightmaps. None keeps full quality but takes far more memory."), c, CompressionNames)];
+            settings.directional = EditorGUILayout.Toggle(new GUIContent("Directional", "Also bakes the dominant light direction so normal maps show in baked light. One more texture per lightmap."), settings.directional);
+            settings.lightProbes = EditorGUILayout.Toggle(new GUIContent("Light Probes", "Also bakes the scene's light probes, which light moving and non-lightmapped objects."), settings.lightProbes);
+            settings.denoise = EditorGUILayout.Toggle(new GUIContent("Denoise", "Edge-aware filter on bounced light. Direct light is never blurred."), settings.denoise);
+            settings.fixSeams = EditorGUILayout.Toggle(new GUIContent("Fix Seams", "Matches lightmap texels on both sides of UV seams, so smooth surfaces show no line there."), settings.fixSeams);
+            settings.indirectIntensity = EditorGUILayout.Slider(new GUIContent("Indirect Intensity", "Brightness of bounced light, as Unity's setting of the same name. 1: physically based."), settings.indirectIntensity, 0, 5);
+            settings.albedoBoost = EditorGUILayout.Slider(new GUIContent("Albedo Boost", "Brightens the colors light bounces off, as Unity's setting of the same name. 1: off."), settings.albedoBoost, 1, 10);
+        }
+
+        void ExpertGUI()
+        {
+            AdvancedGUI();
+            EditorGUILayout.Space(4);
+            GUILayout.Label("Expert", EditorStyles.boldLabel);
+            using (new EditorGUI.DisabledScope(!settings.denoise))
+                settings.oidn = EditorGUILayout.Toggle(new GUIContent("Open Image Denoise", "Uses the Intel denoiser shipped with the Unity editor. Off, or if it is missing: a simpler built-in filter."), settings.oidn);
+            using (new EditorGUI.DisabledScope(!SystemInfo.supportsRayTracing))
+                settings.hardwareRT = EditorGUILayout.Toggle(new GUIContent("Hardware Ray Tracing", "Used when the editor runs on DX12 with a ray tracing GPU. Off: the software BVH, on any GPU."), settings.hardwareRT);
+            using (new EditorGUI.DisabledScope(!settings.lightProbes))
+            {
+                settings.probeDirections = EditorGUILayout.IntSlider(new GUIContent("Probe Directions", "Directions traced around each light probe."), settings.probeDirections, 16, 1024);
+                settings.probeSamples = EditorGUILayout.IntSlider(new GUIContent("Probe Samples", "Paths per probe direction."), settings.probeSamples, 1, 512);
+            }
+            settings.materialTextureSize = EditorGUILayout.IntPopup(new GUIContent("Material Texture Size", "Material textures are resampled to this size to color bounced light. Bigger: finer color detail, more video memory."),
+                settings.materialTextureSize, Array.ConvertAll(TexSizeNames, n => new GUIContent(n)), TexSizes);
+            if (GUILayout.Button("Reset All Settings", EditorStyles.miniButton, GUILayout.Width(130))) settings = new BakeSettings();
+        }
+
+        void OnGUI()
+        {
+            if (titleStyle == null)
+            {
+                titleStyle = new GUIStyle(EditorStyles.boldLabel) { fontSize = 16 };
+                sub = new GUIStyle(EditorStyles.miniLabel) { wordWrap = true };
+                bakeButton = new GUIStyle(GUI.skin.button) { fontSize = 13, fontStyle = FontStyle.Bold };
+            }
+            EditorGUIUtility.labelWidth = 160;
+            scroll = EditorGUILayout.BeginScrollView(scroll);
+            using (new EditorGUILayout.VerticalScope(new GUIStyle { padding = new RectOffset(10, 10, 8, 10) }))
+            {
+                GUILayout.Label("AnyBake", titleStyle);
+                GUILayout.Label(SystemInfo.graphicsDeviceName + (!SystemCheck.Done ? "" : SystemCheck.HardwareRT ? "  ·  hardware ray tracing" : "  ·  software ray tracing"), sub);
+                EditorGUILayout.Space(6);
+                var m = (Mode)GUILayout.Toolbar((int)mode, new[] {
+                    new GUIContent("Simple", "Quality and detail only: good defaults for everything else."),
+                    new GUIContent("Advanced", "All the lightmap settings."),
+                    new GUIContent("Expert", "Also denoiser, ray tracing backend, light probe and material sampling.") });
+                if (m != mode) { mode = m; EditorPrefs.SetInt("AnyBake.Mode", (int)m); }
+                EditorGUILayout.Space(6);
+                CheckGUI();
+                EditorGUILayout.Space(4);
+                SceneGUI();
+                EditorGUILayout.Space(6);
+
+                if (mode == Mode.Simple) SimpleGUI(); else if (mode == Mode.Advanced) AdvancedGUI(); else ExpertGUI();
+
+                string memory = SystemCheck.MemoryProblem(settings);
+                if (memory != null) { EditorGUILayout.Space(4); EditorGUILayout.HelpBox(memory, MessageType.Warning); }
+                EditorGUILayout.Space(10);
+                bool canBake = memory == null && lightmapped != 0 && (!SystemCheck.Done || SystemCheck.Passed); // not checked yet: Bake runs the check first
+                using (new EditorGUILayout.HorizontalScope())
+                {
+                    using (new EditorGUI.DisabledScope(!canBake))
+                    if (GUILayout.Button("Bake", bakeButton, GUILayout.Height(32)))
+                    {
+                        try
+                        {
+                            foreach (var t in Baker.Bake(settings)) DestroyImmediate(t);
+                        }
+                        catch (InvalidOperationException e)
+                        {
+                            EditorUtility.DisplayDialog("AnyBake", e.Message, "OK");
+                        }
+                        catch (OperationCanceledException e)
+                        {
+                            Debug.Log(e.Message);
+                        }
+                        Rescan();
+                        GUIUtility.ExitGUI(); // the bake took long and changed the scene: start a fresh frame
+                    }
+                    using (new EditorGUI.DisabledScope(!hasStorage))
+                    if (GUILayout.Button(new GUIContent("Clear", "Removes AnyBake's lightmaps from this scene. The lightmap folder goes to the system trash."), GUILayout.Height(32), GUILayout.Width(70))
+                        && EditorUtility.DisplayDialog("AnyBake", "Remove the baked lightmaps from this scene? The lightmap folder goes to the system trash.", "Clear", "Cancel"))
+                    {
+                        Baker.Clear();
+                        Rescan();
+                        GUIUtility.ExitGUI();
+                    }
+                }
+                if (Baker.LastSummary != null)
+                {
+                    EditorGUILayout.Space(4);
+                    EditorGUILayout.HelpBox("Last bake: " + Baker.LastSummary, MessageType.None);
+                }
+                string folder = Baker.OutputFolder(EditorSceneManager.GetActiveScene());
+                if (hasStorage && folder != null && AssetDatabase.IsValidFolder(folder) && GUILayout.Button("Show Lightmaps", EditorStyles.miniButton, GUILayout.Width(110)))
+                    EditorGUIUtility.PingObject(AssetDatabase.LoadAssetAtPath<DefaultAsset>(folder));
+            }
+            EditorGUILayout.EndScrollView();
+        }
+
+        // A global volume around everything that is baked, one voxel per 2 m (raised so no side exceeds 64 voxels).
+        [MenuItem("GameObject/Light/AnyBake Volume", false, 20)]
+        static void CreateVolume(MenuCommand command)
+        {
+            var baked = Baker.All<Renderer>().Where(r => r.enabled && GameObjectUtility.AreStaticEditorFlagsSet(r.gameObject, StaticEditorFlags.ContributeGI)).ToArray();
+            var b = baked.Length > 0 ? baked[0].bounds : new Bounds(Vector3.zero, new Vector3(10, 5, 10));
+            foreach (var r in baked) b.Encapsulate(r.bounds);
+            var go = new GameObject("AnyBake Volume");
+            GameObjectUtility.SetParentAndAlign(go, command.context as GameObject);
+            go.transform.position = b.center;
+            var v = go.AddComponent<AnyBakeVolume>();
+            v.size = Vector3.Max(b.size, Vector3.one);
+            v.voxelsPerUnit = Mathf.Min(0.5f, 64 / Mathf.Max(v.size.x, v.size.y, v.size.z));
+            Undo.RegisterCreatedObjectUndo(go, "Create AnyBake Volume");
+            Selection.activeObject = go;
+        }
+    }
+}

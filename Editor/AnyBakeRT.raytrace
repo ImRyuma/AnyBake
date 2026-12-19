@@ -1,0 +1,10 @@
+// Hardware ray tracing backend (DXR): same path tracer, GPU-built acceleration structure.
+#pragma max_recursion_depth 1
+#define ANYBAKE_RT
+#include "AnyBakeCore.hlsl"
+
+[shader("raygeneration")]
+void RayGen() { BakeTexel(DispatchRaysIndex().xy); }
+
+[shader("miss")]
+void Miss(inout Payload p : SV_RayPayload) { p.prim = -1; }

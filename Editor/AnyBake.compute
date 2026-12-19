@@ -1,0 +1,125 @@
+#pragma kernel Bake
+#pragma kernel Resolve
+#pragma kernel Filter
+#pragma kernel Combine
+#pragma kernel Dilate
+#pragma kernel DirResolve
+#pragma kernel DirEncode
+#pragma kernel MaskResolve
+
+#include "AnyBakeCore.hlsl"
+
+Texture2D<float4> _Src, _DirectIn;
+RWTexture2D<float4> _Dst;
+int _Step;
+float _TexelSize; // world size of one lightmap texel
+float _Total;     // samples per texel
+
+[numthreads(8, 8, 1)]
+void Bake(uint3 id : SV_DispatchThreadID) { BakeTexel(id.xy); }
+
+// (sum, count) -> (mean, coverage)
+[numthreads(8, 8, 1)]
+void Resolve(uint3 id : SV_DispatchThreadID)
+{
+    float4 c = _Src[id.xy];
+    _Dst[id.xy] = c.a > 0 ? float4(c.rgb / c.a, 1) : float4(0, 0, 0, 0);
+}
+
+// Edge-avoiding a-trous filter on bounced light (direct light stays sharp): only texels on the same surface (close position, same normal) are averaged. Run with _Step = 1, 2, 4.
+// Fallback for editors without Open Image Denoise. shortcut: no variance guidance, upgrade to SVGF-style variance if it matters.
+[numthreads(8, 8, 1)]
+void Filter(uint3 id : SV_DispatchThreadID)
+{
+    static const float K[3] = { 0.375, 0.25, 0.0625 };
+    float4 c = _Src[id.xy];
+    if (c.a == 0) { _Dst[id.xy] = 0; return; }
+    uint w, h;
+    _Src.GetDimensions(w, h);
+    float3 P = _Pos[id.xy].xyz, N = normalize(_Nrm[id.xy].xyz);
+    float sigma = 2 * _Step * _TexelSize;
+    float3 sum = 0;
+    float wsum = 0;
+    for (int y = -2; y <= 2; y++)
+        for (int x = -2; x <= 2; x++)
+        {
+            int2 q = int2(id.xy) + int2(x, y) * _Step;
+            if (q.x < 0 || q.y < 0 || q.x >= (int)w || q.y >= (int)h) continue;
+            float4 s = _Src[q];
+            float3 n = _Nrm[q].xyz;
+            if (s.a == 0 || dot(n, n) < 0.25) continue;
+            float3 dp = _Pos[q].xyz - P;
+            float wt = K[abs(x)] * K[abs(y)]
+                * pow(saturate(dot(N, normalize(n))), 32)
+                * exp(-dot(dp, dp) / (sigma * sigma) - abs(dot(dp, N)) / (0.5 * sigma));
+            sum += s.rgb * wt;
+            wsum += wt;
+        }
+    _Dst[id.xy] = float4(sum / max(wsum, 1e-6), 1);
+}
+
+[numthreads(8, 8, 1)]
+void Combine(uint3 id : SV_DispatchThreadID)
+{
+    float4 c = _Src[id.xy];
+    float4 d = _DirectIn[id.xy];
+    // Texels that mostly see back faces sit inside or behind geometry: drop them, Dilate fills them from valid neighbors.
+    bool valid = _Pos[id.xy].w != 0 && d.a <= 0.5 * _Total;
+    _Dst[id.xy] = valid ? float4(c.rgb + d.rgb / _Total, 1) : float4(0, 0, 0, 0);
+}
+
+// Grows charts by one texel so bilinear filtering does not bleed black.
+[numthreads(8, 8, 1)]
+void Dilate(uint3 id : SV_DispatchThreadID)
+{
+    float4 c = _Src[id.xy];
+    if (c.a > 0) { _Dst[id.xy] = c; return; }
+    float4 s = 0;
+    float count = 0;
+    for (int y = -1; y <= 1; y++)
+        for (int x = -1; x <= 1; x++)
+        {
+            float4 n = _Src[uint2(int2(id.xy) + int2(x, y))];
+            if (n.a > 0) { s += n; count++; } // alpha is averaged too: direction maps keep data there
+        }
+    _Dst[id.xy] = count > 0 ? s / count : float4(0, 0, 0, 0);
+}
+
+// Directional lightmaps. (direction * brightness, brightness) sums -> (average direction, 1); same valid texels as Combine.
+[numthreads(8, 8, 1)]
+void DirResolve(uint3 id : SV_DispatchThreadID)
+{
+    float4 a = _Src[id.xy];
+    bool valid = _Pos[id.xy].w != 0 && _DirectIn[id.xy].a <= 0.5 * _Total;
+    _Dst[id.xy] = valid ? float4(a.xyz / max(a.w, 1e-6), 1) : float4(0, 0, 0, 0);
+}
+
+// Unity's format: rgb = dominant direction * 0.5 + 0.5, a = half-Lambert of that direction with the surface normal
+// (Unity shades with half-Lambert of the per-pixel normal divided by a, so a flat surface keeps the lightmap's color).
+[numthreads(8, 8, 1)]
+void DirEncode(uint3 id : SV_DispatchThreadID)
+{
+    float4 c = _Src[id.xy];
+    float3 n = _Nrm[id.xy].xyz;
+    if (c.a == 0 || dot(n, n) < 0.25) { _Dst[id.xy] = 0; return; }
+    float3 d = c.xyz / max(1, length(c.xyz));
+    n = normalize(n);
+    // Unity's decoding is only right when the pixel's surface has the normal this texel was encoded with. Where texels
+    // of differently oriented faces touch (objects with less than a texel per chart), store "no direction": plain lightmap.
+    for (int y = -1; y <= 1; y++)
+        for (int x = -1; x <= 1; x++)
+        {
+            int2 q = int2(id.xy) + int2(x, y);
+            float3 m = _Nrm[q].xyz;
+            if (_Src[q].a != 0 && dot(m, m) > 0.25 && dot(normalize(m), n) < 0.9) d = 0;
+        }
+    _Dst[id.xy] = float4(d * 0.5 + 0.5, dot(n, d) * 0.5 + 0.5);
+}
+
+// Shadowmask: visibility sums -> fraction per channel; texels Combine drops get -1 so the CPU dilation fills them.
+[numthreads(8, 8, 1)]
+void MaskResolve(uint3 id : SV_DispatchThreadID)
+{
+    bool valid = _Pos[id.xy].w != 0 && _DirectIn[id.xy].a <= 0.5 * _Total;
+    _Dst[id.xy] = valid ? saturate(_Src[id.xy] / _Total) : -1;
+}

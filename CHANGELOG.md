@@ -1,0 +1,115 @@
+# Changelog
+
+## 0.3.0-beta.1 - 2026-12-19
+
+First public beta. Licensed under the GNU GPL 3.0 with a runtime exception: games can ship AnyBake's runtime files and
+everything it bakes under any terms; AnyBake itself, modified or not, stays GPL.
+
+### What it does
+
+- GPU path tracer for lightmaps and light probes, with two backends: hardware ray tracing (DXR) and a software BVH in a
+  compute shader for any GPU with compute shader support.
+- Directional, point, spot and rectangle lights, emissive surfaces and the scene's sky (skybox, gradient or flat color),
+  multi-bounce diffuse light, alpha-cutout materials, LOD groups.
+- Light settings read the way Unity's own bake reads them: color, intensity (linear or not), color temperature,
+  Indirect Multiplier, soft shadows, spot cones, falloff and range.
+- Mixed lighting modes: Baked Indirect, Subtractive and Shadowmask.
+- Optional directional lightmaps, seam fixing, OIDN denoising (or a built-in filter), light probes in L2.
+- Built-in pipeline and URP. HDRP is not supported yet (the window says so).
+- System check before the first bake, a bake window with quality presets, progress and cancel, and a self-test.
+- Generate Lightmap UVs button for models that lack them.
+- Tested on Unity 2021.3, 2022.3 and 6000.0.
+
+### Details
+
+- Light probes keep how spread out an area light's light is (band 1 and 2 softened by the length of its average
+  direction), instead of taking it all from one direction. Half a metre under a 4 x 4 m panel, light reaching a
+  sideways-facing surface went from 23% to 91% of the exact value, light from above from 107% to 103%.
+- Shadowmask: light probes and Adaptive Probe Volumes store each Shadowmask light's occlusion, as Unity's bake does, so
+  moving objects are shaded by static shadows (before, they stayed fully lit). Same values as Unity's at every probe
+  of the test scenes except probes lying exactly on a surface.
+- Baked reflection probes are rendered after the lightmaps, as Unity's Generate Lighting does. Before, shiny surfaces
+  kept reflecting the lighting the probes last saw (in the HordeVR test scene, rooms with steel walls looked 25-45%
+  darker than Unity's bake; now within 2%). Built-in and URP only.
+- Scenes loaded additively each keep their AnyBake lightmaps: a storage adds its lightmaps to the loaded ones instead of
+  replacing them, and frees their slots when its scene unloads.
+- Shadowmask channels follow Unity's light bounds: a spot only blocks a channel inside its cone, and rectangle and disc
+  lights only within their range. Before, every area light overlapped every other light, so in scenes with a few
+  mixed area lights the other mixed lights ran out of channels and became fully baked.
+- Light probes near large rectangle and disc lights are no longer noisy: each sample takes 16 points on the light. Half
+  a metre under a 4 x 4 m rectangle, probes came out anywhere from 30% too dark to 70% too bright; now within 4% of the
+  exact value.
+- A light probe beside a large area light gets that light from where it came from on average, measured about the
+  light's nearest point, instead of from the light's centre: half a metre inside a 4 x 4 m panel's edge, the light from
+  above went from 20% to 105% of the exact value.
+- Rectangle lights are sampled over the solid angle they cover (Urena et al. 2013): far less noise close to them. On a
+  floor under a 4 x 4 m rectangle at the default 256 samples, texel-to-texel noise went from 46% to 6.5% at 0.5 m and
+  from 10.5% to 2.5% at 2 m; averages within 0.2% of the exact value.
+- Disc lights sample their bounding square the same way and drop points outside the disc: under a disc of radius 2 m,
+  noise went from 40% to 7% at 0.5 m and from 102% to 8.5% at 0.2 m.
+- Glowing (emissive) surfaces are aimed at directly, like lights: each sample also picks an emissive triangle by its
+  power and a point on it, weighed against the bounce ray that could hit it (multiple importance sampling). Around
+  small glowing lamps, 256 samples now give what 8192 gave before (within 1-2%); far from them, 256 samples used to
+  come out 40% too dark from noise. A triangle's chance to be picked follows its emission map's brightness at 16
+  points inside it: a big mesh whose map glows in a few windows does not take the samples of the real lamps, and a
+  glowing patch in the middle of a ceiling gets them.
+- Local AnyBake Volumes and the volume receiver add their values to a renderer's MaterialPropertyBlock instead of
+  replacing it, and a moving object leaving a volume gets its earlier block back: other scripts' values survive.
+- Back faces absorb bounced light, as in Unity's bake, unless the material has Double Sided Global Illumination (they
+  bounced it like front faces).
+- Standard and URP Lit materials with a metallic or specular map, or in the specular setup, take their bounce color from
+  their META pass (a metallic map bounced 4x too bright); now within 1% of Unity's bake.
+- Transparent (blended) materials let 1 - alpha of the light through each surface, uncolored, as Unity's bake does
+  (they blocked it all): an alpha 0.3 pane passes 0.49 in both bakers.
+- Built-in pipeline spot cone follows a curve measured on Unity's bake instead of a smoothstep: the edge was up to 25%
+  darker than Unity's, now within 1% up to 85% of the cone and 5-15% darker in its outer 10%.
+- Disc lights bake (they were skipped): within 0.5% of Unity's bake, range cut included.
+- Rectangle lights before Unity 6 stopped half a diagonal too far: Light.range there already includes it (measured).
+- AnyBake Volume: **Assign To Materials** writes the volume into the materials of the renderers it lights (shaders with
+  Bakery volume support), so volumes work where scripts are stripped (VRChat worlds). Rebakes rewrite the volume
+  textures in place and keep those materials up to date. Lightmaps were checked to survive a build with AnyBake's
+  components stripped.
+- Scene check: emissive objects whose glowing faces are thinner than a lightmap texel. Unity's bake drops their light
+  (it draws emission in the emitter's own lightmap), AnyBake keeps it, which made HordeVR's bounce-lit rooms up to 50%
+  brighter than Unity's bake. The window lists them and selects them in one click.
+- Light probe occlusion is written in one pass: 8000 probes take 0.3 s instead of 22 s.
+- Batch mode logs each bake step (lightmap N, light probes) with its time.
+- Terrain holes let light through and get no lightmap, as in Unity's bake.
+- An unlit scene bakes black: the denoiser no longer turns an all black lightmap into a faint glow (about 0.001).
+- HDRP: a scene without a Static Lighting Sky bakes with a black sky, as Unity's bake does.
+- The self-test runs in HDRP projects too (physical light units, Adaptive Probe Volumes instead of legacy probes).
+- Bake window modes: Simple (quality and detail presets), Advanced (all lightmap settings) and Expert (denoiser, ray
+  tracing backend, light probe and material sampling, reset to defaults). The mode is remembered.
+- Scene checks with one-click fixes: unsaved scene, nothing to bake, no light, Unity's Auto Generate lighting on,
+  models without lightmap UVs.
+- Clear button: removes the baked lighting from the scene, the lightmap folder goes to the system trash.
+- Settings are saved with the scene (in the AnyBake Storage object) and come back when it is opened.
+- Indirect Intensity and Albedo Boost, as in Unity's Lighting settings (measured within 0-5% of Unity's bake).
+- Light probes can be turned off; lightmap compression can be chosen.
+- A smaller bake no longer leaves the previous bake's extra lightmap files behind.
+- Lightmap texels where a wall stands on the floor no longer come out dark: light sampled under the wall is taken
+  from the open side (about 23% too dark before, now within 2% of Unity's bake at 20 cm from a wall).
+- Terrains: baked like meshes (lightmap, shadows, bounced light). Their bounce color mixes each layer's average color by
+  the splat weights; details and holes are ignored for now.
+- Custom shaders (Shader Graph and others): their bounce color is rendered by the shader's META pass, as Unity's bake
+  does, instead of guessed from Standard / URP property names. Standard and URP shaders keep the measured path.
+- Renderers with Scale In Lightmap 0 get no lightmap (light probes light them, as in Unity's bake); before, they got a
+  tiny black one. Renderers left without a lightmap no longer keep an index from an earlier bake.
+- Adaptive Probe Volumes (Unity 6, URP and HDRP) are baked: Unity places the probes, AnyBake lights them through
+  Unity's lighting baker override and Unity's own windowing and de-ringing finish them. Measured within 1-3% of Unity's
+  APV bake per probe, identical for direct light alone; probes inside geometry are flagged as Unity does.
+- AnyBake Volume: a box of probes baked into 3D textures in Bakery Volume's layout and shader names, so shaders that
+  read Bakery volumes are lit by it per pixel, on any pipeline and Unity version. Buried voxels are filled from their
+  open neighbours.
+- `Runtime/AnyBakeVolume.hlsl`: read AnyBake (and Bakery) volumes in your own shaders or in Shader Graph (Custom
+  Function node, function `AnyBakeVolume`), with the same non-linear L1 evaluation as Bakery's shaders.
+- Terrain trees block and bounce light (LOD0 meshes of each prototype, placed per instance; no lightmap of their own).
+- Light probes inside geometry no longer bake black: they take their 4 nearest open probes' light. The bake log
+  says how many there were.
+- GameObject > Light > AnyBake Volume makes a volume around everything that is baked; AnyBake Volume Receiver lets
+  moving objects pick up the local volume they are in.
+- Seam finding on large regular meshes (terrains, grid floors) took minutes because of hash collisions; now well
+  under a second.
+- HDRP: lights are read through HDRP's own bake data (physical units, inner spot percent, area light size, dimmer),
+  the Static Lighting Sky and HDRP emissive materials are baked. Measured against Unity 6's bake in HDRP 17: sun, point,
+  spot, rectangle and sky within 0-3.5%, emissive within 5%.

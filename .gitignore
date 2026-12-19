@@ -1,0 +1,3 @@
+# Nothing Unity generates belongs in a package; keep the .meta files, they are needed.
+.DS_Store
+Thumbs.db

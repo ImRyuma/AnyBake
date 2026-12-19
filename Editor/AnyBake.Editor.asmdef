@@ -1,0 +1,8 @@
+{
+  "name": "AnyBake.Editor",
+  "references": [ "AnyBake", "Unity.RenderPipelines.Core.Runtime", "Unity.RenderPipelines.Core.Editor" ],
+  "includePlatforms": [ "Editor" ],
+  "versionDefines": [
+    { "name": "com.unity.render-pipelines.core", "expression": "17.0.4", "define": "ANYBAKE_APV" }
+  ]
+}

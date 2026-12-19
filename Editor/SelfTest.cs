@@ -1,0 +1,579 @@
+using System;
+using System.Linq;
+using System.IO;
+using UnityEditor;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+
+namespace AnyBake
+{
+    // Run: Unity -batchmode -projectPath <project> -executeMethod AnyBake.SelfTest.Run -quit  (no -nographics)
+    public static class SelfTest
+    {
+        static void Check(bool ok, string what)
+        {
+            if (!ok) throw new Exception("AnyBake self-test FAILED: " + what);
+            Debug.Log("AnyBake self-test ok: " + what);
+        }
+
+        public static void Run()
+        {
+            try
+            {
+                var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                Directory.CreateDirectory("Assets/AnyBakeTest");
+
+                // Shadowmask channels: five overlapping suns take 0-3 then none; two far apart points share one.
+                {
+                    Func<LightType, Vector3, Light> mixed = (t, p) =>
+                    {
+                        var l = new GameObject("Mixed").AddComponent<Light>();
+                        l.type = t; l.transform.position = p; l.range = 5; l.shadows = LightShadows.Hard; l.lightmapBakeType = LightmapBakeType.Mixed;
+                        return l;
+                    };
+                    var ls = new System.Collections.Generic.List<Light>();
+                    for (int i = 0; i < 5; i++) ls.Add(mixed(LightType.Directional, Vector3.zero));
+                    var ch = Baker.ShadowmaskChannels(ls, MixedLightingMode.Shadowmask);
+                    Check(ch[ls[0]] == 0 && ch[ls[3]] == 3 && ch[ls[4]] == -1, "shadowmask channels for overlapping lights");
+                    foreach (var l in ls) UnityEngine.Object.DestroyImmediate(l.gameObject);
+                    ls = new System.Collections.Generic.List<Light> { mixed(LightType.Point, Vector3.zero), mixed(LightType.Point, new Vector3(100, 0, 0)) };
+                    ch = Baker.ShadowmaskChannels(ls, MixedLightingMode.Shadowmask);
+                    Check(ch[ls[0]] == 0 && ch[ls[1]] == 0, "far apart lights share a shadowmask channel");
+                    foreach (var l in ls) UnityEngine.Object.DestroyImmediate(l.gameObject);
+                    // As measured on Unity's bake: spots 4 m apart pointing down share a channel (their range spheres overlap,
+                    // their cones do not), spots facing each other do not; area lights reach their whole range sphere.
+                    Func<LightType, Vector3, Vector3, Light> aimed = (t, p, e) => { var l = mixed(t, p); l.transform.eulerAngles = e; l.spotAngle = 30; return l; };
+                    Vector3 down = new Vector3(90, 0, 0), toX = new Vector3(0, 90, 0), toMinusX = new Vector3(0, -90, 0);
+                    foreach (var c in new[] { (LightType.Spot, down, down, 4f, true), (LightType.Spot, toX, toMinusX, 4f, false),
+                        (LightType.Rectangle, toMinusX, toX, 2f, false), (LightType.Rectangle, down, down, 20f, true) })
+                    {
+                        ls = new System.Collections.Generic.List<Light> { aimed(c.Item1, new Vector3(-c.Item4 / 2, 3, 0), c.Item2), aimed(c.Item1, new Vector3(c.Item4 / 2, 3, 0), c.Item3) };
+                        ch = Baker.ShadowmaskChannels(ls, MixedLightingMode.Shadowmask);
+                        Check((ch[ls[1]] == ch[ls[0]]) == c.Item5, "shadowmask channels follow Unity's light bounds (" + c.Item1 + " " + c.Item4 + " m: " + ch[ls[0]] + ", " + ch[ls[1]] + ")");
+                        foreach (var l in ls) UnityEngine.Object.DestroyImmediate(l.gameObject);
+                    }
+                }
+
+                // Emitters: a 1x1 glowing cube is found by nobody; the same cube with its UVs squeezed into a sliver is.
+                {
+                    var glow = new Material(Shader.Find("Standard"));
+                    glow.SetColor("_EmissionColor", Color.white); glow.EnableKeyword("_EMISSION"); glow.globalIlluminationFlags = MaterialGlobalIlluminationFlags.BakedEmissive;
+                    var big = GameObject.CreatePrimitive(PrimitiveType.Cube); var thin = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                    var squeezed = UnityEngine.Object.Instantiate(thin.GetComponent<MeshFilter>().sharedMesh);
+                    squeezed.uv2 = null; squeezed.uv = squeezed.uv.Select(t => new Vector2(t.x, t.y * 0.01f)).ToArray();
+                    thin.GetComponent<MeshFilter>().sharedMesh = squeezed;
+                    foreach (var g in new[] { big, thin }) { g.GetComponent<MeshRenderer>().sharedMaterial = glow; GameObjectUtility.SetStaticEditorFlags(g, StaticEditorFlags.ContributeGI); }
+                    var tiny = Baker.TinyEmitters(10);
+                    Check(tiny.Contains(thin.GetComponent<MeshRenderer>()) && !tiny.Contains(big.GetComponent<MeshRenderer>()), "emitters thinner than a lightmap texel are flagged");
+                    UnityEngine.Object.DestroyImmediate(big); UnityEngine.Object.DestroyImmediate(thin);
+                }
+
+                // 10x10 floor with a known mapping: u = x/10 + 0.5, v = z/10 + 0.5.
+                var uv = new[] { new Vector2(0, 0), new Vector2(0, 1), new Vector2(1, 1), new Vector2(1, 0) };
+                var mesh = new Mesh
+                {
+                    vertices = new[] { new Vector3(-5, 0, -5), new Vector3(-5, 0, 5), new Vector3(5, 0, 5), new Vector3(5, 0, -5) },
+                    normals = new[] { Vector3.up, Vector3.up, Vector3.up, Vector3.up },
+                    uv = uv, uv2 = uv, triangles = new[] { 0, 1, 2, 0, 2, 3 }
+                };
+                var white = new Material(Shader.Find("Standard")) { color = Color.white };
+                var floor = new GameObject("Floor", typeof(MeshFilter), typeof(MeshRenderer));
+                floor.GetComponent<MeshFilter>().sharedMesh = mesh;
+                var floorR = floor.GetComponent<MeshRenderer>();
+                floorR.sharedMaterial = white;
+                var cube = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                cube.transform.position = new Vector3(3, 0.5f, 2);
+                cube.GetComponent<MeshRenderer>().sharedMaterial = white;
+                // Two quads side by side (shared edge at x = 22) whose lightmap charts are apart and turned: a UV seam.
+                var seamMesh = new Mesh
+                {
+                    vertices = new[] { new Vector3(20, 0, 0), new Vector3(20, 0, 2), new Vector3(22, 0, 2), new Vector3(22, 0, 0),
+                                       new Vector3(22, 0, 0), new Vector3(22, 0, 2), new Vector3(24, 0, 2), new Vector3(24, 0, 0) },
+                    normals = new[] { Vector3.up, Vector3.up, Vector3.up, Vector3.up, Vector3.up, Vector3.up, Vector3.up, Vector3.up },
+                    uv2 = new[] { new Vector2(0, 0), new Vector2(0, 1), new Vector2(0.45f, 1), new Vector2(0.45f, 0),
+                                  new Vector2(0.55f, 0), new Vector2(1, 0), new Vector2(1, 1), new Vector2(0.55f, 1) },
+                    triangles = new[] { 0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7 }
+                };
+                seamMesh.uv = seamMesh.uv2;
+                var seam = new GameObject("Seam", typeof(MeshFilter), typeof(MeshRenderer));
+                seam.GetComponent<MeshFilter>().sharedMesh = seamMesh;
+                var seamR = seam.GetComponent<MeshRenderer>();
+                seamR.sharedMaterial = white;
+                foreach (var go in new[] { floor, cube, seam })
+                    GameObjectUtility.SetStaticEditorFlags(go, StaticEditorFlags.ContributeGI);
+
+                // Light probes: one in the open, 1 above the floor (the others only give the set a volume).
+                var group = new GameObject("Probes").AddComponent<LightProbeGroup>();
+                group.probePositions = new[] { new Vector3(-3, 1, -2), new Vector3(-4, 1, -4), new Vector3(-1, 1, -4), new Vector3(-3, 1, 0), new Vector3(-3, 3, -2), new Vector3(3, 0.5f, 2), new Vector3(-2.5f, 1, -2) }; // (3, 0.5, 2) is inside the cube
+                Func<Vector3, float> probe = dir =>
+                {
+                    var set = LightmapSettings.lightProbes;
+                    if (!set || set.count == 0) return -1;
+                    int best = 0;
+                    for (int i = 0; i < set.count; i++)
+                        if ((set.positions[i] - new Vector3(-3, 1, -2)).sqrMagnitude < (set.positions[best] - new Vector3(-3, 1, -2)).sqrMagnitude) best = i;
+                    var result = new Color[1];
+                    set.bakedProbes[best].Evaluate(new[] { dir }, result);
+                    return result[0].r;
+                };
+
+                var light = new GameObject("Sun").AddComponent<Light>();
+                light.type = LightType.Directional; light.shadows = LightShadows.Soft;
+                light.transform.rotation = Quaternion.Euler(90, 0, 0); // straight down
+                // HDRP hands Unity's bake its punctual lights' intensity divided by pi (physical units): pi gives the same 1 as elsewhere.
+                float unit = Baker.Hdrp ? Mathf.PI : 1;
+                light.color = Color.white; light.intensity = unit;
+                light.lightmapBakeType = LightmapBakeType.Baked;
+                RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat; RenderSettings.ambientLight = Color.black;
+                var refl = new GameObject("Reflection").AddComponent<ReflectionProbe>();
+                refl.mode = UnityEngine.Rendering.ReflectionProbeMode.Baked; refl.transform.position = Vector3.up;
+                EditorSceneManager.SaveScene(scene, "Assets/AnyBakeTest/Test.unity");
+
+                // Software BVH always; hardware ray tracing too when the editor runs on a capable API (-force-d3d12).
+                foreach (bool hw in SystemInfo.supportsRayTracing ? new[] { false, true } : new[] { false })
+                {
+                    light.transform.rotation = Quaternion.Euler(90, 0, 0);
+                    var s = new BakeSettings { texelsPerUnit = 10, atlasSize = 256, samples = 16, bounces = 0, hardwareRT = hw };
+                    var raw = Baker.Bake(s);
+                    Check((Baker.LastBackend == "hardware ray tracing") == hw, "backend is " + Baker.LastBackend);
+                    if (!Baker.Hdrp) Check(refl.bakedTexture && AssetDatabase.GetAssetPath(refl.bakedTexture).Contains("/ReflectionProbe-0"), "baked reflection probe is rendered with the new lightmaps");
+                    Vector4 so = floorR.lightmapScaleOffset;
+                    Func<Texture2D[], float, float, float> at = (maps, x, z) =>
+                        maps[floorR.lightmapIndex].GetPixelBilinear((x / 10 + 0.5f) * so.x + so.z, (z / 10 + 0.5f) * so.y + so.w).r;
+                    Check(Mathf.Abs(at(raw, -3, -2) - 1) < 0.01f, "open floor gets full sun (" + at(raw, -3, -2) + ")");
+                    Check(at(raw, 3, 2) < 0.01f, "floor under the cube is in shadow (" + at(raw, 3, 2) + ")");
+                    Check(at(raw, 3, -2) > 0.99f && at(raw, -3, 2) > 0.99f, "lightmap is not mirrored");
+                    // With Adaptive Probe Volumes on (Unity 6 pipelines), Unity places no legacy light probes: their checks are skipped.
+                    bool legacyProbes = LightmapSettings.lightProbes && LightmapSettings.lightProbes.count > 0;
+                    if (!legacyProbes) Debug.Log("AnyBake self-test: legacy light probe checks skipped (this project uses Adaptive Probe Volumes)");
+                    if (legacyProbes) Check(probe(Vector3.up) > 0.9f && probe(Vector3.up) < 1.15f && probe(Vector3.down) < 0.15f,
+                        "light probe gets the sun from above only (up " + probe(Vector3.up) + ", down " + probe(Vector3.down) + ")");
+                    if (legacyProbes)
+                    {
+                        var set = LightmapSettings.lightProbes; var inside = new Color[1];
+                        int k = Array.FindIndex(set.positions, q => (q - new Vector3(3, 0.5f, 2)).sqrMagnitude < 1e-4f);
+                        set.bakedProbes[k].Evaluate(new[] { Vector3.up }, inside);
+                        Check(inside[0].r > 0.8f, "probe inside geometry takes its open neighbours' light instead of black (" + inside[0].r + ")");
+                    }
+                    // Soft shadows: a 20 degree shadow angle must blur the edge of the cube's shadow (hard, this spot is fully lit).
+                    light.shadowAngle = 20; s.samples = 256;
+                    float edge = at(Baker.Bake(s), 2.4f, 2);
+                    light.shadowAngle = 0; s.samples = 16;
+                    Check(edge > 0.5f && edge < 0.95f, "shadow angle softens the shadow edge (" + edge + ")");
+                    // Alpha cutout: a sheet above the floor, see-through on its x < -3 half, must only shade the other half.
+                    var holes = new Texture2D(2, 1, TextureFormat.RGBA32, false) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp };
+                    holes.SetPixels(new[] { new Color(1, 1, 1, 0), Color.white }); holes.Apply();
+                    var cutMat = new Material(Shader.Find("Standard")) { mainTexture = holes };
+                    cutMat.SetFloat("_Mode", 1); cutMat.EnableKeyword("_ALPHATEST_ON"); cutMat.SetFloat("_Cutoff", 0.5f);
+                    var sheet = new GameObject("Sheet", typeof(MeshFilter), typeof(MeshRenderer));
+                    sheet.GetComponent<MeshFilter>().sharedMesh = mesh; // the 10x10 floor mesh, scaled down to 2x2
+                    sheet.transform.position = new Vector3(-3, 2, -2); sheet.transform.localScale = Vector3.one * 0.2f;
+                    sheet.GetComponent<MeshRenderer>().sharedMaterial = cutMat;
+                    sheet.GetComponent<MeshRenderer>().receiveGI = ReceiveGI.LightProbes;
+                    GameObjectUtility.SetStaticEditorFlags(sheet, StaticEditorFlags.ContributeGI);
+                    var cutRaw = Baker.Bake(s);
+                    // Shadowmask: the probe under the sheet's solid half sees no sun, an open one all of it (Unity's probe occlusion).
+                    {
+                        var lighting = new LightingSettings { mixedBakeMode = MixedLightingMode.Shadowmask };
+                        Lightmapping.lightingSettings = lighting;
+                        light.lightmapBakeType = LightmapBakeType.Mixed;
+                        Baker.Bake(s);
+                        var occ = new Vector4[2];
+                        LightProbes.CalculateInterpolatedLightAndOcclusionProbes(new[] { new Vector3(-2.5f, 1, -2), new Vector3(-4, 1, -4) }, new UnityEngine.Rendering.SphericalHarmonicsL2[2], occ);
+                        if (legacyProbes) Check(light.bakingOutput.probeOcclusionLightIndex == 0 && light.bakingOutput.occlusionMaskChannel == 0 && occ[0].x < 0.01f && occ[1].x > 0.99f,
+                            "Shadowmask light probes store the sun's occlusion (under the sheet " + occ[0].x + ", open " + occ[1].x + ")");
+                        light.lightmapBakeType = LightmapBakeType.Baked;
+                        lighting.mixedBakeMode = MixedLightingMode.IndirectOnly;
+                    }
+                    UnityEngine.Object.DestroyImmediate(sheet);
+                    // Glass: a transparent pane of alpha 0.3 lets 0.7 through each of its two faces (Unity's bake: 0.49, uncolored).
+                    {
+                        var glassMat = new Material(Shader.Find("Standard")) { color = new Color(1, 0.5f, 0.2f, 0.3f) };
+                        glassMat.SetFloat("_Mode", 3); glassMat.SetOverrideTag("RenderType", "Transparent"); glassMat.EnableKeyword("_ALPHAPREMULTIPLY_ON"); glassMat.renderQueue = 3000;
+                        var pane = GameObject.CreatePrimitive(PrimitiveType.Cube); pane.transform.position = new Vector3(-3, 2, -2); pane.transform.localScale = new Vector3(2, 0.02f, 2);
+                        pane.GetComponent<MeshRenderer>().sharedMaterial = glassMat; pane.GetComponent<MeshRenderer>().receiveGI = ReceiveGI.LightProbes;
+                        GameObjectUtility.SetStaticEditorFlags(pane, StaticEditorFlags.ContributeGI);
+                        var glassRaw = Baker.Bake(new BakeSettings { texelsPerUnit = 10, atlasSize = 256, samples = 256, bounces = 0, hardwareRT = hw });
+                        float through = 0;
+                        for (int dx = -3; dx <= 3; dx++) for (int dz = -3; dz <= 3; dz++) through += at(glassRaw, -3 + dx * 0.1f, -2 + dz * 0.1f) / 49; // one texel alone is noisy (+-0.1)
+                        Check(Mathf.Abs(through - 0.49f) < 0.05f, "transparent glass lets 1 - alpha through each face (" + through + ")");
+                        UnityEngine.Object.DestroyImmediate(pane);
+                    }
+                    Check(at(cutRaw, -3.5f, -2) > 0.99f && at(cutRaw, -2.5f, -2) < 0.01f,
+                        "alpha cutout lets light through the holes only (" + at(cutRaw, -3.5f, -2) + ", " + at(cutRaw, -2.5f, -2) + ")");
+                    Check(light.bakingOutput.isBaked && floorR.lightmapIndex == 0 && LightmapSettings.lightmaps.Length == 1, "scene is bound to the lightmap");
+
+                    // Bounce: light reflected by the lit cube sides must reach the floor next to it, and stay finite.
+                    s.bounces = 2; s.samples = 256;
+                    light.transform.rotation = Quaternion.Euler(45, 0, 0);
+                    var raw2 = Baker.Bake(s);
+                    float probeWith = probe(Vector3.down);
+                    s.bounces = 0;
+                    var raw3 = Baker.Bake(s);
+                    // Directional: the direction map must point at the sun (45 degrees) and Unity must be put in directional mode.
+                    s.directional = true;
+                    Baker.Bake(s);
+                    s.directional = false;
+                    var dirMap = new Texture2D(2, 2, TextureFormat.RGBA32, false, true);
+                    dirMap.LoadImage(File.ReadAllBytes("Assets/AnyBakeTest/Test_AnyBake/Lightmap-0_dir.png"));
+                    Color dc = dirMap.GetPixelBilinear((-3 / 10f + 0.5f) * so.x + so.z, (-2 / 10f + 0.5f) * so.y + so.w);
+                    Vector3 toSun = -light.transform.forward, baked = new Vector3(dc.r, dc.g, dc.b) * 2 - Vector3.one;
+                    Check((baked - toSun).magnitude < 0.03f && Mathf.Abs(dc.a - (toSun.y * 0.5f + 0.5f)) < 0.02f && LightmapSettings.lightmapsMode == LightmapsMode.CombinedDirectional,
+                        "direction map points at the sun (" + baked + ", a " + dc.a + ")");
+                    if (legacyProbes) Check(probeWith > 0.4f && probe(Vector3.down) < 0.15f, "light probe gets the floor's bounced light from below (" + probe(Vector3.down) + " -> " + probeWith + ")");
+                    float with = at(raw2, 3, 1.2f), without = at(raw3, 3, 1.2f);
+                    Check(with > without + 0.01f && with < 4, "bounce adds light near the cube (" + without + " -> " + with + ")");
+
+                    // Panel bounce: a sunlit 2x2 panel lights a wall behind it (the sun does not reach that wall's front).
+                    // Its back face absorbs, as in Unity's bake, unless Double Sided GI; a metallic map bounces like the slider.
+                    {
+                        var panel = new GameObject("Panel", typeof(MeshFilter), typeof(MeshRenderer));
+                        panel.GetComponent<MeshFilter>().sharedMesh = mesh; panel.transform.position = new Vector3(30, 0.01f, 0); panel.transform.localScale = Vector3.one * 0.2f;
+                        var wallGo = UnityEngine.Object.Instantiate(panel); wallGo.transform.position = new Vector3(31, 1, 0); wallGo.transform.eulerAngles = new Vector3(0, 0, 90); // faces -x, edge on to the sun
+                        foreach (var g in new[] { panel, wallGo }) GameObjectUtility.SetStaticEditorFlags(g, StaticEditorFlags.ContributeGI);
+                        var panelR = panel.GetComponent<MeshRenderer>(); var wallR = wallGo.GetComponent<MeshRenderer>();
+                        wallR.sharedMaterial = white;
+                        var ps = new BakeSettings { texelsPerUnit = 10, atlasSize = 256, samples = 256, bounces = 1, hardwareRT = hw };
+                        Func<Material, Vector3, float> wallLight = (mat, euler) =>
+                        {
+                            panelR.sharedMaterial = mat; panel.transform.eulerAngles = euler;
+                            var maps = Baker.Bake(ps); var wo = wallR.lightmapScaleOffset; float sum = 0;
+                            for (int i = 0; i < 5; i++) for (int j = 0; j < 5; j++) sum += maps[wallR.lightmapIndex].GetPixelBilinear((0.1f + 0.2f * i) * wo.x + wo.z, (0.1f + 0.2f * j) * wo.y + wo.w).r / 25;
+                            return sum;
+                        };
+                        var plainMat = new Material(Shader.Find("Standard")) { color = Color.white };
+                        float up = wallLight(plainMat, Vector3.zero), down = wallLight(plainMat, new Vector3(180, 0, 0));
+                        plainMat.doubleSidedGI = true;
+                        float twoSided = wallLight(plainMat, new Vector3(180, 0, 0));
+                        Check(up > 0.02f && down < up * 0.05f && Mathf.Abs(twoSided / up - 1) < 0.05f,
+                            "a back face absorbs bounced light unless Double Sided GI (" + up + ", back " + down + ", double sided " + twoSided + ")");
+                        if (!UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline) // the Standard shader's META pass renders in the built-in pipeline only
+                        {
+                            var metalMap = new Texture2D(2, 2, TextureFormat.RGBA32, false, true);
+                            metalMap.SetPixels(Enumerable.Repeat(new Color(1, 1, 1, 0.5f), 4).ToArray()); metalMap.Apply();
+                            var mapped = new Material(Shader.Find("Standard")) { color = Color.white };
+                            mapped.SetTexture("_MetallicGlossMap", metalMap); mapped.EnableKeyword("_METALLICGLOSSMAP"); mapped.SetFloat("_GlossMapScale", 1);
+                            var slider = new Material(Shader.Find("Standard")) { color = Color.white }; slider.SetFloat("_Metallic", 1); slider.SetFloat("_Glossiness", 0.5f);
+                            float viaMap = wallLight(mapped, Vector3.zero), viaSlider = wallLight(slider, Vector3.zero);
+                            Check(Mathf.Abs(viaMap / viaSlider - 1) < 0.1f && viaMap < up * 0.5f, "a metallic map bounces like the metallic slider (" + viaMap + ", slider " + viaSlider + ")");
+                        }
+                        UnityEngine.Object.DestroyImmediate(panel); UnityEngine.Object.DestroyImmediate(wallGo);
+                    }
+
+                    // Rectangle light: 2x2 emitter 1 unit above the floor. Analytic value under its center is 0.554.
+                    light.enabled = false;
+                    var rect = new GameObject("Rect").AddComponent<Light>();
+                    rect.type = LightType.Rectangle; rect.areaSize = new Vector2(2, 2);
+                    rect.transform.position = new Vector3(-2, 1, -2); rect.transform.rotation = Quaternion.Euler(90, 0, 0);
+                    rect.color = Color.white; rect.intensity = 1; rect.lightmapBakeType = LightmapBakeType.Baked;
+                    s.samples = 4096;
+                    var rectRaw = Baker.Bake(s);
+                    float under = 0; // 3 x 3 texels around the center: one texel alone is still too noisy for a 4% check
+                    for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) under += at(rectRaw, -2 + dx * 0.1f, -2 + dz * 0.1f) / 9;
+                    if (!Baker.Hdrp) // HDRP area lights are in nits, its own scale (checked against Unity's bake in Compare instead)
+                        Check(Mathf.Abs(under - 0.554f) < 0.02f, "rectangle light matches the analytic value (" + under + ")");
+                    // Disc light: radius 1, 1 unit above the floor. Analytic value under its center: R^2 / (h^2 + R^2) = 0.5.
+                    rect.type = LightType.Disc; rect.areaSize = new Vector2(1, 1); rect.transform.position = new Vector3(2, 1, -2);
+                    var discRaw = Baker.Bake(s);
+                    float underDisc = 0;
+                    for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) underDisc += at(discRaw, 2 + dx * 0.1f, -2 + dz * 0.1f) / 9;
+                    if (!Baker.Hdrp) Check(Mathf.Abs(underDisc - 0.5f) < 0.02f, "disc light matches the analytic value (" + underDisc + ")");
+                    UnityEngine.Object.DestroyImmediate(rect.gameObject);
+                    // Glowing surface: the same 2x2 square as the rectangle light, made of an emissive quad of radiance 1 facing
+                    // down, must give the same analytic 0.554, already at 256 samples (light aimed at directly, not found by chance).
+                    if (!UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline) // the Standard shader's emission
+                    {
+                        var glow = GameObject.CreatePrimitive(PrimitiveType.Quad);
+                        glow.transform.position = new Vector3(-2, 1, -2); glow.transform.eulerAngles = new Vector3(-90, 0, 0); glow.transform.localScale = new Vector3(2, 2, 1);
+                        GameObjectUtility.SetStaticEditorFlags(glow, StaticEditorFlags.ContributeGI);
+                        var glowMat = new Material(Shader.Find("Standard")) { color = Color.black };
+                        glowMat.EnableKeyword("_EMISSION"); glowMat.SetColor("_EmissionColor", Color.white); glowMat.globalIlluminationFlags = MaterialGlobalIlluminationFlags.BakedEmissive;
+                        glow.GetComponent<MeshRenderer>().sharedMaterial = glowMat;
+                        int keepBounces = s.bounces; s.bounces = 1; s.samples = 256;
+                        var glowRaw = Baker.Bake(s);
+                        float underGlow = 0;
+                        Vector4 go = floorR.lightmapScaleOffset; // the quad joins the atlas, which may move the floor in it
+                        for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++)
+                            underGlow += glowRaw[floorR.lightmapIndex].GetPixelBilinear(((-2 + dx * 0.1f) / 10 + 0.5f) * go.x + go.z, ((-2 + dz * 0.1f) / 10 + 0.5f) * go.y + go.w).r / 9;
+                        Check(Mathf.Abs(underGlow - 0.554f) < 0.025f, "a glowing surface matches the analytic value at 256 samples (" + underGlow + ")");
+                        s.bounces = keepBounces;
+                        UnityEngine.Object.DestroyImmediate(glow); UnityEngine.Object.DestroyImmediate(glowMat);
+                    }
+
+                    // Point light: built-in pipeline legacy falloff, 1 / (1 + 25 (d / range)^2), straight below the light.
+                    var point = new GameObject("Point").AddComponent<Light>();
+                    point.type = LightType.Point; point.lightmapBakeType = LightmapBakeType.Baked; point.range = 10; point.color = Color.white; point.intensity = unit;
+                    point.transform.position = new Vector3(-2, 2, -2);
+                    s.bounces = 0; s.samples = 256; // at 16 samples, noise alone can make the gap without the fix small
+                    // Seams: under a nearby lamp, the two sides of the seam must agree better with the fix than without.
+                    var lamp = new GameObject("Lamp").AddComponent<Light>();
+                    lamp.type = LightType.Point; lamp.lightmapBakeType = LightmapBakeType.Baked; lamp.range = 10; lamp.color = Color.white; lamp.intensity = unit;
+                    lamp.transform.position = new Vector3(22.3f, 0.5f, 0.4f);
+                    Func<Texture2D[], float> gap = maps =>
+                    {
+                        Vector4 o = seamR.lightmapScaleOffset;
+                        var m = maps[seamR.lightmapIndex];
+                        // GetPixelBilinear puts texel centers half a texel off from where the GPU has them: read like the GPU.
+                        Func<float, float, float> gpu = (u, v) => m.GetPixelBilinear(u - 0.5f / m.width, v - 0.5f / m.height).r;
+                        float sum = 0;
+                        for (float z = 0.1f; z < 2; z += 0.1f) // same points of the shared edge, read through each chart
+                            sum += Mathf.Abs(gpu(0.45f * o.x + o.z, z / 2 * o.y + o.w) - gpu((0.55f + 0.45f * z / 2) * o.x + o.z, o.w));
+                        return sum;
+                    };
+                    s.fixSeams = false;
+                    float gapOff = gap(Baker.Bake(s));
+                    s.fixSeams = true;
+                    var pointRaw = Baker.Bake(s);
+                    Check(gap(pointRaw) < gapOff * 0.2f, "seam fix brings both sides of a UV seam together (" + gapOff + " -> " + gap(pointRaw) + ")");
+                    UnityEngine.Object.DestroyImmediate(lamp.gameObject);
+                    float below = at(pointRaw, -2, -2);
+                    if (!UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline) // the other pipelines bake inverse square falloff
+                        Check(Mathf.Abs(below - 0.5f) < 0.01f, "point light uses Unity's legacy falloff (" + below + ")");
+                    UnityEngine.Object.DestroyImmediate(point.gameObject);
+
+                    // Sky: a flat gray sky fully visible from open floor must bake to exactly that gray (HDRP has no flat sky).
+                    if (!Baker.Hdrp)
+                    {
+                        RenderSettings.ambientLight = new Color(0.5f, 0.5f, 0.5f).gamma;
+                        s.bounces = 1; s.samples = 256;
+                        float open = at(Baker.Bake(s), -3, -2);
+                        Check(Mathf.Abs(open - 0.5f) < 0.02f, "flat sky lights open floor (" + open + ")");
+                        if (legacyProbes) Check(Mathf.Abs(probe(Vector3.up) - 0.5f) < 0.03f, "flat sky lights the probe (" + probe(Vector3.up) + ")");
+                        RenderSettings.ambientLight = Color.black;
+                    }
+
+                    // Textures: a red albedo texture on the cube must tint the light it bounces onto the floor.
+                    light.enabled = true; // still at 45 degrees
+                    var red = new Texture2D(2, 2); red.SetPixels(new[] { Color.red, Color.red, Color.red, Color.red }); red.Apply();
+                    var redMat = new Material(Shader.Find("Standard")) { mainTexture = red };
+                    cube.GetComponent<MeshRenderer>().sharedMaterial = redMat;
+                    s.bounces = 2;
+                    var tinted = Baker.Bake(s)[floorR.lightmapIndex].GetPixelBilinear((3 / 10f + 0.5f) * so.x + so.z, (1.2f / 10 + 0.5f) * so.y + so.w);
+                    Check(tinted.r > tinted.g + 0.05f && Mathf.Abs(tinted.g - 0.707f) < 0.03f, "albedo texture tints bounced light (r " + tinted.r + ", g " + tinted.g + ")");
+                    cube.GetComponent<MeshRenderer>().sharedMaterial = white;
+
+                    // Denoise: at a low sample count the filter must smooth bounced light (bounced = bake minus direct-only bake).
+                    Func<Texture2D[], Texture2D[], float> rough = (m, direct) =>
+                    {
+                        Color[] p = m[floorR.lightmapIndex].GetPixels(), d = direct[floorR.lightmapIndex].GetPixels();
+                        int x0 = (int)(so.z * 256) + 2, y0 = (int)(so.w * 256) + 2, n = (int)(so.x * 256) - 4;
+                        float sum = 0;
+                        for (int y = y0; y < y0 + n; y++)
+                            for (int x = x0; x < x0 + n - 1; x++)
+                                sum += Mathf.Abs((p[y * 256 + x + 1].r - d[y * 256 + x + 1].r) - (p[y * 256 + x].r - d[y * 256 + x].r));
+                        return sum;
+                    };
+                    Func<Texture2D[], Texture2D[], bool, float> total = (m, direct, far) =>
+                    {
+                        Color[] p = m[floorR.lightmapIndex].GetPixels(), d = direct[floorR.lightmapIndex].GetPixels();
+                        int x0 = (int)(so.z * 256) + 2, y0 = (int)(so.w * 256) + 2, n = (int)(so.x * 256) - 4;
+                        float sum = 0;
+                        for (int y = y0; y < y0 + n; y++)
+                            for (int x = x0; x < x0 + (far ? n / 2 : n); x++) sum += p[y * 256 + x].r - d[y * 256 + x].r; // far: only the half away from the cube
+                        return sum;
+                    };
+                    s.samples = 16; s.bounces = 0;
+                    var directOnly = Baker.Bake(s);
+                    s.bounces = 2; s.denoise = false;
+                    var noisyMaps = Baker.Bake(s);
+                    float noisy = rough(noisyMaps, directOnly), energy = total(noisyMaps, directOnly, false), energyFar = total(noisyMaps, directOnly, true);
+                    // Unbiased: few samples must give the same total bounced light as many samples, only noisier.
+                    s.samples = 1024;
+                    float reference = total(Baker.Bake(s), directOnly, false);
+                    Check(Mathf.Abs(energy / reference - 1) < 0.03f, "16 samples carry the same bounced light as 1024 (x" + energy / reference + ")");
+                    s.samples = 16;
+                    s.denoise = true;
+                    foreach (bool oidn in new[] { false, true })
+                    {
+                        s.oidn = oidn;
+                        var clean = Baker.Bake(s);
+                        float smooth = rough(clean, directOnly), kept = total(clean, directOnly, true) / energyFar; // away from the cube, whose buried floor texels are dropped
+                        // The built-in filter blurs wider, so more light crosses into the measured half: wider margin.
+                        Check(Mathf.Abs(kept - 1) < (oidn ? 0.1f : 0.15f), "denoise keeps the amount of bounced light (" + Baker.LastDenoiser + ": x" + kept + ")");
+                        Check(smooth < noisy * 0.5f, "denoise smooths bounced light (" + Baker.LastDenoiser + ": " + noisy + " -> " + smooth + ")");
+                    }
+                }
+                // Additive scenes: a second storage (another scene's) adds its lightmap next to this one and frees it when unloaded.
+                {
+                    int before = LightmapSettings.lightmaps.Length, floorIndex = floorR.lightmapIndex;
+                    var other = new GameObject("Other scene", typeof(MeshFilter), typeof(MeshRenderer));
+                    var otherMap = new Texture2D(4, 4);
+                    var otherStore = other.AddComponent<AnyBakeStorage>(); // its OnEnable runs with no lightmaps yet
+                    otherStore.lightmaps = new[] { otherMap }; otherStore.renderers = new Renderer[] { other.GetComponent<MeshRenderer>() };
+                    otherStore.indices = new[] { 0 }; otherStore.scaleOffsets = new[] { new Vector4(1, 1, 0, 0) };
+                    otherStore.Apply();
+                    int otherIndex = other.GetComponent<MeshRenderer>().lightmapIndex;
+                    bool both = before > 0 && LightmapSettings.lightmaps.Length == before + 1 && floorR.lightmapIndex == floorIndex && otherIndex == before && LightmapSettings.lightmaps[before].lightmapColor == otherMap;
+                    UnityEngine.Object.DestroyImmediate(other);
+                    Check(both && LightmapSettings.lightmaps.Length == before && LightmapSettings.lightmaps[floorIndex].lightmapColor,
+                        "a second scene's lightmaps load next to these and leave with it (" + otherIndex + ", " + LightmapSettings.lightmaps.Length + " left)");
+                    UnityEngine.Object.DestroyImmediate(otherMap);
+                }
+                // The bake keeps its settings in the scene; Clear removes the lightmaps and their folder.
+                var stored = new BakeSettings();
+                JsonUtility.FromJsonOverwrite(Baker.All<AnyBakeStorage>()[0].settings, stored);
+                Check(stored.samples == 16 && stored.texelsPerUnit == 10 && stored.denoise, "bake settings are saved with the scene");
+                Baker.Clear();
+                Check(Baker.All<AnyBakeStorage>().Length == 0 && floorR.lightmapIndex == -1 && LightmapSettings.lightmaps.Length == 0
+                    && !light.bakingOutput.isBaked && !AssetDatabase.IsValidFolder(Baker.OutputFolder(scene)), "Clear removes the baked lighting");
+
+                // META pass render (custom shaders' bounce color): a texture black below, white above, tinted orange.
+                {
+                    var tex = new Texture2D(2, 2) { filterMode = FilterMode.Point };
+                    tex.SetPixels(new[] { Color.black, Color.black, Color.white, Color.white }); tex.Apply();
+                    var mm = new Material(Shader.Find("Standard")) { mainTexture = tex, color = new Color(1, 0.5f, 0.25f) };
+                    var arr = new RenderTexture(16, 16, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB) { dimension = UnityEngine.Rendering.TextureDimension.Tex2DArray, volumeDepth = 1 };
+                    arr.Create();
+                    Baker.RenderMeta(mm, Baker.MetaPass(mm), arr, 0);
+                    var flat = new RenderTexture(16, 16, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
+                    Graphics.CopyTexture(arr, 0, 0, flat, 0, 0);
+                    RenderTexture.active = flat;
+                    var read = new Texture2D(16, 16, TextureFormat.RGBA32, false); read.ReadPixels(new Rect(0, 0, 16, 16), 0, 0);
+                    RenderTexture.active = null;
+                    Color top = read.GetPixel(8, 12), bottom = read.GetPixel(8, 3);
+                    Check(top.r > 0.8f && top.r > top.g + 0.1f && top.g > top.b + 0.05f && bottom.r < 0.1f && top.a > 0.99f,
+                        "META pass render keeps the texture's orientation and the material color (top " + top + ", bottom " + bottom + ")");
+                    arr.Release(); flat.Release();
+                }
+
+                // Terrains: a flat terrain under the sun gets a lightmap and blocks nothing it should not; Scale In Lightmap 0:
+                // no lightmap, but the object still casts its shadow.
+                {
+                    light.enabled = true; light.transform.rotation = Quaternion.Euler(90, 0, 0);
+                    var td = new TerrainData { heightmapResolution = 33, size = new Vector3(20, 10, 20) };
+                    var terrainGo = Terrain.CreateTerrainGameObject(td);
+                    terrainGo.transform.position = new Vector3(40, 0, 0);
+                    GameObjectUtility.SetStaticEditorFlags(terrainGo, StaticEditorFlags.ContributeGI);
+                    var terrain = terrainGo.GetComponent<Terrain>();
+                    // A tree (a 2 m cube prefab) at a quarter of the terrain: its shadow must fall on the terrain.
+                    var treeGo = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                    var treePrefab = PrefabUtility.SaveAsPrefabAsset(treeGo, "Assets/AnyBakeTest/TreeCube.prefab");
+                    UnityEngine.Object.DestroyImmediate(treeGo);
+                    td.treePrototypes = new[] { new TreePrototype { prefab = treePrefab } };
+                    td.SetTreeInstances(new[] { new TreeInstance { prototypeIndex = 0, position = new Vector3(0.25f, 0, 0.25f), widthScale = 2, heightScale = 2,
+                        color = Color.white, lightmapColor = Color.white } }, false);
+                    cube.GetComponent<MeshRenderer>().scaleInLightmap = 0;
+                    // A hole in the middle of the terrain (cells 14-17 of 32: 8.75-11.25 m) over a slab 1 m below: the sun reaches the
+                    // slab through the hole only.
+                    var solid = new bool[32, 32];
+                    for (int z = 0; z < 32; z++) for (int x = 0; x < 32; x++) solid[z, x] = x < 14 || x > 17 || z < 14 || z > 17;
+                    td.SetHoles(0, 0, solid);
+                    var below = new GameObject("Below", typeof(MeshFilter), typeof(MeshRenderer));
+                    below.GetComponent<MeshFilter>().sharedMesh = mesh; // the 10x10 floor mesh: u = x/10 + 0.5
+                    below.transform.position = new Vector3(50, -1, 10);
+                    var belowR = below.GetComponent<MeshRenderer>(); belowR.sharedMaterial = white;
+                    GameObjectUtility.SetStaticEditorFlags(below, StaticEditorFlags.ContributeGI);
+                    var maps = Baker.Bake(new BakeSettings { texelsPerUnit = 10, atlasSize = 256, samples = 16, bounces = 0 });
+                    {
+                        Vector4 bo = belowR.lightmapScaleOffset;
+                        Func<float, float, float> slab = (x, z) => maps[belowR.lightmapIndex].GetPixelBilinear((x / 10 + 0.5f) * bo.x + bo.z, (z / 10 + 0.5f) * bo.y + bo.w).r;
+                        float through = slab(0, 0), covered = slab(-3, -3);
+                        Check(through > 0.98f && covered < 0.01f, "terrain hole lets the sun through, the rest of the terrain does not (" + through + ", " + covered + ")");
+                        UnityEngine.Object.DestroyImmediate(below);
+                    }
+                    Vector4 to = terrain.lightmapScaleOffset, fo = floorR.lightmapScaleOffset;
+                    float lit = terrain.lightmapIndex >= 0 ? maps[terrain.lightmapIndex].GetPixelBilinear(0.75f * to.x + to.z, 0.75f * to.y + to.w).r : -1; // away from the hole and the tree
+                    Check(Mathf.Abs(lit - 1) < 0.02f && Baker.All<AnyBakeStorage>()[0].terrains.Length == 1, "terrain gets a lightmap (" + lit + ")");
+                    float underTree = terrain.lightmapIndex >= 0 ? maps[terrain.lightmapIndex].GetPixelBilinear(0.25f * to.x + to.z, 0.25f * to.y + to.w).r : -1;
+                    Check(underTree >= 0 && underTree < 0.05f, "terrain tree casts its shadow on the terrain (" + underTree + ")");
+                    float shade = maps[floorR.lightmapIndex].GetPixelBilinear((3 / 10f + 0.5f) * fo.x + fo.z, (2 / 10f + 0.5f) * fo.y + fo.w).r;
+                    Check(cube.GetComponent<MeshRenderer>().lightmapIndex == -1 && shade < 0.01f, "Scale In Lightmap 0: no lightmap, still casts its shadow (" + shade + ")");
+                    Baker.Clear();
+                    Check(terrain.lightmapIndex == -1, "Clear unbinds the terrain");
+                    UnityEngine.Object.DestroyImmediate(terrainGo);
+                    cube.GetComponent<MeshRenderer>().scaleInLightmap = 1;
+                }
+
+                // Volume: voxels read as Bakery's shaders read them (non-linear L1) give the sun from above exactly; a voxel
+                // inside the cube takes its open neighbours' light instead of the dark inside.
+                {
+                    var vol = new GameObject("Volume").AddComponent<AnyBakeVolume>();
+                    vol.transform.position = new Vector3(0, 1, 0); vol.size = new Vector3(10, 2, 10); vol.voxelsPerUnit = 2; // 20 x 4 x 20
+                    Baker.Bake(new BakeSettings { texelsPerUnit = 10, atlasSize = 256, samples = 16, bounces = 0 });
+                    var t0 = vol.bakedTexture0.GetPixels(); var t1 = vol.bakedTexture1.GetPixels(); var t2 = vol.bakedTexture2.GetPixels();
+                    // Red channel up and down, through the non-linear L1 evaluation Bakery's shaders use (Geomerics).
+                    Func<int, int, int, Vector2> upDown = (x, y, z) =>
+                    {
+                        int i = x + 20 * (y + 4 * z);
+                        float l0 = t0[i].r; var l1 = new Vector3(t1[i].r, t2[i].r, t0[i].a);
+                        float len = 0.5f * l1.magnitude, p = 1 + 2 * len / l0, a = (1 - len / l0) / (1 + len / l0);
+                        Func<float, float> eval = ny => l0 * (a + (1 - a) * (p + 1) * Mathf.Pow(Vector3.Dot(l1.normalized, new Vector3(0, ny, 0)) * 0.5f + 0.5f, p));
+                        return new Vector2(eval(1), eval(-1));
+                    };
+                    var open = upDown(3, 1, 6);    // (-3.25, 0.75, -1.75), open floor: the sun straight down gives 1 up, 0 down
+                    var buried = upDown(16, 0, 14); // (3.25, 0.25, 2.25), inside the cube
+                    Check(vol.bakedTexture0.width == 20 && vol.bakedTexture0.height == 4 && Shader.GetGlobalTexture("_Volume0") == vol.bakedTexture0,
+                        "volume bakes 20x4x20 voxels and binds them for Bakery-volume shaders");
+                    Check(Mathf.Abs(open.x - 1) < 0.05f && open.y < 0.05f, "volume voxel gets the sun from above only (up " + open.x + ", down " + open.y + ")");
+                    Check(buried.x > 0.5f, "voxel inside geometry takes its open neighbours' light (" + buried.x + ")");
+                    // The shader include reads the same values on the GPU (global volume, open voxel center, up and down).
+                    {
+                        var probeMat = new Material(Shader.Find("Hidden/AnyBake/VolumeProbe"));
+                        var one = new RenderTexture(1, 1, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear);
+                        var px = new Texture2D(1, 1, TextureFormat.RGBAFloat, false, true);
+                        Func<Vector3, float> gpu = n =>
+                        {
+                            probeMat.SetVector("_Pos", new Vector3(-3.25f, 0.75f, -1.75f)); probeMat.SetVector("_Nrm", n);
+                            Graphics.Blit(null, one, probeMat);
+                            RenderTexture.active = one; px.ReadPixels(new Rect(0, 0, 1, 1), 0, 0); px.Apply(); RenderTexture.active = null;
+                            return px.GetPixel(0, 0).r;
+                        };
+                        float gUp = gpu(Vector3.up), gDown = gpu(Vector3.down);
+                        Check(Mathf.Abs(gUp - open.x) < 0.01f && Mathf.Abs(gDown - open.y) < 0.01f, "shader include reads the volume as the bake wrote it (up " + gUp + ", down " + gDown + ")");
+                        UnityEngine.Object.DestroyImmediate(probeMat); one.Release(); UnityEngine.Object.DestroyImmediate(px);
+                    }
+                    // Assign To Materials: a material of a renderer in the volume holds it itself and reads the same light with no
+                    // global binding (VRChat strips the component that sets it); a later bake keeps the textures it points at.
+                    {
+                        var probeMat = new Material(Shader.Find("Hidden/AnyBake/VolumeProbeMaterial"));
+                        var holder = GameObject.CreatePrimitive(PrimitiveType.Cube); holder.transform.position = new Vector3(0, 1, -4);
+                        holder.GetComponent<MeshRenderer>().sharedMaterial = probeMat;
+                        int written = Baker.AssignVolumeToMaterials(vol, false);
+                        var before = vol.bakedTexture0;
+                        Shader.SetGlobalTexture("_Volume0", null); Shader.SetGlobalVector("_GlobalVolumeInvSize", Vector4.zero);
+                        var one = new RenderTexture(1, 1, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear);
+                        var px = new Texture2D(1, 1, TextureFormat.RGBAFloat, false, true);
+                        probeMat.SetVector("_Pos", new Vector3(-3.25f, 0.75f, -1.75f)); probeMat.SetVector("_Nrm", Vector3.up);
+                        Graphics.Blit(null, one, probeMat);
+                        RenderTexture.active = one; px.ReadPixels(new Rect(0, 0, 1, 1), 0, 0); px.Apply(); RenderTexture.active = null;
+                        float matUp = px.GetPixel(0, 0).r;
+                        Check(written == 1 && Mathf.Abs(matUp - open.x) < 0.01f, "volume assigned to materials lights them with no global binding (" + written + " material, up " + matUp + ")");
+                        Baker.Bake(new BakeSettings { texelsPerUnit = 10, atlasSize = 256, samples = 16, bounces = 0 });
+                        Check(vol.bakedTexture0 == before && probeMat.GetTexture("_Volume0") == vol.bakedTexture0, "a new bake keeps the volume textures that materials hold");
+                        UnityEngine.Object.DestroyImmediate(holder); UnityEngine.Object.DestroyImmediate(probeMat); one.Release(); UnityEngine.Object.DestroyImmediate(px);
+                    }
+                    // Local volume: a moving object with a receiver binds to it when it moves in, and lets go when it leaves.
+                    vol.isGlobal = false;
+                    var mover = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+                    mover.transform.position = new Vector3(30, 1, 30);
+                    var receiver = mover.AddComponent<AnyBakeVolumeReceiver>();
+                    var mr = mover.GetComponent<MeshRenderer>(); var mb = new MaterialPropertyBlock();
+                    mb.SetFloat("_OtherScript", 7); mr.SetPropertyBlock(mb); // another script's value must survive the volume
+                    mover.transform.position = new Vector3(0, 1, 0); receiver.Bind(); mr.GetPropertyBlock(mb);
+                    bool inside = mb.GetTexture("_Volume0") == vol.bakedTexture0 && mb.GetVector("_VolumeMin") == (Vector4)vol.bounds.min && mb.GetFloat("_OtherScript") == 7;
+                    mover.transform.position = new Vector3(30, 1, 30); receiver.Bind(); mb.Clear(); mr.GetPropertyBlock(mb);
+                    Check(inside && !mb.GetTexture("_Volume0") && mb.GetFloat("_OtherScript") == 7, "moving object binds to a local volume inside it and lets go outside, keeping other values");
+                    UnityEngine.Object.DestroyImmediate(mover);
+                    Baker.Clear();
+                    Check(!vol.bakedTexture0, "Clear removes the volume's textures");
+                    UnityEngine.Object.DestroyImmediate(vol.gameObject);
+                    // The GameObject menu item makes a volume around everything that is baked.
+                    Selection.activeObject = null;
+                    bool ran = EditorApplication.ExecuteMenuItem("GameObject/Light/AnyBake Volume");
+                    var made = Baker.All<AnyBakeVolume>().FirstOrDefault();
+                    Check(ran && made && made.bounds.Contains(floorR.bounds.min + Vector3.one * 0.01f) && made.bounds.Contains(cube.GetComponent<Renderer>().bounds.max - Vector3.one * 0.01f),
+                        "menu item creates a volume around the baked objects");
+                    if (made) UnityEngine.Object.DestroyImmediate(made.gameObject);
+                }
+                EditorSceneManager.SaveScene(scene);
+            }
+            catch (Exception e)
+            {
+                Debug.LogException(e);
+                if (Application.isBatchMode) EditorApplication.Exit(1);
+                throw;
+            }
+            Debug.Log("AnyBake self-test PASSED");
+        }
+    }
+}
