@@ -5,7 +5,7 @@ namespace AnyBake
 {
     // Unity only serializes lightmap bindings through its own LightingDataAsset, so we re-apply them on load. Each storage
     // adds its lightmaps to the ones already loaded (scenes loaded additively each keep theirs) and frees them on unload.
-    // shortcut: ignores static batching, upgrade for batched builds.
+    // Static batching keeps each renderer's lightmapScaleOffset, so it needs nothing here (checked in 2022.3 and 6000.0 Windows builds).
     [ExecuteAlways]
     public class AnyBakeStorage : MonoBehaviour
     {
@@ -20,6 +20,11 @@ namespace AnyBake
         public Vector4[] terrainScaleOffsets = new Vector4[0];
         public ReflectionProbe[] reflectionProbes = new ReflectionProbe[0]; // Baked reflection probes, rendered after the lightmaps
         public Texture[] reflectionTextures = new Texture[0];
+        // Baked and Mixed lights, with what the bake made of them (lightmap bake type, mixed lighting mode, shadowmask channel,
+        // probe occlusion index). In a build Unity reads that from its own lighting data, which AnyBake does not write:
+        // without it, a player draws baked lights in realtime on top of their lightmaps.
+        public Light[] lights = new Light[0];
+        public Vector4[] lightOutputs = new Vector4[0];
         [HideInInspector] public string settings; // the bake settings used, as JSON, so the AnyBake window reopens with them
 
         [System.NonSerialized] Texture2D[] applied; // the lightmaps this storage put in LightmapSettings
@@ -31,6 +36,10 @@ namespace AnyBake
         void Release()
         {
             if (applied == null) return;
+#if UNITY_EDITOR
+            // A build that strips this component (VRChat) disables it after the scene loaded: its lightmaps must stay for the build to save.
+            if (UnityEditor.BuildPipeline.isBuildingPlayer) return;
+#endif
             var all = new List<LightmapData>(LightmapSettings.lightmaps);
             for (int i = 0; i < all.Count; i++)
                 if (all[i] != null && all[i].lightmapColor && System.Array.IndexOf(applied, all[i].lightmapColor) >= 0) all[i] = new LightmapData();
@@ -73,6 +82,13 @@ namespace AnyBake
                 terrains[i].lightmapIndex = terrainIndices[i] >= 0 && terrainIndices[i] < slot.Length ? slot[terrainIndices[i]] : terrainIndices[i];
                 terrains[i].lightmapScaleOffset = terrainScaleOffsets[i];
             }
+            for (int i = 0; i < lights.Length && i < lightOutputs.Length; i++)
+                if (lights[i])
+                    lights[i].bakingOutput = new LightBakingOutput
+                    {
+                        isBaked = true, lightmapBakeType = (LightmapBakeType)(int)lightOutputs[i].x, mixedLightingMode = (MixedLightingMode)(int)lightOutputs[i].y,
+                        occlusionMaskChannel = (int)lightOutputs[i].z, probeOcclusionLightIndex = (int)lightOutputs[i].w
+                    };
             for (int i = 0; i < reflectionProbes.Length && i < reflectionTextures.Length; i++)
                 if (reflectionProbes[i] && reflectionTextures[i]) reflectionProbes[i].bakedTexture = reflectionTextures[i];
         }

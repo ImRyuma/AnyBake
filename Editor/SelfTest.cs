@@ -202,6 +202,12 @@ namespace AnyBake
                     Check(at(cutRaw, -3.5f, -2) > 0.99f && at(cutRaw, -2.5f, -2) < 0.01f,
                         "alpha cutout lets light through the holes only (" + at(cutRaw, -3.5f, -2) + ", " + at(cutRaw, -2.5f, -2) + ")");
                     Check(light.bakingOutput.isBaked && floorR.lightmapIndex == 0 && LightmapSettings.lightmaps.Length == 1, "scene is bound to the lightmap");
+                    // A build has no Unity lighting data to tell it the light is baked: the storage must say so, or players draw it twice.
+                    var bakedAs = light.bakingOutput;
+                    light.bakingOutput = new LightBakingOutput();
+                    UnityEngine.Object.FindObjectOfType<AnyBakeStorage>().Apply();
+                    Check(light.bakingOutput.isBaked && light.bakingOutput.lightmapBakeType == bakedAs.lightmapBakeType
+                        && light.bakingOutput.occlusionMaskChannel == bakedAs.occlusionMaskChannel, "the storage marks baked lights as baked on load (builds)");
 
                     // Bounce: light reflected by the lit cube sides must reach the floor next to it, and stay finite.
                     s.bounces = 2; s.samples = 256;
