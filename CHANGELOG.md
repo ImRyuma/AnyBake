@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- Custom shaders (Shader Graph and others) with a non-integer tiling inside them gave the wrong bounce color past one
+  UV period: their META pass was rendered over one period and repeated. When the render does not repeat every period
+  and the meshes go past it, it now covers the UV range they use.
+- Baking with AnyBake after Unity's own Generate Lighting in the same editor session crashed the editor (Unity 2022.3)
+  when the scene had light probes (Unity's LightProbes.bakedProbes setter, on the probe set Unity had just written). AnyBake now
+  places the probes again in that case, from no lighting data, as it does when probes moved.
+- Light probes got too much bounced light: the surfaces their rays bounce off took the lights without their cosine.
+  With a sun 30 degrees above the horizon, a probe's light from the floor below was twice Unity's (0.916 against
+  0.454); now 0.439. Lightmaps were not affected.
+- Light probes far from the scene origin were placed again (Unity's bake run once more, 35 s on a test level) on
+  every bake since 0.3.1: Unity keeps their positions up to 1.7 cm off at 3 km, so they never matched to the
+  centimetre. They are now matched within 1 cm + 1e-5 of the largest coordinate.
+
 ## 0.3.1-beta.1 - 2026-12-19
 
 - Builds: baked lights were drawn twice in players (in the lightmap and again in realtime), because a player reads which
