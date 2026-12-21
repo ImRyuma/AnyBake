@@ -284,7 +284,9 @@ float3 Direct(float3 p, float3 n, bool first, int from, int to, inout uint rng, 
         if (l.flags.z == 0 || Hit(p, L, t, true, unused) < 0) // flags.z: light casts shadows
         {
             if (maskOnly) { gMask += float4(l.ind.w == 0, l.ind.w == 1, l.ind.w == 2, l.ind.w == 3); continue; } // no dynamic index: FXC cannot unroll it
-            float w = _Probe ? 1 : ndl; // a probe takes the light itself, not its cosine to the axis: it is placed by direction later
+            // A probe takes the light itself, not its cosine to the axis: it is placed by direction later. Surfaces its rays
+            // bounce off take the cosine as any surface does.
+            float w = _Probe && first ? 1 : ndl;
             sum += c * w;
             wdir += float4(L, 1) * Lum(c * w);
         }
