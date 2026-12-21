@@ -137,6 +137,16 @@ namespace AnyBake
                     var raw = Baker.Bake(s);
                     Check((Baker.LastBackend == "hardware ray tracing") == hw, "backend is " + Baker.LastBackend);
                     if (!Baker.Hdrp) Check(refl.bakedTexture && AssetDatabase.GetAssetPath(refl.bakedTexture).Contains("/ReflectionProbe-0"), "baked reflection probe is rendered with the new lightmaps");
+                    if (!Baker.Hdrp && !hw)
+                    {
+                        // A re-bake overwrites the probe's texture (same GUID) and removes one no probe uses any more.
+                        string reflPath = AssetDatabase.GetAssetPath(refl.bakedTexture), stalePath = reflPath.Replace("ReflectionProbe-0", "ReflectionProbe-7");
+                        string guid = AssetDatabase.AssetPathToGUID(reflPath);
+                        AssetDatabase.CopyAsset(reflPath, stalePath);
+                        Baker.Bake(s);
+                        Check(AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(refl.bakedTexture)) == guid && !File.Exists(stalePath),
+                            "a re-bake keeps the reflection probe texture's GUID and removes stale ones");
+                    }
                     Vector4 so = floorR.lightmapScaleOffset;
                     Func<Texture2D[], float, float, float> at = (maps, x, z) =>
                         maps[floorR.lightmapIndex].GetPixelBilinear((x / 10 + 0.5f) * so.x + so.z, (z / 10 + 0.5f) * so.y + so.w).r;

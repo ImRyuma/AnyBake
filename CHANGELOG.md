@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Faster save: textures from the last bake that the new one overwrites are no longer deleted first (52 reflection probe
+  textures took 4 s to delete one by one); stale ones go in one call. Lightmaps are imported once when their import
+  settings are already right, not twice. HordeVR: 107 s -> 98 s. Overwritten textures keep their GUIDs.
+
 ## 0.3.1-beta.1 - 2026-12-19
 
 - Builds: baked lights were drawn twice in players (in the lightmap and again in realtime), because a player reads which
