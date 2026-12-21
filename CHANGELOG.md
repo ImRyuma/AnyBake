@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Faster bounces with many lights: where a bounce ray lands, one light is picked in proportion to the light it would
+  bring there (weighted reservoir sampling), and only it gets a shadow ray, instead of every light. Unbiased.
+  HordeVR (265 lights, 3 bounces): lightmaps 53 s -> 39 s, whole bake 107 s -> 92 s; error against a 4x-sample
+  reference 5.0% -> 5.1% (3 runs each), mean brightness the same.
+
 ## 0.3.1-beta.1 - 2026-12-19
 
 - Builds: baked lights were drawn twice in players (in the lightmap and again in realtime), because a player reads which
