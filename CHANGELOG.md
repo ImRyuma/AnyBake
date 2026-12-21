@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Light probes far from the scene origin were placed again (Unity's bake run once more, 35 s on a test level) on
+  every bake since 0.3.1: Unity keeps their positions up to 1.7 cm off at 3 km, so they never matched to the
+  centimetre. They are now matched within 1 cm + 1e-5 of the largest coordinate.
+
 ## 0.3.1-beta.1 - 2026-12-19
 
 - Builds: baked lights were drawn twice in players (in the lightmap and again in realtime), because a player reads which

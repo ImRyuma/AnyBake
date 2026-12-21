@@ -156,6 +156,9 @@ namespace AnyBake
                         Check(inside[0].r > 0.8f, "probe inside geometry takes its open neighbours' light instead of black (" + inside[0].r + ")");
                         if (!hw)
                         {
+                            // Unity keeps probe positions a little off far from the origin: that is no move (HordeVR, 3 km out).
+                            Check(!Baker.ProbesMoved(new[] { new Vector3(3121.82f, 5.4f, -2.64f), new Vector3(0, 0, 0) }, new[] { new Vector3(0, 0, 0.004f), new Vector3(3121.82f, 5.4f, -2.65f) })
+                                && Baker.ProbesMoved(new[] { new Vector3(0, 0, 0) }, new[] { new Vector3(0, 0, 0.05f) }), "placed probes match their groups within float precision, a real move is caught");
                             var placed = group.probePositions;
                             group.probePositions = placed.Concat(new[] { new Vector3(-2, 2, -3) }).ToArray();
                             Baker.Bake(s);
