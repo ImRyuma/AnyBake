@@ -163,7 +163,7 @@ Each one is marked with a `shortcut:` comment in the code.
   rendered it, so (as for Unity's own bake) render one frame in the Scene view after changing it. Tube lights are not
   baked (neither does Unity). Gamma color space projects get a warning: AnyBake always bakes in Linear.
 - Built-in pipeline spot lights: the outer 10% of the cone can come out 5-15% darker than Unity's bake.
-- Light probes: Unity 2022.3's bake puts about 6% less light in legacy probes than the light that reaches them
+- Light probes: Unity 2021.3's and 2022.3's bakes put about 6% less light in legacy probes than the light that reaches them
   (every light type, every band; its lightmaps match the exact light). Unity 6's does not, and AnyBake's probes match
   it exactly for the lights' own part. With Remove Ringing on, the probes' bounced light is windowed like the lights'
   part: per axis within 10-22% of Unity's, which transforms it another, unknown way.
