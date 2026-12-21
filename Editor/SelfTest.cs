@@ -448,6 +448,13 @@ namespace AnyBake
                     Check(top.r > 0.8f && top.r > top.g + 0.1f && top.g > top.b + 0.05f && bottom.r < 0.1f && top.a > 0.99f,
                         "META pass render keeps the texture's orientation and the material color (top " + top + ", bottom " + bottom + ")");
                     arr.Release(); flat.Release();
+                    // A tiling of 2 repeats every UV period, 1.5 does not: that one is rendered over the meshes' UV range instead.
+                    var rg = new Texture2D(2, 1, TextureFormat.RGBA32, false) { filterMode = FilterMode.Point };
+                    rg.SetPixels(new[] { Color.red, Color.green }); rg.Apply();
+                    var tiled = new Material(Shader.Find("Standard")) { mainTexture = rg };
+                    tiled.mainTextureScale = new Vector2(2, 2); bool whole = Baker.MetaRepeats(tiled, 64);
+                    tiled.mainTextureScale = new Vector2(1.5f, 1.5f); bool half = Baker.MetaRepeats(tiled, 64);
+                    Check(whole && !half, "a META render with a non-integer tiling is told apart (2: " + whole + ", 1.5: " + half + ")");
                 }
 
                 // Terrains: a flat terrain under the sun gets a lightmap and blocks nothing it should not; Scale In Lightmap 0:

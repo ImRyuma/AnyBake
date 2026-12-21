@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Custom shaders (Shader Graph and others) with a non-integer tiling inside them gave the wrong bounce color past one
+  UV period: their META pass was rendered over one period and repeated. When the render does not repeat every period
+  and the meshes go past it, it now covers the UV range they use.
+
 ## 0.3.1-beta.1 - 2026-12-19
 
 - Builds: baked lights were drawn twice in players (in the lightmap and again in realtime), because a player reads which
