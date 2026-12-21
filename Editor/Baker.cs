@@ -700,6 +700,26 @@ namespace AnyBake
             }
         }
 
+        // Imports a texture just written, with the given import settings. A re-bake finds them already set: one import, not
+        // two (the second, which compresses the texture again, took most of the save time).
+        static Texture2D ImportTexture(string path, Action<TextureImporter> set)
+        {
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate);
+            var imp = (TextureImporter)AssetImporter.GetAtPath(path);
+            string before = EditorJsonUtility.ToJson(imp);
+            set(imp);
+            if (EditorJsonUtility.ToJson(imp) != before) imp.SaveAndReimport();
+            return AssetDatabase.LoadAssetAtPath<Texture2D>(path);
+        }
+
+        // Unity's Remove Ringing window on a probe's light: band 1 x 0.5291, band 2 x 0.1247 (measured on Unity's bake).
+        static SphericalHarmonicsL2 Window(SphericalHarmonicsL2 sh)
+        {
+            for (int c = 0; c < 3; c++)
+                for (int b = 1; b < 9; b++) sh[c, b] *= b < 4 ? 0.5291f : 0.1247f;
+            return sh;
+        }
+
         // Folder the lightmaps of a scene go to.
         public static string OutputFolder(UnityEngine.SceneManagement.Scene scene)
         {
@@ -1490,7 +1510,7 @@ namespace AnyBake
                     var pp = probesOnly ? probeRequest : probeSet.positions;
                     var back = new float[pp.Length];
                     var sh = new SphericalHarmonicsL2[pp.Length];
-                    var shDirect = probesOnly ? new SphericalHarmonicsL2[pp.Length] : sh;
+                    var shDirect = new SphericalHarmonicsL2[pp.Length];
                     var dirs = new Vector3[ProbeDirs];
                     for (int k = 0; k < ProbeDirs; k++) // evenly spread (Fibonacci sphere)
                     {
@@ -1604,6 +1624,14 @@ namespace AnyBake
                         }
                         else
                         {
+                            // Unity's Remove Ringing (LightProbeGroup.dering, on by default) softens each probe with a window per band:
+                            // fixed for the lights' part (measured on Unity's bake, 2022.3, any light type or direction). Windowing the
+                            // bounced part the same way comes closest to Unity's bake (worst axis 11-17% off, against 27-79% for the
+                            // lights' part alone), though Unity's own transform of it is not a fixed window.
+                            // shortcut: one flag for the whole set (the majority of the groups), upgrade to per group if scenes mix them.
+                            var probeGroups = All<LightProbeGroup>().Where(g => g.isActiveAndEnabled).ToArray();
+                            bool dering = probeGroups.Count(g => g.dering) * 2 > probeGroups.Length;
+                            for (int i = 0; i < pp.Length; i++) sh[i] = dering ? Window(sh[i] + shDirect[i]) : sh[i] + shDirect[i];
                             // A probe buried in a wall sees only back faces and bakes black, darkening whatever samples it:
                             // it takes the average of its 4 nearest open probes instead (Unity's legacy probes have no validity).
                             var open = Enumerable.Range(0, pp.Length).Where(i => back[i] <= 0.25f).ToArray();
@@ -1658,15 +1686,20 @@ namespace AnyBake
             // 8. Save, import as lightmaps, bind to the scene.
             string outDir = OutputFolder(scene);
             Directory.CreateDirectory(outDir);
-            // A smaller bake than the last one leaves its extra lightmaps behind: remove them.
+            // A smaller bake than the last one leaves its extra lightmaps and reflection probe textures behind: remove them
+            // (in one go: one by one, 52 probe textures took 4 s). The others are overwritten, keeping their GUIDs.
+            var reflection = All<ReflectionProbe>().Where(p => !Hdrp && p.isActiveAndEnabled && p.mode == ReflectionProbeMode.Baked).OrderBy(p => p.name).ToArray();
+            var stale = new List<string>();
             foreach (var old in Directory.GetFiles(outDir))
             {
                 string f = Path.GetFileNameWithoutExtension(old), num = new string(f.SkipWhile(c => !char.IsDigit(c)).TakeWhile(char.IsDigit).ToArray());
                 int n;
-                if (!old.EndsWith(".meta") && ((f.StartsWith("Lightmap-") || f.StartsWith("Shadowmask-")) && int.TryParse(num, out n)
-                    && (n >= atlasCount || (f.EndsWith("_dir") && !s.directional) || (f.StartsWith("Shadowmask-") && !useMask)) || f.StartsWith("ReflectionProbe-")))
-                    AssetDatabase.DeleteAsset(outDir + "/" + Path.GetFileName(old));
+                if (!old.EndsWith(".meta") && int.TryParse(num, out n) && ((f.StartsWith("Lightmap-") || f.StartsWith("Shadowmask-"))
+                    && (n >= atlasCount || (f.EndsWith("_dir") && !s.directional) || (f.StartsWith("Shadowmask-") && !useMask)) || f.StartsWith("ReflectionProbe-") && n >= reflection.Length))
+                    stale.Add(outDir + "/" + Path.GetFileName(old));
             }
+            var failed = new List<string>();
+            if (stale.Count > 0) AssetDatabase.DeleteAssets(stale.ToArray(), failed);
             var raw = new Texture2D[atlasCount];
             var maps = new Texture2D[atlasCount];
             var dirMaps = new Texture2D[s.directional ? atlasCount : 0];
@@ -1678,36 +1711,24 @@ namespace AnyBake
                 raw[i].SetPixels(rawPx[i]);
                 rawPx[i] = null;
                 File.WriteAllBytes(path, raw[i].EncodeToEXR(Texture2D.EXRFlags.CompressZIP));
-                AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate);
-                var imp = (TextureImporter)AssetImporter.GetAtPath(path);
-                imp.textureType = TextureImporterType.Lightmap;
-                imp.wrapMode = TextureWrapMode.Clamp;
-                imp.textureCompression = s.compression == LightmapCompression.None ? TextureImporterCompression.Uncompressed
-                    : s.compression == LightmapCompression.HighQuality ? TextureImporterCompression.CompressedHQ
-                    : s.compression == LightmapCompression.LowQuality ? TextureImporterCompression.CompressedLQ : TextureImporterCompression.Compressed;
-                imp.SaveAndReimport();
-                maps[i] = AssetDatabase.LoadAssetAtPath<Texture2D>(path);
+                maps[i] = ImportTexture(path, imp =>
+                {
+                    imp.textureType = TextureImporterType.Lightmap;
+                    imp.wrapMode = TextureWrapMode.Clamp;
+                    imp.textureCompression = s.compression == LightmapCompression.None ? TextureImporterCompression.Uncompressed
+                        : s.compression == LightmapCompression.HighQuality ? TextureImporterCompression.CompressedHQ
+                        : s.compression == LightmapCompression.LowQuality ? TextureImporterCompression.CompressedLQ : TextureImporterCompression.Compressed;
+                });
                 if (useMask)
                 {
                     path = outDir + "/Shadowmask-" + i + ".png";
                     File.WriteAllBytes(path, maskPng[i]);
-                    AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate);
-                    imp = (TextureImporter)AssetImporter.GetAtPath(path);
-                    imp.textureType = TextureImporterType.Shadowmask;
-                    imp.sRGBTexture = false;
-                    imp.wrapMode = TextureWrapMode.Clamp;
-                    imp.SaveAndReimport();
-                    masks[i] = AssetDatabase.LoadAssetAtPath<Texture2D>(path);
+                    masks[i] = ImportTexture(path, imp => { imp.textureType = TextureImporterType.Shadowmask; imp.sRGBTexture = false; imp.wrapMode = TextureWrapMode.Clamp; });
                 }
                 if (!s.directional) continue;
                 path = outDir + "/Lightmap-" + i + "_dir.png";
                 File.WriteAllBytes(path, dirPng[i]);
-                AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate);
-                imp = (TextureImporter)AssetImporter.GetAtPath(path);
-                imp.textureType = TextureImporterType.DirectionalLightmap;
-                imp.wrapMode = TextureWrapMode.Clamp;
-                imp.SaveAndReimport();
-                dirMaps[i] = AssetDatabase.LoadAssetAtPath<Texture2D>(path);
+                dirMaps[i] = ImportTexture(path, imp => { imp.textureType = TextureImporterType.DirectionalLightmap; imp.wrapMode = TextureWrapMode.Clamp; });
             }
 
             var store = All<AnyBakeStorage>().FirstOrDefault();
@@ -1737,7 +1758,6 @@ namespace AnyBake
             // Baked reflection probes, rendered with the new lightmaps (and baked lights no longer drawn in realtime), as
             // Unity's Generate Lighting does: shiny surfaces otherwise reflect whatever lighting the probes last saw.
             // shortcut: HDRP probes are skipped (this call there corrupts the next bakes, measured), upgrade through HDRP's own probe baking.
-            var reflection = All<ReflectionProbe>().Where(p => !Hdrp && p.isActiveAndEnabled && p.mode == ReflectionProbeMode.Baked).OrderBy(p => p.name).ToArray();
             var reflectionTex = new Texture[reflection.Length];
             for (int i = 0; i < reflection.Length; i++)
             {
