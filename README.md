@@ -194,8 +194,9 @@ Unity -batchmode -projectPath <project using the package> -executeMethod AnyBake
 
 Add `-force-d3d12` to also test the hardware backend. Do not pass `-nographics`.
 
-Verified on Unity 2021.3, 2022.3 and 6000.0 (Unity 6; D3D11 and D3D12, NVIDIA RTX 4070 Laptop), in the built-in
-pipeline and in HDRP 17; both backends produce the same values. Checks that depend on the pipeline adapt to it (HDRP's
+Verified on Unity 2021.3, 2022.3 and 6000.0 (Unity 6; D3D11 and D3D12, NVIDIA RTX 4070 Laptop): the built-in
+pipeline on all three, URP 14 (2022.3) and 17 (Unity 6), HDRP 12 (2021.3), 14 (2022.3) and 17 (Unity 6); both backends
+produce the same values. Checks that depend on the pipeline adapt to it (HDRP's
 physical light units, its own sky, no legacy light probes when the project uses Adaptive Probe Volumes).
 
 Against Unity 6's own Progressive GPU bake (same scene, 1024 samples, filtering off), in the built-in pipeline and URP:
