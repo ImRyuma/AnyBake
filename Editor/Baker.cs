@@ -67,16 +67,15 @@ namespace AnyBake
             get { var rp = GraphicsSettings.currentRenderPipeline; return rp && rp.GetType().Name.StartsWith("HDRenderPipeline"); }
         }
 
-        // Renders the material's bounce color over one period of its UV0 into one slice of the texture array, as the META
-        // pass gives it to Unity's bake. Alpha: 1 where drawn, 0 where the pass clips (cutout).
-        // shortcut: the shader's own tiling is baked into the slice, so a non-integer tiling repeats wrongly past one
-        // period; upgrade by rendering over the UV range each mesh uses.
-        public static void RenderMeta(Material m, int pass, RenderTexture target, int slice)
+        // Renders the material's bounce color over a range of its UV0 (by default one period, 0 to 1) into one slice of the
+        // texture array, as the META pass gives it to Unity's bake. Alpha: 1 where drawn, 0 where the pass clips (cutout).
+        public static void RenderMeta(Material m, int pass, RenderTexture target, int slice, Rect? uv0 = null)
         {
             var quad = new Mesh();
             var corners = new[] { new Vector3(0, 0, 0), new Vector3(1, 0, 0), new Vector3(1, 1, 0), new Vector3(0, 1, 0) };
             var uv = corners.Select(c => (Vector2)c).ToArray();
-            quad.vertices = corners; quad.uv = uv; quad.uv2 = uv; quad.uv3 = uv;
+            var range = uv0 ?? new Rect(0, 0, 1, 1);
+            quad.vertices = corners; quad.uv = uv.Select(c => range.min + Vector2.Scale(c, range.size)).ToArray(); quad.uv2 = uv; quad.uv3 = uv;
             quad.normals = Enumerable.Repeat(Vector3.back, 4).ToArray();
             quad.tangents = Enumerable.Repeat(new Vector4(1, 0, 0, 1), 4).ToArray();
             quad.colors = Enumerable.Repeat(Color.white, 4).ToArray();
@@ -643,6 +642,58 @@ namespace AnyBake
             finally { ownBake = false; Lightmapping.lightingSettings = old; Object.DestroyImmediate(off); }
         }
 
+        // UV0 bounds of each META material's triangles (uvs2: UV0 of the three corners, material index in the 4th's z).
+        static Dictionary<int, Rect> MetaRanges(List<int> metaMats, Vector4[] uvs2, List<Vector4> matData)
+        {
+            var wanted = new HashSet<int>(metaMats);
+            var range = new Dictionary<int, Rect>();
+            for (int i = 0; i < uvs2.Length / 2; i++)
+            {
+                Vector4 a = uvs2[i * 2], b = uvs2[i * 2 + 1];
+                int mi = (int)b.z;
+                if (!wanted.Contains(mi)) continue;
+                float x0 = Mathf.Min(a.x, Mathf.Min(a.z, b.x)), x1 = Mathf.Max(a.x, Mathf.Max(a.z, b.x));
+                float y0 = Mathf.Min(a.y, Mathf.Min(a.w, b.y)), y1 = Mathf.Max(a.y, Mathf.Max(a.w, b.y));
+                Rect r;
+                range[mi] = range.TryGetValue(mi, out r) ? Rect.MinMaxRect(Mathf.Min(r.xMin, x0), Mathf.Min(r.yMin, y0), Mathf.Max(r.xMax, x1), Mathf.Max(r.yMax, y1)) : Rect.MinMaxRect(x0, y0, x1, y1);
+            }
+            return range;
+        }
+
+        // Whether the material's META render repeats every 1 in UV0: the period from 0 to 1 and the one from 1 to 2 (both axes)
+        // look the same. Not with a non-integer tiling inside the shader (a Shader Graph tiling node, say).
+        internal static bool MetaRepeats(Material m, int size)
+        {
+            var arr = new RenderTexture(size, size, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB) { dimension = TextureDimension.Tex2DArray, volumeDepth = 2 };
+            var flat = new RenderTexture(size, size, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
+            var read = new Texture2D(size, size, TextureFormat.RGBA32, false);
+            var prev = RenderTexture.active;
+            try
+            {
+                arr.Create(); flat.Create();
+                RenderMeta(m, MetaPass(m), arr, 0);
+                RenderMeta(m, MetaPass(m), arr, 1, new Rect(1, 1, 1, 1));
+                var px = new Color32[2][];
+                for (int k = 0; k < 2; k++)
+                {
+                    Graphics.CopyTexture(arr, k, 0, flat, 0, 0);
+                    RenderTexture.active = flat;
+                    read.ReadPixels(new Rect(0, 0, size, size), 0, 0);
+                    px[k] = read.GetPixels32();
+                }
+                long diff = 0;
+                for (int i = 0; i < px[0].Length; i++)
+                    diff += Math.Abs(px[0][i].r - px[1][i].r) + Math.Abs(px[0][i].g - px[1][i].g) + Math.Abs(px[0][i].b - px[1][i].b) + Math.Abs(px[0][i].a - px[1][i].a);
+                return diff < px[0].Length * 4L; // under 1/255 per channel on average: rounding, not a shifted pattern
+            }
+            finally
+            {
+                RenderTexture.active = prev;
+                arr.Release(); flat.Release();
+                Object.DestroyImmediate(arr); Object.DestroyImmediate(flat); Object.DestroyImmediate(read);
+            }
+        }
+
         // Folder the lightmaps of a scene go to.
         public static string OutputFolder(UnityEngine.SceneManagement.Scene scene)
         {
@@ -728,6 +779,7 @@ namespace AnyBake
             var matData = new List<Vector4> { Color.gray, Color.clear, new Vector4(1, 1, 0, 0), Vector4.zero };
             Func<Material, Vector4> emission = m => { Vector4 e = Emission(m); e.w = m.doubleSidedGI ? 1 : 0; return e; };
             var matIndex = new Dictionary<Material, int>();
+            var metaMats = new List<int>(); // materials whose bounce color is a META render, sampled through their own UV range when needed
             var textures = new List<Object> { Texture2D.whiteTexture };
             var texIndex = new Dictionary<Object, int>();
             Func<Object, int> slice = t =>
@@ -756,6 +808,9 @@ namespace AnyBake
                     matData.Add(emission(m));
                     matData.Add(new Vector4(1, 1, 0, 0));
                     matData.Add(new Vector4(slice(m), EmissionMapSlice(m, slice), cutoff > 0 ? 0.5f : cutoff, 0));
+                    // An emission map is sampled with the same tiling: such materials keep the one-period render.
+                    // shortcut: there a non-integer tiling inside the shader repeats wrongly past one period, upgrade if it shows.
+                    if (EmissionMapSlice(m, slice) == 0) metaMats.Add(i);
                     return i;
                 }
                 matData.Add(Albedo(m, out spec));
@@ -1118,14 +1173,23 @@ namespace AnyBake
             var prevActive = RenderTexture.active;
             try
             {
-                triBuf.SetData(tris); uvBuf.SetData(uvs2); matBuf.SetData(matData.ToArray()); lightBuf.SetData(lightData.ToArray());
+                triBuf.SetData(tris); uvBuf.SetData(uvs2); lightBuf.SetData(lightData.ToArray());
                 texArray.Create(); cube.Create();
+                var metaRange = MetaRanges(metaMats, uvs2, matData);
                 for (int i = 0; i < textures.Count; i++)
                 {
                     var mt = textures[i] as Material;
-                    if (mt) RenderMeta(mt, MetaPass(mt), texArray, i);
-                    else Graphics.Blit((Texture)textures[i], texArray, 0, i);
+                    if (!mt) { Graphics.Blit((Texture)textures[i], texArray, 0, i); continue; }
+                    // One period is enough when the meshes stay within it, or when the shader repeats every 1 in UV0 (its own
+                    // tiling is a whole number). Else the slice covers the UV range the meshes use, and they sample it there.
+                    var users = metaMats.Where(mi => (int)matData[mi * 4 + 3].x == i && metaRange.ContainsKey(mi)).ToList();
+                    Rect range = users.Count > 0 ? users.Select(mi => metaRange[mi]).Aggregate((a, b) => Rect.MinMaxRect(Mathf.Min(a.xMin, b.xMin), Mathf.Min(a.yMin, b.yMin), Mathf.Max(a.xMax, b.xMax), Mathf.Max(a.yMax, b.yMax))) : new Rect(0, 0, 1, 1);
+                    bool within = range.xMin >= -1e-3f && range.yMin >= -1e-3f && range.xMax <= 1.001f && range.yMax <= 1.001f;
+                    if (within || MetaRepeats(mt, TexSize)) { RenderMeta(mt, MetaPass(mt), texArray, i); continue; }
+                    RenderMeta(mt, MetaPass(mt), texArray, i, range);
+                    foreach (int mi in users) matData[mi * 4 + 2] = new Vector4(1 / range.width, 1 / range.height, -range.xMin / range.width, -range.yMin / range.height);
                 }
+                matBuf.SetData(matData.ToArray()); // after: META materials may have been given their UV range
                 Vector4 skyTop = Color.black, skyMid = Color.black, skyBot = Color.black;
                 if (skyCube)
                 {
