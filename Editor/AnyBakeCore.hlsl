@@ -406,6 +406,12 @@ void BakeTexel(uint2 id)
             p = p + d * t + gn * eps;
             n = gn;
             sum += thr * Direct(p, n, false, 0, _LightCount, rng, unusedDir);
+            if (b >= 1 && b + 1 < _Bounces) // Russian roulette: a dim path goes on less often, weighted up when it does
+            {
+                float q = saturate(max(thr.r, max(thr.g, thr.b)));
+                if (Rnd(rng) >= q) break;
+                thr /= q;
+            }
             if (b + 1 < _Bounces) sum += thr * Emitted(p, n, rng); // only where a next bounce ray could also find it
         }
         if (_Probe && _Bounces == 0) // no bounce still needs the first ray: it tells whether the probe sits inside geometry
