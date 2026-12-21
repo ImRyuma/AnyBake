@@ -570,7 +570,10 @@ namespace AnyBake
             var set = LightmapSettings.lightProbes;
             var groups = All<LightProbeGroup>().Where(g => g.isActiveAndEnabled).ToArray();
             if (groups.Length == 0) return;
-            if (set && set.count > 0)
+            // After Unity's own bake in this editor session, writing into the probe set it left crashes the editor (measured
+            // on 2022.3, even frames later; not after a restart): place the set again, as below, which starts from no lighting data.
+            if (set && set.count > 0 && SessionState.GetBool(UnityBakedKey, false)) Debug.Log("AnyBake: Unity baked this scene's lighting in this session: placing the light probes again.");
+            else if (set && set.count > 0)
             {
                 // to the centimetre: a probe landing on a rounding edge only costs one needless placement
                 Func<Vector3, Vector3Int> cm = q => Vector3Int.RoundToInt(q * 100);
@@ -583,6 +586,15 @@ namespace AnyBake
 #else
             Debug.LogWarning("AnyBake: light probes skipped. Generate lighting once with Unity so the scene has a probe set, then bake again.");
 #endif
+        }
+
+        const string UnityBakedKey = "AnyBake.UnityBaked";
+        static bool ownBake;
+
+        [InitializeOnLoadMethod]
+        static void WatchUnityBakes()
+        {
+            Lightmapping.bakeCompleted += () => { if (!ownBake) SessionState.SetBool(UnityBakedKey, true); };
         }
 
         // Unity's own bake at the cheapest settings it accepts, only for what it places: light probes, Adaptive Probe Volumes.
@@ -598,8 +610,8 @@ namespace AnyBake
                 indirectSampleCount = 1, environmentSampleCount = 1, lightProbeSampleCountMultiplier = 1, maxBounces = 0, ao = false,
                 filteringMode = LightingSettings.FilterMode.None, directionalityMode = LightmapsMode.NonDirectional,
                 mixedBakeMode = old ? old.mixedBakeMode : MixedLightingMode.IndirectOnly }; // probe volumes read it
-            try { Lightmapping.lightingSettings = off; Lightmapping.Bake(); }
-            finally { Lightmapping.lightingSettings = old; Object.DestroyImmediate(off); }
+            try { ownBake = true; Lightmapping.lightingSettings = off; Lightmapping.Bake(); SessionState.SetBool(UnityBakedKey, false); }
+            finally { ownBake = false; Lightmapping.lightingSettings = old; Object.DestroyImmediate(off); }
         }
 
         // Folder the lightmaps of a scene go to.
