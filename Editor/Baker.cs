@@ -1632,7 +1632,7 @@ namespace AnyBake
             for (int i = 0; i < bakedLights.Count; i++) bakedLights[i].bakingOutput = outputs[i];
             // Baked reflection probes, rendered with the new lightmaps (and baked lights no longer drawn in realtime), as
             // Unity's Generate Lighting does: shiny surfaces otherwise reflect whatever lighting the probes last saw.
-            // HDRP's are baked by HDRP itself (this call there corrupts the next bakes, measured), and keep their texture themselves.
+            // HDRP's are baked by HDRP's own probe baking (Lightmapping.BakeReflectionProbe is not HDRP's way) and keep their texture themselves.
             if (Hdrp) BakeHdrpProbes();
             var reflection = All<ReflectionProbe>().Where(p => !Hdrp && p.isActiveAndEnabled && p.mode == ReflectionProbeMode.Baked).OrderBy(p => p.name).ToArray();
             var reflectionTex = new Texture[reflection.Length];
