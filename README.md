@@ -46,7 +46,8 @@ The window has three modes, picked at the top (the choice is remembered):
 - **Simple**: a **Quality** (Preview, Standard, High) and a **Lightmap Detail** (Low, Medium, High, Very High). Good
   defaults for everything else.
 - **Advanced**: samples, bounces, texels per unit, lightmap size and compression, directional lightmaps, light probes,
-  denoising, seam fixing, and Unity's **Indirect Intensity** and **Albedo Boost**.
+  denoising, seam fixing, Unity's **Indirect Intensity** and **Albedo Boost**, and **Ambient Occlusion** (Max Distance,
+  Indirect and Direct Contribution).
 - **Expert**: also the denoiser (Open Image Denoise or the built-in filter), hardware or software ray tracing, light
   probe sampling and the size material textures are sampled at, and a reset to defaults.
 
