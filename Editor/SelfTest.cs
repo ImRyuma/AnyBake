@@ -585,6 +585,34 @@ namespace AnyBake
                     if (made) UnityEngine.Object.DestroyImmediate(made.gameObject);
                 }
                 EditorSceneManager.SaveScene(scene);
+
+                // Unity's own bake, then AnyBake's, twice over a scene saved at the same path, in one editor session: the second
+                // AnyBake bake crashed the editor writing the probes Unity had just written (Unity's LightProbes.bakedProbes setter).
+                {
+                    LightingSettings before;
+                    Lightmapping.TryGetLightingSettings(out before);
+                    bool probesBaked = true;
+                    for (int round = 0; round < 2; round++)
+                    {
+                        var mixScene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                        EditorSceneManager.SaveScene(mixScene, "Assets/AnyBakeTest/UnityThenAnyBake.unity");
+                        RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat; RenderSettings.ambientLight = Color.black;
+                        var plane = GameObject.CreatePrimitive(PrimitiveType.Plane); GameObjectUtility.SetStaticEditorFlags(plane, StaticEditorFlags.ContributeGI);
+                        var sunL = new GameObject("Sun").AddComponent<Light>(); sunL.type = LightType.Directional; sunL.lightmapBakeType = LightmapBakeType.Baked; sunL.transform.rotation = Quaternion.Euler(50, 0, 0);
+                        new GameObject("Probes").AddComponent<LightProbeGroup>().probePositions = new[] { Vector3.up, new Vector3(1, 1, 0), new Vector3(0, 2, 1), new Vector3(-1, 1, -1) };
+                        EditorSceneManager.SaveScene(mixScene);
+                        Lightmapping.lightingSettings = new LightingSettings { lightmapper = LightingSettings.Lightmapper.ProgressiveGPU, bakedGI = true, realtimeGI = false, lightmapResolution = 4,
+                            lightmapMaxSize = 512, directSampleCount = 16, indirectSampleCount = 16, environmentSampleCount = 16, maxBounces = 1, filteringMode = LightingSettings.FilterMode.None };
+                        Lightmapping.Bake();
+                        if (!LightmapSettings.lightProbes || LightmapSettings.lightProbes.count == 0) { probesBaked = false; break; } // Adaptive Probe Volumes: no legacy probes
+                        var unityProbe = LightmapSettings.lightProbes.bakedProbes[0];
+                        Baker.Bake(new BakeSettings { texelsPerUnit = 4, atlasSize = 256, samples = 16, bounces = 1 });
+                        probesBaked &= LightmapSettings.lightProbes && LightmapSettings.lightProbes.bakedProbes[0][0, 0] != unityProbe[0, 0];
+                    }
+                    Lightmapping.lightingSettings = before;
+                    if (LightmapSettings.lightProbes && LightmapSettings.lightProbes.count > 0)
+                        Check(probesBaked, "AnyBake bakes the light probes after Unity's own bake in the same session, twice over");
+                }
             }
             catch (Exception e)
             {

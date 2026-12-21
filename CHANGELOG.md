@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Baking with AnyBake after Unity's own Generate Lighting in the same editor session crashed the editor (Unity 2022.3)
+  when the scene had light probes (Unity's LightProbes.bakedProbes setter, on the probe set Unity had just written). AnyBake now
+  places the probes again in that case, from no lighting data, as it does when probes moved.
 - Light probes got too much bounced light: the surfaces their rays bounce off took the lights without their cosine.
   With a sun 30 degrees above the horizon, a probe's light from the floor below was twice Unity's (0.916 against
   0.454); now 0.439. Lightmaps were not affected.
