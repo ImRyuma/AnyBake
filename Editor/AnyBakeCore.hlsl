@@ -24,6 +24,8 @@ Texture2D<float4> _Pos, _Nrm;
 RWTexture2D<float4> _Accum, _Direct; // bounced light (sum, sample count); light straight from the lamps (sum, back-face hits)
 RWTexture2D<float4> _DirAcc;         // directions light arrives from, weighted by brightness (sum, total weight)
 RWTexture2D<float4> _Mask;           // shadowmask: how much of each mixed light's channel reaches the texel (sum)
+RWTexture2D<float4> _Occ;            // ambient occlusion: rays blocked within _AO.x (sum in r)
+float4 _AO;                          // x: ambient occlusion max distance, 0: off
 static float4 gMask;                 // Direct() adds the visibility of shadowmask lights here
 TextureCube<float4> _SkyCube;
 int _LightCount, _Samples, _Bounces;
@@ -366,9 +368,16 @@ void BakeTexel(uint2 id)
         return;
     }
     float back = 0; // first-bounce rays that hit the back of a surface: the texel is inside or behind geometry
+    float occ = 0;
     for (int s = 0; s < _Samples; s++)
     {
         float3 p = p0, n = N, thr = 1;
+        if (!_Probe && _AO.x > 0) // a ray of its own, cosine weighted like Unity's: blocked if anything is closer than the max distance
+        {
+            float ta = _AO.x;
+            float2 ab;
+            if (Hit(p0, CosDir(N, rng), ta, true, ab) >= 0) occ++;
+        }
         // Direct light is taken at a random spot inside the texel, so shadow edges are anti-aliased. It has far less
         // noise than bounced light, so every 4th sample is enough (weighted to stand for all of them).
         if (!_Probe && s % 4 == 0)
@@ -441,6 +450,8 @@ void BakeTexel(uint2 id)
         wd += float4(d0, 1) * Lum(sum - before); // bounced light arrives along the first ray
     }
     if (!_Probe) { _DirAcc[id] = _DirAcc[id] + wd; _Mask[id] = _Mask[id] + msum; }
+    // alpha: samples of the texel, 0 where it is mostly inside geometry, so the AO filter does not spread its darkness
+    if (!_Probe && _AO.x > 0) _Occ[id] = _Occ[id] + float4(occ, 0, 0, back * 2 <= _Samples ? _Samples : 0);
     _Accum[id] = acc + float4(sum * _GI.x, _Samples);
     _Direct[id] = _Direct[id] + float4(dsum, back);
 }

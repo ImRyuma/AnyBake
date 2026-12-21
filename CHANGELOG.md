@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Ambient occlusion, as Unity's Lighting setting of the same name (Max Distance, Indirect Contribution, Direct
+  Contribution), in the bake window's Advanced mode. Within 2% of Unity's bake next to a cube on a floor.
 - Faster save: textures from the last bake that the new one overwrites are no longer deleted first (52 reflection probe
   textures took 4 s to delete one by one); stale ones go in one call. Lightmaps are imported once when their import
   settings are already right, not twice. HordeVR: 107 s -> 98 s. Overwritten textures keep their GUIDs.

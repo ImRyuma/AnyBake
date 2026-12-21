@@ -46,7 +46,8 @@ The window has three modes, picked at the top (the choice is remembered):
 - **Simple**: a **Quality** (Preview, Standard, High) and a **Lightmap Detail** (Low, Medium, High, Very High). Good
   defaults for everything else.
 - **Advanced**: samples, bounces, texels per unit, lightmap size and compression, directional lightmaps, light probes,
-  denoising, seam fixing, and Unity's **Indirect Intensity** and **Albedo Boost**.
+  denoising, seam fixing, Unity's **Indirect Intensity** and **Albedo Boost**, and **Ambient Occlusion** (Max Distance,
+  Indirect and Direct Contribution).
 - **Expert**: also the denoiser (Open Image Denoise or the built-in filter), hardware or software ray tracing, light
   probe sampling and the size material textures are sampled at, and a reset to defaults.
 
@@ -96,6 +97,9 @@ global one), the way Bakery's shaders do:
 - Transparent materials (Render Type Transparent) let 1 - alpha of the light through each surface, uncolored, as in
   Unity's bake; alpha cutout materials let it through below their cutoff.
 - Soft shadows from each light's Baked Shadow Radius / Baked Shadow Angle, as in Unity's own bake.
+- Ambient occlusion (Advanced mode), with Unity's Max Distance, Indirect Contribution and Direct Contribution: within
+  2% of Unity's bake along the floor next to a cube (max distance 0.5 to 2 m, contributions 1 to 2.5, direct and
+  indirect light). With the denoiser on, ambient occlusion gets one pass of the edge-aware filter.
 - Texels buried inside geometry are dropped and filled from their neighbors; thin triangles are rasterized conservatively.
 - Directional lightmaps (option, off by default): Unity's dominant-direction format, so normal maps show in baked light.
 - Seam fixing: along every UV seam, the lightmap read through one chart must match the read through the other, the
@@ -141,7 +145,7 @@ global one), the way Bakery's shaders do:
 
 Each one is marked with a `shortcut:` comment in the code.
 
-- No SH lightmaps, no baked specular, no ambient occlusion pass.
+- No SH lightmaps, no baked specular.
 - Light probes: Unity has no API to create a scene's probe set, so the first bake of a scene without one runs Unity's own
   bake once at its cheapest settings to place the probes (10 - 35 s on the scene below), and again whenever probes were
   moved, added or removed since. Probes inside geometry (more than a quarter of their rays hit back
