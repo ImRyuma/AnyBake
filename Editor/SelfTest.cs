@@ -237,7 +237,9 @@ namespace AnyBake
                     Vector3 toSun = -light.transform.forward, baked = new Vector3(dc.r, dc.g, dc.b) * 2 - Vector3.one;
                     Check((baked - toSun).magnitude < 0.03f && Mathf.Abs(dc.a - (toSun.y * 0.5f + 0.5f)) < 0.02f && LightmapSettings.lightmapsMode == LightmapsMode.CombinedDirectional,
                         "direction map points at the sun (" + baked + ", a " + dc.a + ")");
-                    if (legacyProbes) Check(probeWith > 0.4f && probe(Vector3.down) < 0.15f, "light probe gets the floor's bounced light from below (" + probe(Vector3.down) + " -> " + probeWith + ")");
+                    // The floor takes the 45 degree sun with its cosine (0.71), so does what it bounces up to the probe: about 0.6
+                    // (0.85 when the cosine at the floor was left out).
+                    if (legacyProbes) Check(probeWith > 0.5f && probeWith < 0.7f && probe(Vector3.down) < 0.15f, "light probe gets the floor's bounced light from below (" + probe(Vector3.down) + " -> " + probeWith + ")");
                     float with = at(raw2, 3, 1.2f), without = at(raw3, 3, 1.2f);
                     Check(with > without + 0.01f && with < 4, "bounce adds light near the cube (" + without + " -> " + with + ")");
 
