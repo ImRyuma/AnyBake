@@ -207,6 +207,34 @@ namespace AnyBake
                         Check(Mathf.Abs(through - 0.49f) < 0.05f, "transparent glass lets 1 - alpha through each face (" + through + ")");
                         UnityEngine.Object.DestroyImmediate(pane);
                     }
+#if UNITY_2023_1_OR_NEWER
+                    // HDRP's spot shapes, alone (sun off): a 1 x 1 m box over (-3, -2), a 60 degree pyramid of aspect 2 over (-3, 2),
+                    // both 2 m up, pointing down, intensity pi (1 after HDRP's division by pi).
+                    var hdLight = Type.GetType("UnityEngine.Rendering.HighDefinition.HDAdditionalLightData, Unity.RenderPipelines.HighDefinition.Runtime");
+                    if (Baker.Hdrp && hdLight != null)
+                    {
+                        light.enabled = false;
+                        Func<string, LightType, Vector3, Light> shaped = (name, type, pos) =>
+                        {
+                            var l = new GameObject(name).AddComponent<Light>(); var hd = l.gameObject.AddComponent(hdLight);
+                            l.type = type; l.lightmapBakeType = LightmapBakeType.Baked; l.intensity = Mathf.PI; l.range = 10; l.shadows = LightShadows.None;
+                            l.transform.position = pos; l.transform.rotation = Quaternion.Euler(90, 0, 0);
+                            if (type == LightType.Box) { hdLight.GetProperty("shapeWidth").SetValue(hd, 1f); hdLight.GetProperty("shapeHeight").SetValue(hd, 1f); }
+                            else { l.spotAngle = 60; hdLight.GetProperty("aspectRatio").SetValue(hd, 2f); }
+                            return l;
+                        };
+                        var boxL = shaped("Box", LightType.Box, new Vector3(-3, 2, -2));
+                        var pyrL = shaped("Pyramid", LightType.Pyramid, new Vector3(-3, 2, 2));
+                        var shapeRaw = Baker.Bake(new BakeSettings { texelsPerUnit = 10, atlasSize = 256, samples = 64, bounces = 0, hardwareRT = hw });
+                        float boxIn = at(shapeRaw, -3, -2), boxOut = at(shapeRaw, -2, -2), pyrIn = at(shapeRaw, -3, 2), pyrWide = at(shapeRaw, -1.2f, 2), pyrOut = at(shapeRaw, -3, 3.6f);
+                        // Pyramid: inverse square from 2 m (0.25) under it; 1.8 m aside still inside along x (half width 2.31 m), not 1.6 m along z (1.15 m).
+                        Check(Mathf.Abs(boxIn - 1) < 0.02f && boxOut < 0.01f && Mathf.Abs(pyrIn - 0.25f) < 0.01f && pyrWide > 0.05f && pyrOut < 0.01f,
+                            "HDRP box and pyramid lights light their own shape (box " + boxIn + ", " + boxOut + "; pyramid " + pyrIn + ", " + pyrWide + ", " + pyrOut + ")");
+                        UnityEngine.Object.DestroyImmediate(boxL.gameObject); UnityEngine.Object.DestroyImmediate(pyrL.gameObject);
+                        light.enabled = true;
+                        Baker.Bake(s); // the checks below read the scene as the sun's bake leaves it
+                    }
+#endif
                     Check(at(cutRaw, -3.5f, -2) > 0.99f && at(cutRaw, -2.5f, -2) < 0.01f,
                         "alpha cutout lets light through the holes only (" + at(cutRaw, -3.5f, -2) + ", " + at(cutRaw, -2.5f, -2) + ")");
                     Check(light.bakingOutput.isBaked && floorR.lightmapIndex == 0 && LightmapSettings.lightmaps.Length == 1, "scene is bound to the lightmap");

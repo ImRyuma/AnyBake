@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- HDRP (Unity 6): pyramid and box spot lights are baked. They were skipped. Pyramid within 0.5% of Unity's bake on a
+  floor; box identical inside its rectangle.
+
 ## 0.3.1-beta.1 - 2026-12-19
 
 - Builds: baked lights were drawn twice in players (in the lightmap and again in realtime), because a player reads which

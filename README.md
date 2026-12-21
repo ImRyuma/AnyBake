@@ -71,6 +71,7 @@ global one), the way Bakery's shaders do:
 ## What it does
 
 - Directional, point, spot and rectangle lights (direct + shadows, anti-aliased inside each texel), multi-bounce diffuse GI.
+  In HDRP (Unity 6) also the pyramid and box spot shapes.
 - Light probes (L2 spherical harmonics, direct + bounced light + sky), traced on the GPU with the lightmaps.
 - Adaptive Probe Volumes (Unity 6, URP and HDRP): Unity places the probes, AnyBake lights them and Unity's own
   post-processing finishes them. Within 1-3% of Unity's APV bake per probe (direct light alone: identical), same
