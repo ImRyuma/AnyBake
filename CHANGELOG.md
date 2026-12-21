@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Light probes got too much bounced light: the surfaces their rays bounce off took the lights without their cosine.
+  With a sun 30 degrees above the horizon, a probe's light from the floor below was twice Unity's (0.916 against
+  0.454); now 0.439. Lightmaps were not affected.
+
 ## 0.3.1-beta.1 - 2026-12-19
 
 - Builds: baked lights were drawn twice in players (in the lightmap and again in realtime), because a player reads which
