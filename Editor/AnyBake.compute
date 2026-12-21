@@ -9,7 +9,8 @@
 
 #include "AnyBakeCore.hlsl"
 
-Texture2D<float4> _Src, _DirectIn;
+Texture2D<float4> _Src, _DirectIn, _OccIn;
+float4 _AOApply; // x: ambient occlusion on, y: its exponent on indirect light, z: on direct light
 RWTexture2D<float4> _Dst;
 int _Step;
 float _TexelSize; // world size of one lightmap texel
@@ -65,7 +66,10 @@ void Combine(uint3 id : SV_DispatchThreadID)
     float4 d = _DirectIn[id.xy];
     // Texels that mostly see back faces sit inside or behind geometry: drop them, Dilate fills them from valid neighbors.
     bool valid = _Pos[id.xy].w != 0 && d.a <= 0.5 * _Total;
-    _Dst[id.xy] = valid ? float4(c.rgb + d.rgb / _Total, 1) : float4(0, 0, 0, 0);
+    // Ambient occlusion: the open share of the surroundings, raised to each contribution (Unity's exponents).
+    float open = _AOApply.x > 0 ? saturate(1 - _OccIn[id.xy].r / _Total) : 1;
+    float3 lit = c.rgb * pow(open, _AOApply.y) + d.rgb / _Total * pow(open, _AOApply.z);
+    _Dst[id.xy] = valid ? float4(lit, 1) : float4(0, 0, 0, 0);
 }
 
 // Grows charts by one texel so bilinear filtering does not bleed black.

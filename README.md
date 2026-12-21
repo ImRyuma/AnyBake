@@ -46,7 +46,8 @@ The window has three modes, picked at the top (the choice is remembered):
 - **Simple**: a **Quality** (Preview, Standard, High) and a **Lightmap Detail** (Low, Medium, High, Very High). Good
   defaults for everything else.
 - **Advanced**: samples, bounces, texels per unit, lightmap size and compression, directional lightmaps, light probes,
-  denoising, seam fixing, and Unity's **Indirect Intensity** and **Albedo Boost**.
+  denoising, seam fixing, Unity's **Indirect Intensity** and **Albedo Boost**, and **Ambient Occlusion** (Max Distance,
+  Indirect and Direct Contribution).
 - **Expert**: also the denoiser (Open Image Denoise or the built-in filter), hardware or software ray tracing, light
   probe sampling and the size material textures are sampled at, and a reset to defaults.
 
@@ -71,7 +72,8 @@ global one), the way Bakery's shaders do:
 ## What it does
 
 - Directional, point, spot and rectangle lights (direct + shadows, anti-aliased inside each texel), multi-bounce diffuse GI.
-- Light probes (L2 spherical harmonics, direct + bounced light + sky), traced on the GPU with the lightmaps.
+- Light probes (L2 spherical harmonics, direct + bounced light + sky), traced on the GPU with the lightmaps. Remove
+  Ringing (on by default on probe groups) softens them as Unity's bake does.
 - Adaptive Probe Volumes (Unity 6, URP and HDRP): Unity places the probes, AnyBake lights them and Unity's own
   post-processing finishes them. Within 1-3% of Unity's APV bake per probe (direct light alone: identical), same
   probes flagged as inside geometry.
@@ -96,6 +98,9 @@ global one), the way Bakery's shaders do:
 - Transparent materials (Render Type Transparent) let 1 - alpha of the light through each surface, uncolored, as in
   Unity's bake; alpha cutout materials let it through below their cutoff.
 - Soft shadows from each light's Baked Shadow Radius / Baked Shadow Angle, as in Unity's own bake.
+- Ambient occlusion (Advanced mode), with Unity's Max Distance, Indirect Contribution and Direct Contribution: within
+  2% of Unity's bake along the floor next to a cube (max distance 0.5 to 2 m, contributions 1 to 2.5, direct and
+  indirect light). With the denoiser on, ambient occlusion gets one pass of the edge-aware filter.
 - Texels buried inside geometry are dropped and filled from their neighbors; thin triangles are rasterized conservatively.
 - Directional lightmaps (option, off by default): Unity's dominant-direction format, so normal maps show in baked light.
 - Seam fixing: along every UV seam, the lightmap read through one chart must match the read through the other, the
@@ -141,7 +146,7 @@ global one), the way Bakery's shaders do:
 
 Each one is marked with a `shortcut:` comment in the code.
 
-- No SH lightmaps, no baked specular, no ambient occlusion pass.
+- No SH lightmaps, no baked specular.
 - Light probes: Unity has no API to create a scene's probe set, so the first bake of a scene without one runs Unity's own
   bake once at its cheapest settings to place the probes (10 - 35 s on the scene below), and again whenever probes were
   moved, added or removed since. Probes inside geometry (more than a quarter of their rays hit back
@@ -164,6 +169,10 @@ Each one is marked with a `shortcut:` comment in the code.
   rendered it, so (as for Unity's own bake) render one frame in the Scene view after changing it. Tube lights are not
   baked (neither does Unity). Gamma color space projects get a warning: AnyBake always bakes in Linear.
 - Built-in pipeline spot lights: the outer 10% of the cone can come out 5-15% darker than Unity's bake.
+- Light probes: Unity 2021.3's and 2022.3's bakes put about 6% less light in legacy probes than the light that reaches them
+  (every light type, every band; its lightmaps match the exact light). Unity 6's does not, and AnyBake's probes match
+  it exactly for the lights' own part. With Remove Ringing on, the probes' bounced light is windowed like the lights'
+  part: per axis within 10-22% of Unity's, which transforms it another, unknown way.
 - Light probes lit by rectangle lights: AnyBake's are within 4% of the exact value from 0.5 m to 4 m under a 4 x 4 m
   rectangle, Unity's own bake gives about half of it, so they differ from Unity's there. Near a large panel a probe
   also keeps how spread out its light is: half a metre under a 4 x 4 m panel, light reaching a sideways-facing

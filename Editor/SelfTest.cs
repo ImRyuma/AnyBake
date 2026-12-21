@@ -114,6 +114,7 @@ namespace AnyBake
 
                 // Light probes: one in the open, 1 above the floor (the others only give the set a volume).
                 var group = new GameObject("Probes").AddComponent<LightProbeGroup>();
+                group.dering = false; // the checks below read the probes' exact light; Remove Ringing has its own check
                 group.probePositions = new[] { new Vector3(-3, 1, -2), new Vector3(-4, 1, -4), new Vector3(-1, 1, -4), new Vector3(-3, 1, 0), new Vector3(-3, 3, -2), new Vector3(3, 0.5f, 2), new Vector3(-2.5f, 1, -2) }; // (3, 0.5, 2) is inside the cube
                 Func<Vector3, float> probe = dir =>
                 {
@@ -157,6 +158,16 @@ namespace AnyBake
                         string path = hdBaked ? AssetDatabase.GetAssetPath(hdBaked) : "";
                         Check(hdBaked && File.Exists(path) && File.GetLastWriteTime(path) > bakeStart, "HDRP baked reflection probe is rendered by HDRP after the lightmaps (" + path + ")");
                     }
+                    if (!Baker.Hdrp && !hw)
+                    {
+                        // A re-bake overwrites the probe's texture (same GUID) and removes one no probe uses any more.
+                        string reflPath = AssetDatabase.GetAssetPath(refl.bakedTexture), stalePath = reflPath.Replace("ReflectionProbe-0", "ReflectionProbe-7");
+                        string guid = AssetDatabase.AssetPathToGUID(reflPath);
+                        AssetDatabase.CopyAsset(reflPath, stalePath);
+                        Baker.Bake(s);
+                        Check(AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(refl.bakedTexture)) == guid && !File.Exists(stalePath),
+                            "a re-bake keeps the reflection probe texture's GUID and removes stale ones");
+                    }
                     Vector4 so = floorR.lightmapScaleOffset;
                     Func<Texture2D[], float, float, float> at = (maps, x, z) =>
                         maps[floorR.lightmapIndex].GetPixelBilinear((x / 10 + 0.5f) * so.x + so.z, (z / 10 + 0.5f) * so.y + so.w).r;
@@ -168,6 +179,19 @@ namespace AnyBake
                     if (!legacyProbes) Debug.Log("AnyBake self-test: legacy light probe checks skipped (this project uses Adaptive Probe Volumes)");
                     if (legacyProbes) Check(probe(Vector3.up) > 0.9f && probe(Vector3.up) < 1.15f && probe(Vector3.down) < 0.15f,
                         "light probe gets the sun from above only (up " + probe(Vector3.up) + ", down " + probe(Vector3.down) + ")");
+                    if (legacyProbes)
+                    {
+                        // Remove Ringing (on by default in Unity) scales band 1 by 0.5291 and band 2 by 0.1247, as Unity's bake does.
+                        var plain = LightmapSettings.lightProbes.bakedProbes[0];
+                        group.dering = true;
+                        Baker.Bake(s);
+                        var softened = LightmapSettings.lightProbes.bakedProbes[0];
+                        group.dering = false;
+                        Baker.Bake(s);
+                        float b0 = softened[0, 0] / plain[0, 0], b1 = softened[0, 1] / plain[0, 1], b2 = softened[0, 6] / plain[0, 6];
+                        Check(Mathf.Abs(b0 - 1) < 0.01f && Mathf.Abs(b1 - 0.5291f) < 0.01f && Mathf.Abs(b2 - 0.1247f) < 0.01f,
+                            "Remove Ringing softens the probes as Unity does (bands x" + b0 + ", x" + b1 + ", x" + b2 + ")");
+                    }
                     if (legacyProbes)
                     {
                         var set = LightmapSettings.lightProbes; var inside = new Color[1];
@@ -191,6 +215,14 @@ namespace AnyBake
                     float edge = at(Baker.Bake(s), 2.4f, 2);
                     light.shadowAngle = 0; s.samples = 16;
                     Check(edge > 0.5f && edge < 0.95f, "shadow angle softens the shadow edge (" + edge + ")");
+                    // Ambient occlusion on direct light: next to the cube part of the surroundings is blocked within 1 m, less
+                    // and less going away from it; open floor keeps its light. (Unity's own values: checked by AOCompare.)
+                    s.ambientOcclusion = true; s.aoDirectContribution = 1; s.samples = 256;
+                    var aoRaw = Baker.Bake(s);
+                    float near = at(aoRaw, 2.25f, 2), mid = at(aoRaw, 1.9f, 2), far = at(aoRaw, 1.3f, 2), aoOpen = at(aoRaw, -3, -2);
+                    s.ambientOcclusion = false; s.aoDirectContribution = 0; s.samples = 16;
+                    Check(near < 0.85f && near < mid && mid < far && aoOpen > 0.97f,
+                        "ambient occlusion darkens the floor next to the cube, less further away (" + near + ", " + mid + ", " + far + ", open " + aoOpen + ")");
                     // Alpha cutout: a sheet above the floor, see-through on its x < -3 half, must only shade the other half.
                     var holes = new Texture2D(2, 1, TextureFormat.RGBA32, false) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp };
                     holes.SetPixels(new[] { new Color(1, 1, 1, 0), Color.white }); holes.Apply();

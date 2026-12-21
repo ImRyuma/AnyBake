@@ -24,6 +24,8 @@ Texture2D<float4> _Pos, _Nrm;
 RWTexture2D<float4> _Accum, _Direct; // bounced light (sum, sample count); light straight from the lamps (sum, back-face hits)
 RWTexture2D<float4> _DirAcc;         // directions light arrives from, weighted by brightness (sum, total weight)
 RWTexture2D<float4> _Mask;           // shadowmask: how much of each mixed light's channel reaches the texel (sum)
+RWTexture2D<float4> _Occ;            // ambient occlusion: rays blocked within _AO.x (sum in r)
+float4 _AO;                          // x: ambient occlusion max distance, 0: off
 static float4 gMask;                 // Direct() adds the visibility of shadowmask lights here
 TextureCube<float4> _SkyCube;
 int _LightCount, _Samples, _Bounces;
@@ -198,6 +200,9 @@ float SphericalRect(float3 p, float3 corner, float3 ex, float3 ey, float2 r, out
 float3 Direct(float3 p, float3 n, bool first, int from, int to, inout uint rng, inout float4 wdir)
 {
     float3 sum = 0;
+    // At bounces, one light per call, picked in proportion to its unshadowed light here (weighted reservoir): one shadow ray.
+    float rW = 0, rT = 0, rS = 0;
+    float3 rC = 0, rL = 0;
     for (int i = from; i < to; i++)
     {
         Light l = _Lights[i];
@@ -279,6 +284,14 @@ float3 Direct(float3 p, float3 n, bool first, int from, int to, inout uint rng, 
         else if (l.u.w > 0) L = normalize(L + l.u.w * Sphere(rng));
         float ndl = dot(n, L);
         if (ndl <= 0) continue;
+        if (!first)
+        {
+            float rw = Lum(c) * ndl;
+            if (rw <= 0) continue;
+            rW += rw;
+            if (Rnd(rng) * rW < rw) { rC = c * ndl / rw; rL = L; rT = dist; rS = l.flags.z; }
+            continue;
+        }
         float t = dist;
         float2 unused;
         if (l.flags.z == 0 || Hit(p, L, t, true, unused) < 0) // flags.z: light casts shadows
@@ -290,6 +303,12 @@ float3 Direct(float3 p, float3 n, bool first, int from, int to, inout uint rng, 
             sum += c * w;
             wdir += float4(L, 1) * Lum(c * w);
         }
+    }
+    if (rW > 0)
+    {
+        float t = rT;
+        float2 unused;
+        if (rS == 0 || Hit(p, rL, t, true, unused) < 0) sum += rC * rW;
     }
     return sum;
 }
@@ -349,9 +368,16 @@ void BakeTexel(uint2 id)
         return;
     }
     float back = 0; // first-bounce rays that hit the back of a surface: the texel is inside or behind geometry
+    float occ = 0;
     for (int s = 0; s < _Samples; s++)
     {
         float3 p = p0, n = N, thr = 1;
+        if (!_Probe && _AO.x > 0) // a ray of its own, cosine weighted like Unity's: blocked if anything is closer than the max distance
+        {
+            float ta = _AO.x;
+            float2 ab;
+            if (Hit(p0, CosDir(N, rng), ta, true, ab) >= 0) occ++;
+        }
         // Direct light is taken at a random spot inside the texel, so shadow edges are anti-aliased. It has far less
         // noise than bounced light, so every 4th sample is enough (weighted to stand for all of them).
         if (!_Probe && s % 4 == 0)
@@ -406,6 +432,12 @@ void BakeTexel(uint2 id)
             p = p + d * t + gn * eps;
             n = gn;
             sum += thr * Direct(p, n, false, 0, _LightCount, rng, unusedDir);
+            if (b >= 1 && b + 1 < _Bounces) // Russian roulette: a dim path goes on less often, weighted up when it does
+            {
+                float q = saturate(max(thr.r, max(thr.g, thr.b)));
+                if (Rnd(rng) >= q) break;
+                thr /= q;
+            }
             if (b + 1 < _Bounces) sum += thr * Emitted(p, n, rng); // only where a next bounce ray could also find it
         }
         if (_Probe && _Bounces == 0) // no bounce still needs the first ray: it tells whether the probe sits inside geometry
@@ -418,6 +450,8 @@ void BakeTexel(uint2 id)
         wd += float4(d0, 1) * Lum(sum - before); // bounced light arrives along the first ray
     }
     if (!_Probe) { _DirAcc[id] = _DirAcc[id] + wd; _Mask[id] = _Mask[id] + msum; }
+    // alpha: samples of the texel, 0 where it is mostly inside geometry, so the AO filter does not spread its darkness
+    if (!_Probe && _AO.x > 0) _Occ[id] = _Occ[id] + float4(occ, 0, 0, back * 2 <= _Samples ? _Samples : 0);
     _Accum[id] = acc + float4(sum * _GI.x, _Samples);
     _Direct[id] = _Direct[id] + float4(dsum, back);
 }

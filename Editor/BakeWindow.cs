@@ -195,6 +195,15 @@ namespace AnyBake
             settings.fixSeams = EditorGUILayout.Toggle(new GUIContent("Fix Seams", "Matches lightmap texels on both sides of UV seams, so smooth surfaces show no line there."), settings.fixSeams);
             settings.indirectIntensity = EditorGUILayout.Slider(new GUIContent("Indirect Intensity", "Brightness of bounced light, as Unity's setting of the same name. 1: physically based."), settings.indirectIntensity, 0, 5);
             settings.albedoBoost = EditorGUILayout.Slider(new GUIContent("Albedo Boost", "Brightens the colors light bounces off, as Unity's setting of the same name. 1: off."), settings.albedoBoost, 1, 10);
+            settings.ambientOcclusion = EditorGUILayout.Toggle(new GUIContent("Ambient Occlusion", "Darkens corners and crevices, as Unity's setting of the same name."), settings.ambientOcclusion);
+            using (new EditorGUI.DisabledScope(!settings.ambientOcclusion))
+            {
+                EditorGUI.indentLevel++;
+                settings.aoMaxDistance = Mathf.Max(0.001f, EditorGUILayout.FloatField(new GUIContent("Max Distance", "How far away geometry still darkens a texel, in world units."), settings.aoMaxDistance));
+                settings.aoIndirectContribution = EditorGUILayout.Slider(new GUIContent("Indirect Contribution", "Strength of the darkening on bounced light. 1: as measured, 0: none."), settings.aoIndirectContribution, 0, 10);
+                settings.aoDirectContribution = EditorGUILayout.Slider(new GUIContent("Direct Contribution", "Strength of the darkening on direct light. 0: none (Unity's default)."), settings.aoDirectContribution, 0, 10);
+                EditorGUI.indentLevel--;
+            }
         }
 
         void ExpertGUI()
