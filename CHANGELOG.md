@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Faster save: textures from the last bake that the new one overwrites are no longer deleted first (52 reflection probe
+  textures took 4 s to delete one by one); stale ones go in one call. Lightmaps are imported once when their import
+  settings are already right, not twice. HordeVR: 107 s -> 98 s. Overwritten textures keep their GUIDs.
 - Faster bounces with many lights: where a bounce ray lands, one light is picked in proportion to the light it would
   bring there (weighted reservoir sampling), and only it gets a shadow ray, instead of every light. Unbiased.
   HordeVR (265 lights, 3 bounces): lightmaps 53 s -> 39 s, whole bake 107 s -> 92 s; error against a 4x-sample
