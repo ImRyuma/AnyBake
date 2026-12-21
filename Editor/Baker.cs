@@ -572,10 +572,7 @@ namespace AnyBake
             if (groups.Length == 0) return;
             if (set && set.count > 0)
             {
-                // to the centimetre: a probe landing on a rounding edge only costs one needless placement
-                Func<Vector3, Vector3Int> cm = q => Vector3Int.RoundToInt(q * 100);
-                var want = new HashSet<Vector3Int>(groups.SelectMany(g => g.probePositions.Select(q => cm(g.transform.TransformPoint(q)))));
-                if (want.SetEquals(set.positions.Select(cm))) return;
+                if (!ProbesMoved(set.positions, groups.SelectMany(g => g.probePositions.Select(q => g.transform.TransformPoint(q))).ToArray())) return;
                 Debug.Log("AnyBake: light probes were moved since they were placed: placing them again.");
             }
 #if UNITY_2020_1_OR_NEWER
@@ -583,6 +580,38 @@ namespace AnyBake
 #else
             Debug.LogWarning("AnyBake: light probes skipped. Generate lighting once with Unity so the scene has a probe set, then bake again.");
 #endif
+        }
+
+        // Whether the placed probes no longer match the groups' probes. Unity stores them slightly off (up to 1.7 cm at 3 km
+        // from the origin, measured): matched within 1 cm + 1e-5 of the largest coordinate, through a grid of that size.
+        internal static bool ProbesMoved(Vector3[] placed, Vector3[] wanted)
+        {
+            if (placed.Length != wanted.Length) return true;
+            float far = 0;
+            foreach (var q in placed) far = Mathf.Max(far, Mathf.Max(Mathf.Abs(q.x), Mathf.Max(Mathf.Abs(q.y), Mathf.Abs(q.z))));
+            float tol = 0.01f + 1e-5f * far;
+            Func<Vector3, Vector3Int> cell = q => Vector3Int.FloorToInt(q / tol);
+            var grid = new Dictionary<Vector3Int, List<Vector3>>();
+            foreach (var q in placed)
+            {
+                List<Vector3> list;
+                if (!grid.TryGetValue(cell(q), out list)) grid[cell(q)] = list = new List<Vector3>();
+                list.Add(q);
+            }
+            foreach (var w in wanted)
+            {
+                var c = cell(w);
+                bool found = false;
+                for (int x = -1; x <= 1 && !found; x++)
+                    for (int y = -1; y <= 1 && !found; y++)
+                        for (int z = -1; z <= 1 && !found; z++)
+                        {
+                            List<Vector3> list;
+                            if (grid.TryGetValue(c + new Vector3Int(x, y, z), out list)) found = list.Exists(q => (q - w).sqrMagnitude <= tol * tol);
+                        }
+                if (!found) return true;
+            }
+            return false;
         }
 
         // Unity's own bake at the cheapest settings it accepts, only for what it places: light probes, Adaptive Probe Volumes.
