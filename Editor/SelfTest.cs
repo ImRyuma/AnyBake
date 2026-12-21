@@ -104,6 +104,7 @@ namespace AnyBake
 
                 // Light probes: one in the open, 1 above the floor (the others only give the set a volume).
                 var group = new GameObject("Probes").AddComponent<LightProbeGroup>();
+                group.dering = false; // the checks below read the probes' exact light; Remove Ringing has its own check
                 group.probePositions = new[] { new Vector3(-3, 1, -2), new Vector3(-4, 1, -4), new Vector3(-1, 1, -4), new Vector3(-3, 1, 0), new Vector3(-3, 3, -2), new Vector3(3, 0.5f, 2), new Vector3(-2.5f, 1, -2) }; // (3, 0.5, 2) is inside the cube
                 Func<Vector3, float> probe = dir =>
                 {
@@ -148,6 +149,19 @@ namespace AnyBake
                     if (!legacyProbes) Debug.Log("AnyBake self-test: legacy light probe checks skipped (this project uses Adaptive Probe Volumes)");
                     if (legacyProbes) Check(probe(Vector3.up) > 0.9f && probe(Vector3.up) < 1.15f && probe(Vector3.down) < 0.15f,
                         "light probe gets the sun from above only (up " + probe(Vector3.up) + ", down " + probe(Vector3.down) + ")");
+                    if (legacyProbes)
+                    {
+                        // Remove Ringing (on by default in Unity) scales band 1 by 0.5291 and band 2 by 0.1247, as Unity's bake does.
+                        var plain = LightmapSettings.lightProbes.bakedProbes[0];
+                        group.dering = true;
+                        Baker.Bake(s);
+                        var softened = LightmapSettings.lightProbes.bakedProbes[0];
+                        group.dering = false;
+                        Baker.Bake(s);
+                        float b0 = softened[0, 0] / plain[0, 0], b1 = softened[0, 1] / plain[0, 1], b2 = softened[0, 6] / plain[0, 6];
+                        Check(Mathf.Abs(b0 - 1) < 0.01f && Mathf.Abs(b1 - 0.5291f) < 0.01f && Mathf.Abs(b2 - 0.1247f) < 0.01f,
+                            "Remove Ringing softens the probes as Unity does (bands x" + b0 + ", x" + b1 + ", x" + b2 + ")");
+                    }
                     if (legacyProbes)
                     {
                         var set = LightmapSettings.lightProbes; var inside = new Color[1];

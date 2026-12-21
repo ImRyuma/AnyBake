@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Light probes follow Remove Ringing (LightProbeGroup.dering, on by default in Unity): band 1 x 0.5291, band 2
+  x 0.1247, as Unity's bake does. It was ignored: probes had far stronger directional contrast than Unity's. Against
+  Unity's bake (sun, point, spot, rectangle, 1 bounce, 12 probes x 6 axes) the worst axis was 39-79% off, now 11-17%.
 - Custom shaders (Shader Graph and others) with a non-integer tiling inside them gave the wrong bounce color past one
   UV period: their META pass was rendered over one period and repeated. When the render does not repeat every period
   and the meshes go past it, it now covers the UV range they use.
