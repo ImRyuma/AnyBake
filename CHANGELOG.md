@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- HDRP: baked reflection and planar probes are rendered after the lightmaps too, through HDRP's own probe baking.
+  Before, they kept the lighting they last saw until baked by hand.
 - Ambient occlusion, as Unity's Lighting setting of the same name (Max Distance, Indirect Contribution, Direct
   Contribution), in the bake window's Advanced mode. Within 2% of Unity's bake next to a cube on a floor.
 - Faster save: textures from the last bake that the new one overwrites are no longer deleted first (52 reflection probe
