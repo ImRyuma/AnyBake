@@ -706,6 +706,14 @@ namespace AnyBake
             return AssetDatabase.LoadAssetAtPath<Texture2D>(path);
         }
 
+        // Unity's Remove Ringing window on a probe's light: band 1 x 0.5291, band 2 x 0.1247 (measured on Unity's bake).
+        static SphericalHarmonicsL2 Window(SphericalHarmonicsL2 sh)
+        {
+            for (int c = 0; c < 3; c++)
+                for (int b = 1; b < 9; b++) sh[c, b] *= b < 4 ? 0.5291f : 0.1247f;
+            return sh;
+        }
+
         // Folder the lightmaps of a scene go to.
         public static string OutputFolder(UnityEngine.SceneManagement.Scene scene)
         {
@@ -1482,7 +1490,7 @@ namespace AnyBake
                     var pp = probesOnly ? probeRequest : probeSet.positions;
                     var back = new float[pp.Length];
                     var sh = new SphericalHarmonicsL2[pp.Length];
-                    var shDirect = probesOnly ? new SphericalHarmonicsL2[pp.Length] : sh;
+                    var shDirect = new SphericalHarmonicsL2[pp.Length];
                     var dirs = new Vector3[ProbeDirs];
                     for (int k = 0; k < ProbeDirs; k++) // evenly spread (Fibonacci sphere)
                     {
@@ -1596,6 +1604,14 @@ namespace AnyBake
                         }
                         else
                         {
+                            // Unity's Remove Ringing (LightProbeGroup.dering, on by default) softens each probe with a window per band:
+                            // fixed for the lights' part (measured on Unity's bake, 2022.3, any light type or direction). Windowing the
+                            // bounced part the same way comes closest to Unity's bake (worst axis 11-17% off, against 27-79% for the
+                            // lights' part alone), though Unity's own transform of it is not a fixed window.
+                            // shortcut: one flag for the whole set (the majority of the groups), upgrade to per group if scenes mix them.
+                            var probeGroups = All<LightProbeGroup>().Where(g => g.isActiveAndEnabled).ToArray();
+                            bool dering = probeGroups.Count(g => g.dering) * 2 > probeGroups.Length;
+                            for (int i = 0; i < pp.Length; i++) sh[i] = dering ? Window(sh[i] + shDirect[i]) : sh[i] + shDirect[i];
                             // A probe buried in a wall sees only back faces and bakes black, darkening whatever samples it:
                             // it takes the average of its 4 nearest open probes instead (Unity's legacy probes have no validity).
                             var open = Enumerable.Range(0, pp.Length).Where(i => back[i] <= 0.25f).ToArray();
