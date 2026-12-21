@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Light probes follow Remove Ringing (LightProbeGroup.dering, on by default in Unity): band 1 x 0.5291, band 2
+  x 0.1247, as Unity's bake does. It was ignored: probes had far stronger directional contrast than Unity's. Against
+  Unity's bake (sun, point, spot, rectangle, 1 bounce, 12 probes x 6 axes) the worst axis was 39-79% off, now 11-17%.
 - Light probes got too much bounced light: the surfaces their rays bounce off took the lights without their cosine.
   With a sun 30 degrees above the horizon, a probe's light from the floor below was twice Unity's (0.916 against
   0.454); now 0.439. Lightmaps were not affected.
