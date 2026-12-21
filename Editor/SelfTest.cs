@@ -156,6 +156,9 @@ namespace AnyBake
                         Check(inside[0].r > 0.8f, "probe inside geometry takes its open neighbours' light instead of black (" + inside[0].r + ")");
                         if (!hw)
                         {
+                            // Unity keeps probe positions a little off far from the origin: that is no move (HordeVR, 3 km out).
+                            Check(!Baker.ProbesMoved(new[] { new Vector3(3121.82f, 5.4f, -2.64f), new Vector3(0, 0, 0) }, new[] { new Vector3(0, 0, 0.004f), new Vector3(3121.82f, 5.4f, -2.65f) })
+                                && Baker.ProbesMoved(new[] { new Vector3(0, 0, 0) }, new[] { new Vector3(0, 0, 0.05f) }), "placed probes match their groups within float precision, a real move is caught");
                             var placed = group.probePositions;
                             group.probePositions = placed.Concat(new[] { new Vector3(-2, 2, -3) }).ToArray();
                             Baker.Bake(s);
@@ -262,7 +265,9 @@ namespace AnyBake
                     Vector3 toSun = -light.transform.forward, baked = new Vector3(dc.r, dc.g, dc.b) * 2 - Vector3.one;
                     Check((baked - toSun).magnitude < 0.03f && Mathf.Abs(dc.a - (toSun.y * 0.5f + 0.5f)) < 0.02f && LightmapSettings.lightmapsMode == LightmapsMode.CombinedDirectional,
                         "direction map points at the sun (" + baked + ", a " + dc.a + ")");
-                    if (legacyProbes) Check(probeWith > 0.4f && probe(Vector3.down) < 0.15f, "light probe gets the floor's bounced light from below (" + probe(Vector3.down) + " -> " + probeWith + ")");
+                    // The floor takes the 45 degree sun with its cosine (0.71), so does what it bounces up to the probe: about 0.6
+                    // (0.85 when the cosine at the floor was left out).
+                    if (legacyProbes) Check(probeWith > 0.5f && probeWith < 0.7f && probe(Vector3.down) < 0.15f, "light probe gets the floor's bounced light from below (" + probe(Vector3.down) + " -> " + probeWith + ")");
                     float with = at(raw2, 3, 1.2f), without = at(raw3, 3, 1.2f);
                     Check(with > without + 0.01f && with < 4, "bounce adds light near the cube (" + without + " -> " + with + ")");
 
@@ -476,6 +481,13 @@ namespace AnyBake
                     Check(top.r > 0.8f && top.r > top.g + 0.1f && top.g > top.b + 0.05f && bottom.r < 0.1f && top.a > 0.99f,
                         "META pass render keeps the texture's orientation and the material color (top " + top + ", bottom " + bottom + ")");
                     arr.Release(); flat.Release();
+                    // A tiling of 2 repeats every UV period, 1.5 does not: that one is rendered over the meshes' UV range instead.
+                    var rg = new Texture2D(2, 1, TextureFormat.RGBA32, false) { filterMode = FilterMode.Point };
+                    rg.SetPixels(new[] { Color.red, Color.green }); rg.Apply();
+                    var tiled = new Material(Shader.Find("Standard")) { mainTexture = rg };
+                    tiled.mainTextureScale = new Vector2(2, 2); bool whole = Baker.MetaRepeats(tiled, 64);
+                    tiled.mainTextureScale = new Vector2(1.5f, 1.5f); bool half = Baker.MetaRepeats(tiled, 64);
+                    Check(whole && !half, "a META render with a non-integer tiling is told apart (2: " + whole + ", 1.5: " + half + ")");
                 }
 
                 // Terrains: a flat terrain under the sun gets a lightmap and blocks nothing it should not; Scale In Lightmap 0:
@@ -608,6 +620,34 @@ namespace AnyBake
                     if (made) UnityEngine.Object.DestroyImmediate(made.gameObject);
                 }
                 EditorSceneManager.SaveScene(scene);
+
+                // Unity's own bake, then AnyBake's, twice over a scene saved at the same path, in one editor session: the second
+                // AnyBake bake crashed the editor writing the probes Unity had just written (Unity's LightProbes.bakedProbes setter).
+                {
+                    LightingSettings before;
+                    Lightmapping.TryGetLightingSettings(out before);
+                    bool probesBaked = true;
+                    for (int round = 0; round < 2; round++)
+                    {
+                        var mixScene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                        EditorSceneManager.SaveScene(mixScene, "Assets/AnyBakeTest/UnityThenAnyBake.unity");
+                        RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat; RenderSettings.ambientLight = Color.black;
+                        var plane = GameObject.CreatePrimitive(PrimitiveType.Plane); GameObjectUtility.SetStaticEditorFlags(plane, StaticEditorFlags.ContributeGI);
+                        var sunL = new GameObject("Sun").AddComponent<Light>(); sunL.type = LightType.Directional; sunL.lightmapBakeType = LightmapBakeType.Baked; sunL.transform.rotation = Quaternion.Euler(50, 0, 0);
+                        new GameObject("Probes").AddComponent<LightProbeGroup>().probePositions = new[] { Vector3.up, new Vector3(1, 1, 0), new Vector3(0, 2, 1), new Vector3(-1, 1, -1) };
+                        EditorSceneManager.SaveScene(mixScene);
+                        Lightmapping.lightingSettings = new LightingSettings { lightmapper = LightingSettings.Lightmapper.ProgressiveGPU, bakedGI = true, realtimeGI = false, lightmapResolution = 4,
+                            lightmapMaxSize = 512, directSampleCount = 16, indirectSampleCount = 16, environmentSampleCount = 16, maxBounces = 1, filteringMode = LightingSettings.FilterMode.None };
+                        Lightmapping.Bake();
+                        if (!LightmapSettings.lightProbes || LightmapSettings.lightProbes.count == 0) { probesBaked = false; break; } // Adaptive Probe Volumes: no legacy probes
+                        var unityProbe = LightmapSettings.lightProbes.bakedProbes[0];
+                        Baker.Bake(new BakeSettings { texelsPerUnit = 4, atlasSize = 256, samples = 16, bounces = 1 });
+                        probesBaked &= LightmapSettings.lightProbes && LightmapSettings.lightProbes.bakedProbes[0][0, 0] != unityProbe[0, 0];
+                    }
+                    Lightmapping.lightingSettings = before;
+                    if (LightmapSettings.lightProbes && LightmapSettings.lightProbes.count > 0)
+                        Check(probesBaked, "AnyBake bakes the light probes after Unity's own bake in the same session, twice over");
+                }
             }
             catch (Exception e)
             {
