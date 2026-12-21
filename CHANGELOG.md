@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- Baking with AnyBake after Unity's own Generate Lighting in the same editor session crashed the editor when the scene
-  had light probes (Unity's LightProbes.bakedProbes setter, on the probe set Unity had just written). AnyBake now
+- Baking with AnyBake after Unity's own Generate Lighting in the same editor session crashed the editor (Unity 2022.3)
+  when the scene had light probes (Unity's LightProbes.bakedProbes setter, on the probe set Unity had just written). AnyBake now
   places the probes again in that case, from no lighting data, as it does when probes moved.
 
 ## 0.3.1-beta.1 - 2026-12-19
