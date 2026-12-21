@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- HDRP (Unity 6): pyramid and box spot lights are baked. They were skipped. Pyramid within 0.5% of Unity's bake on a
+  floor; box identical inside its rectangle.
 - HDRP: baked reflection and planar probes are rendered after the lightmaps too, through HDRP's own probe baking.
   Before, they kept the lighting they last saw until baked by hand.
 - Ambient occlusion, as Unity's Lighting setting of the same name (Max Distance, Indirect Contribution, Direct

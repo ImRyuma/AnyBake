@@ -5,6 +5,8 @@ struct Node { float3 mn; int leftFirst; float3 mx; int count; };
 struct Tri { float4 v0, e1, e2; };
 #include "AnyBakeMat.hlsl"
 // pos.w: 0 directional (pos.xyz = direction to light), 1 point, 2 spot, 3 rectangle, 4 disc (pos.xyz = center). color.w: range.
+// HDRP spot shapes: 1.5 pyramid (a point light; u, v: local x, y over the tangent of each half angle), -1 box (as directional;
+// u, v: local x, y over the half size, u.w, v.w: minus the origin's coordinate on each, flags.y: the origin along dir, dir.w: range).
 // dir: forward + cos(outer) for spots, forward + area for rectangles and discs. flags.x: 1 = bake direct light, flags.y: cos(inner).
 // u, v: rectangle half-extent axes (disc: radius axes). Other lights: u.w = shadow softness. ind: color for bounced light (Indirect Multiplier),
 // ind.w: shadowmask channel of a mixed light (-1: none).
@@ -263,7 +265,12 @@ float3 Direct(float3 p, float3 n, bool first, int from, int to, inout uint rng, 
             c *= l.flags.w > 0 ? saturate((1 - x2) / 0.36) / (1 + 25 * x2) : (1 - x2 * x2) * (1 - x2 * x2) / max(d2, 1e-4);
             if (l.pos.w > 1) // spot cone as Unity's own bake shapes it
             {
-                if (l.flags.w > 0)
+                if (l.pos.w < 2) // pyramid: inside its four planes, no softening at the edge
+                {
+                    float cl = dot(-L, l.dir.xyz);
+                    if (cl <= 0 || abs(dot(-L, l.u.xyz)) > cl || abs(dot(-L, l.v.xyz)) > cl) continue;
+                }
+                else if (l.flags.w > 0)
                 {
                     // Built-in pipeline: a curve over the angle from the axis as a fraction of the half angle, the same for any
                     // spot angle (measured on Unity's bake at 20-120 degrees, within 0.03): full light up to 0.76, none at 1.
@@ -280,6 +287,12 @@ float3 Direct(float3 p, float3 n, bool first, int from, int to, inout uint rng, 
                     c *= ramp * ramp; // other pipelines: squared ramp between the outer and inner cone (fitted to Unity's bake)
                 }
             }
+        }
+        else if (l.pos.w < 0) // box: only inside its rectangle, in front of it up to its range; shadow rays stop at its plane
+        {
+            float depth = dot(p, l.dir.xyz) - l.flags.y;
+            if (abs(dot(p, l.u.xyz) + l.u.w) > 1 || abs(dot(p, l.v.xyz) + l.v.w) > 1 || depth < 0 || depth > l.dir.w) continue;
+            dist = depth;
         }
         else if (l.u.w > 0) L = normalize(L + l.u.w * Sphere(rng));
         float ndl = dot(n, L);

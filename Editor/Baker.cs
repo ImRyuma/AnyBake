@@ -700,6 +700,15 @@ namespace AnyBake
             }
         }
 
+        // A float of the light's HDAdditionalLightData (HDRP), by name; the fallback without HDRP or that property.
+        static float HdLightValue(Light l, string name, float fallback)
+        {
+            var hd = Type.GetType("UnityEngine.Rendering.HighDefinition.HDAdditionalLightData, Unity.RenderPipelines.HighDefinition.Runtime");
+            var c = hd != null ? l.GetComponent(hd) : null;
+            var prop = c ? hd.GetProperty(name) : null;
+            return prop != null ? Convert.ToSingle(prop.GetValue(c)) : fallback;
+        }
+
         // HDRP's baked reflection and planar probes, through HDRP's own baking (what the probe's Bake button runs). Its class
         // is not public: reached by name, so this assembly needs no HDRP reference. Returns how many were baked.
         internal static int BakeHdrpProbes()
@@ -1041,7 +1050,11 @@ namespace AnyBake
             // 3. Lights. Mixed lights follow the scene's Lighting Mode: Baked Indirect bakes their bounced light only,
             // Subtractive their direct light too, Shadowmask their bounced light plus their shadows in a shadowmask channel.
             var lights = All<Light>().Where(l => l.isActiveAndEnabled && l.lightmapBakeType != LightmapBakeType.Realtime &&
-                (l.type == LightType.Directional || l.type == LightType.Point || l.type == LightType.Spot || l.type == LightType.Rectangle || l.type == LightType.Disc)).ToList();
+                (l.type == LightType.Directional || l.type == LightType.Point || l.type == LightType.Spot || l.type == LightType.Rectangle || l.type == LightType.Disc
+#if UNITY_2023_1_OR_NEWER
+                || l.type == LightType.Pyramid || l.type == LightType.Box // HDRP's spot shapes
+#endif
+                )).ToList();
             LightingSettings sceneLighting;
             var mixedMode = Lightmapping.TryGetLightingSettings(out sceneLighting) && sceneLighting ? sceneLighting.mixedBakeMode : MixedLightingMode.IndirectOnly;
             var channel = ShadowmaskChannels(lights, mixedMode);
@@ -1089,7 +1102,12 @@ namespace AnyBake
                 Vector3 u = tr.right * area.x * 0.5f, v = tr.up * area.y * 0.5f;
                 if (disc) { u = tr.right * area.x; v = tr.up * area.x; } // areaSize.x is the disc's radius
                 var d = lightData;
-                d.Add(new Vector4(p.x, p.y, p.z, dir ? 0 : l.type == LightType.Point ? 1 : disc ? 4 : rect ? 3 : 2));
+                bool pyramid = false, box = false;
+#if UNITY_2023_1_OR_NEWER
+                pyramid = l.type == LightType.Pyramid; box = l.type == LightType.Box;
+#endif
+                if (box) p = -f; // lit like a directional light, inside its box only
+                d.Add(new Vector4(p.x, p.y, p.z, dir ? 0 : box ? -1 : pyramid ? 1.5f : l.type == LightType.Point ? 1 : disc ? 4 : rect ? 3 : 2));
                 // Unity's bake cuts area lights where their centre is farther than range + half their size (rectangle: half
                 // diagonal, disc: half its areaSize.x). Before Unity 6, Light.range already returns that sum (measured on 2022.3).
                 float reach = l.range;
@@ -1097,7 +1115,7 @@ namespace AnyBake
                 if (rect) reach += disc ? area.x * 0.5f : area.magnitude * 0.5f;
 #endif
                 d.Add(new Vector4(c.r, c.g, c.b, reach));
-                d.Add(new Vector4(f.x, f.y, f.z, disc ? Mathf.PI * area.x * area.x : rect ? area.x * area.y : cosOuter));
+                d.Add(new Vector4(f.x, f.y, f.z, disc ? Mathf.PI * area.x * area.x : rect ? area.x * area.y : box ? l.range : cosOuter));
                 int ch;
                 if (!channel.TryGetValue(l, out ch)) ch = -1;
                 bool mixed = l.lightmapBakeType == LightmapBakeType.Mixed;
@@ -1108,10 +1126,25 @@ namespace AnyBake
                 bool probeOcc = mixed && !bakeDirect && mixedMode == MixedLightingMode.Shadowmask && ch >= 0;
                 outputs.Add(new LightBakingOutput { isBaked = true, lightmapBakeType = mixed && (!bakeDirect || mixedMode == MixedLightingMode.Subtractive) ? LightmapBakeType.Mixed : LightmapBakeType.Baked,
                     mixedLightingMode = mixed ? mixedMode : MixedLightingMode.IndirectOnly, occlusionMaskChannel = ch, probeOcclusionLightIndex = probeOcc ? occlusionLights++ : -1 });
-                d.Add(new Vector4(bakeDirect ? 1 : 0, cosInner, l.shadows != LightShadows.None ? 1 : 0, GraphicsSettings.currentRenderPipeline ? 0 : 1));
+                Vector3 origin = tr.position;
+                d.Add(new Vector4(bakeDirect ? 1 : 0, box ? Vector3.Dot(origin, f) : cosInner, l.shadows != LightShadows.None ? 1 : 0, GraphicsSettings.currentRenderPipeline ? 0 : 1));
                 // Soft shadows as in Unity's own bake: shadow radius for point and spot lights, shadow angle for directional ones.
                 float soft = l.shadows != LightShadows.Soft ? 0 : dir ? Mathf.Tan(l.shadowAngle * 0.5f * Mathf.Deg2Rad) : l.shadowRadius;
-                d.Add(rect ? (Vector4)u : new Vector4(0, 0, 0, soft)); d.Add(v); d.Add(new Vector4(ind.r, ind.g, ind.b, mixedMode == MixedLightingMode.Shadowmask ? ch : -1));
+                if (pyramid)
+                {
+                    // As in HDRP's bake: the spot angle spans the light's local y, the aspect ratio widens it along x; hard edges.
+                    float tanY = Mathf.Tan(l.spotAngle * 0.5f * Mathf.Deg2Rad), tanX = tanY * HdLightValue(l, "aspectRatio", 1);
+                    u = tr.right / tanX; v = tr.up / tanY;
+                    d.Add(new Vector4(u.x, u.y, u.z, soft)); d.Add(v);
+                }
+                else if (box)
+                {
+                    // Parallel light over shapeWidth x shapeHeight (local x, y), from the light's plane to its range, no falloff.
+                    u = tr.right / (HdLightValue(l, "shapeWidth", 1) * 0.5f); v = tr.up / (HdLightValue(l, "shapeHeight", 1) * 0.5f);
+                    d.Add(new Vector4(u.x, u.y, u.z, -Vector3.Dot(origin, u))); d.Add(new Vector4(v.x, v.y, v.z, -Vector3.Dot(origin, v)));
+                }
+                else { d.Add(rect ? (Vector4)u : new Vector4(0, 0, 0, soft)); d.Add(v); }
+                d.Add(new Vector4(ind.r, ind.g, ind.b, mixedMode == MixedLightingMode.Shadowmask ? ch : -1));
                 bakedLights.Add(l);
             }
 
