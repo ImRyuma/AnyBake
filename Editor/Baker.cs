@@ -25,6 +25,12 @@ namespace AnyBake
         public bool hardwareRT = true; // used when the editor runs on a ray tracing capable API (DX12), else software BVH
         public float indirectIntensity = 1; // scales bounced light, as Unity's Indirect Intensity
         public float albedoBoost = 1;       // brightens bounce colors toward white, as Unity's Albedo Boost (1 = off)
+        // Ambient occlusion, as Unity's Lighting settings of the same names: the share of a texel's surroundings blocked
+        // within Max Distance darkens indirect (and optionally direct) light by that share raised to the contribution.
+        public bool ambientOcclusion = false;
+        public float aoMaxDistance = 1;
+        public float aoIndirectContribution = 1;
+        public float aoDirectContribution = 0;
         public bool lightProbes = true;     // also bake the scene's light probes
         public LightmapCompression compression = LightmapCompression.NormalQuality;
         public int probeDirections = 256;   // directions traced around each light probe
@@ -694,6 +700,56 @@ namespace AnyBake
             }
         }
 
+        // A float of the light's HDAdditionalLightData (HDRP), by name; the fallback without HDRP or that property.
+        static float HdLightValue(Light l, string name, float fallback)
+        {
+            var hd = Type.GetType("UnityEngine.Rendering.HighDefinition.HDAdditionalLightData, Unity.RenderPipelines.HighDefinition.Runtime");
+            var c = hd != null ? l.GetComponent(hd) : null;
+            var prop = c ? hd.GetProperty(name) : null;
+            return prop != null ? Convert.ToSingle(prop.GetValue(c)) : fallback;
+        }
+
+        // HDRP's baked reflection and planar probes, through HDRP's own baking (what the probe's Bake button runs). Its class
+        // is not public: reached by name, so this assembly needs no HDRP reference. Returns how many were baked.
+        internal static int BakeHdrpProbes()
+        {
+            var probeType = Type.GetType("UnityEngine.Rendering.HighDefinition.HDProbe, Unity.RenderPipelines.HighDefinition.Runtime");
+            var system = Type.GetType("UnityEditor.Rendering.HighDefinition.HDBakedReflectionSystem, Unity.RenderPipelines.HighDefinition.Editor");
+            var bake = system != null ? system.GetMethod("BakeProbes", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static) : null;
+            var mode = probeType != null ? probeType.GetProperty("mode") : null;
+            if (bake == null || mode == null)
+            {
+                Debug.LogWarning("AnyBake: this HDRP version bakes its reflection probes differently; bake them from the probes' Bake button.");
+                return 0;
+            }
+            var probes = Object.FindObjectsOfType(probeType).Cast<Behaviour>().Where(p => p.isActiveAndEnabled && mode.GetValue(p).ToString() == "Baked").ToArray();
+            if (probes.Length == 0) return 0;
+            var list = Array.CreateInstance(probeType, probes.Length);
+            for (int i = 0; i < probes.Length; i++) list.SetValue(probes[i], i);
+            bake.Invoke(null, new object[] { list });
+            return probes.Length;
+        }
+
+        // Imports a texture just written, with the given import settings. A re-bake finds them already set: one import, not
+        // two (the second, which compresses the texture again, took most of the save time).
+        static Texture2D ImportTexture(string path, Action<TextureImporter> set)
+        {
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate);
+            var imp = (TextureImporter)AssetImporter.GetAtPath(path);
+            string before = EditorJsonUtility.ToJson(imp);
+            set(imp);
+            if (EditorJsonUtility.ToJson(imp) != before) imp.SaveAndReimport();
+            return AssetDatabase.LoadAssetAtPath<Texture2D>(path);
+        }
+
+        // Unity's Remove Ringing window on a probe's light: band 1 x 0.5291, band 2 x 0.1247 (measured on Unity's bake).
+        static SphericalHarmonicsL2 Window(SphericalHarmonicsL2 sh)
+        {
+            for (int c = 0; c < 3; c++)
+                for (int b = 1; b < 9; b++) sh[c, b] *= b < 4 ? 0.5291f : 0.1247f;
+            return sh;
+        }
+
         // Folder the lightmaps of a scene go to.
         public static string OutputFolder(UnityEngine.SceneManagement.Scene scene)
         {
@@ -994,7 +1050,11 @@ namespace AnyBake
             // 3. Lights. Mixed lights follow the scene's Lighting Mode: Baked Indirect bakes their bounced light only,
             // Subtractive their direct light too, Shadowmask their bounced light plus their shadows in a shadowmask channel.
             var lights = All<Light>().Where(l => l.isActiveAndEnabled && l.lightmapBakeType != LightmapBakeType.Realtime &&
-                (l.type == LightType.Directional || l.type == LightType.Point || l.type == LightType.Spot || l.type == LightType.Rectangle || l.type == LightType.Disc)).ToList();
+                (l.type == LightType.Directional || l.type == LightType.Point || l.type == LightType.Spot || l.type == LightType.Rectangle || l.type == LightType.Disc
+#if UNITY_2023_1_OR_NEWER
+                || l.type == LightType.Pyramid || l.type == LightType.Box // HDRP's spot shapes
+#endif
+                )).ToList();
             LightingSettings sceneLighting;
             var mixedMode = Lightmapping.TryGetLightingSettings(out sceneLighting) && sceneLighting ? sceneLighting.mixedBakeMode : MixedLightingMode.IndirectOnly;
             var channel = ShadowmaskChannels(lights, mixedMode);
@@ -1042,7 +1102,12 @@ namespace AnyBake
                 Vector3 u = tr.right * area.x * 0.5f, v = tr.up * area.y * 0.5f;
                 if (disc) { u = tr.right * area.x; v = tr.up * area.x; } // areaSize.x is the disc's radius
                 var d = lightData;
-                d.Add(new Vector4(p.x, p.y, p.z, dir ? 0 : l.type == LightType.Point ? 1 : disc ? 4 : rect ? 3 : 2));
+                bool pyramid = false, box = false;
+#if UNITY_2023_1_OR_NEWER
+                pyramid = l.type == LightType.Pyramid; box = l.type == LightType.Box;
+#endif
+                if (box) p = -f; // lit like a directional light, inside its box only
+                d.Add(new Vector4(p.x, p.y, p.z, dir ? 0 : box ? -1 : pyramid ? 1.5f : l.type == LightType.Point ? 1 : disc ? 4 : rect ? 3 : 2));
                 // Unity's bake cuts area lights where their centre is farther than range + half their size (rectangle: half
                 // diagonal, disc: half its areaSize.x). Before Unity 6, Light.range already returns that sum (measured on 2022.3).
                 float reach = l.range;
@@ -1050,7 +1115,7 @@ namespace AnyBake
                 if (rect) reach += disc ? area.x * 0.5f : area.magnitude * 0.5f;
 #endif
                 d.Add(new Vector4(c.r, c.g, c.b, reach));
-                d.Add(new Vector4(f.x, f.y, f.z, disc ? Mathf.PI * area.x * area.x : rect ? area.x * area.y : cosOuter));
+                d.Add(new Vector4(f.x, f.y, f.z, disc ? Mathf.PI * area.x * area.x : rect ? area.x * area.y : box ? l.range : cosOuter));
                 int ch;
                 if (!channel.TryGetValue(l, out ch)) ch = -1;
                 bool mixed = l.lightmapBakeType == LightmapBakeType.Mixed;
@@ -1061,10 +1126,25 @@ namespace AnyBake
                 bool probeOcc = mixed && !bakeDirect && mixedMode == MixedLightingMode.Shadowmask && ch >= 0;
                 outputs.Add(new LightBakingOutput { isBaked = true, lightmapBakeType = mixed && (!bakeDirect || mixedMode == MixedLightingMode.Subtractive) ? LightmapBakeType.Mixed : LightmapBakeType.Baked,
                     mixedLightingMode = mixed ? mixedMode : MixedLightingMode.IndirectOnly, occlusionMaskChannel = ch, probeOcclusionLightIndex = probeOcc ? occlusionLights++ : -1 });
-                d.Add(new Vector4(bakeDirect ? 1 : 0, cosInner, l.shadows != LightShadows.None ? 1 : 0, GraphicsSettings.currentRenderPipeline ? 0 : 1));
+                Vector3 origin = tr.position;
+                d.Add(new Vector4(bakeDirect ? 1 : 0, box ? Vector3.Dot(origin, f) : cosInner, l.shadows != LightShadows.None ? 1 : 0, GraphicsSettings.currentRenderPipeline ? 0 : 1));
                 // Soft shadows as in Unity's own bake: shadow radius for point and spot lights, shadow angle for directional ones.
                 float soft = l.shadows != LightShadows.Soft ? 0 : dir ? Mathf.Tan(l.shadowAngle * 0.5f * Mathf.Deg2Rad) : l.shadowRadius;
-                d.Add(rect ? (Vector4)u : new Vector4(0, 0, 0, soft)); d.Add(v); d.Add(new Vector4(ind.r, ind.g, ind.b, mixedMode == MixedLightingMode.Shadowmask ? ch : -1));
+                if (pyramid)
+                {
+                    // As in HDRP's bake: the spot angle spans the light's local y, the aspect ratio widens it along x; hard edges.
+                    float tanY = Mathf.Tan(l.spotAngle * 0.5f * Mathf.Deg2Rad), tanX = tanY * HdLightValue(l, "aspectRatio", 1);
+                    u = tr.right / tanX; v = tr.up / tanY;
+                    d.Add(new Vector4(u.x, u.y, u.z, soft)); d.Add(v);
+                }
+                else if (box)
+                {
+                    // Parallel light over shapeWidth x shapeHeight (local x, y), from the light's plane to its range, no falloff.
+                    u = tr.right / (HdLightValue(l, "shapeWidth", 1) * 0.5f); v = tr.up / (HdLightValue(l, "shapeHeight", 1) * 0.5f);
+                    d.Add(new Vector4(u.x, u.y, u.z, -Vector3.Dot(origin, u))); d.Add(new Vector4(v.x, v.y, v.z, -Vector3.Dot(origin, v)));
+                }
+                else { d.Add(rect ? (Vector4)u : new Vector4(0, 0, 0, soft)); d.Add(v); }
+                d.Add(new Vector4(ind.r, ind.g, ind.b, mixedMode == MixedLightingMode.Shadowmask ? ch : -1));
                 bakedLights.Add(l);
             }
 
@@ -1292,6 +1372,7 @@ namespace AnyBake
                 setInt("_Bounces", s.bounces);
                 setInt("_Probe", 0);
                 setVec("_GI", new Vector4(Mathf.Max(0, s.indirectIntensity), 1 / Mathf.Max(1, s.albedoBoost), 0, 0));
+                setVec("_AO", new Vector4(s.ambientOcclusion ? Mathf.Max(1e-4f, s.aoMaxDistance) : 0, 0, 0, 0));
 
                 // Runs `total` samples per texel in GPU passes of about 200 ms, timed as they go: Windows resets the GPU (and
                 // the editor crashes) when one pass runs over 2 s, and how long a sample takes depends on the scene.
@@ -1333,7 +1414,7 @@ namespace AnyBake
                 {
                     label = string.Format("Lightmap {0} of {1}", atlas + 1, atlasCount);
                     report(0);
-                    RenderTexture pos = NewRT(A), nrm = NewRT(A), accum = NewRT(A), tmp = NewRT(A), direct = NewRT(A), dirAcc = NewRT(A), mask = NewRT(A);
+                    RenderTexture pos = NewRT(A), nrm = NewRT(A), accum = NewRT(A), tmp = NewRT(A), direct = NewRT(A), dirAcc = NewRT(A), mask = NewRT(A), occ = NewRT(A);
                     try
                     {
                         // 5. World position + normal of every lightmap texel.
@@ -1356,10 +1437,10 @@ namespace AnyBake
                                     Graphics.DrawMeshNow(r.mesh, r.l2w, sub);
                             }
                         }
-                        foreach (var target in new[] { accum, direct, dirAcc, mask }) { Graphics.SetRenderTarget(target); GL.Clear(false, true, Color.clear); }
+                        foreach (var target in new[] { accum, direct, dirAcc, mask, occ }) { Graphics.SetRenderTarget(target); GL.Clear(false, true, Color.clear); }
 
                         // 6. Path trace.
-                        setTex("_Pos", pos); setTex("_Nrm", nrm); setTex("_Accum", accum); setTex("_Direct", direct); setTex("_DirAcc", dirAcc); setTex("_Mask", mask);
+                        setTex("_Pos", pos); setTex("_Nrm", nrm); setTex("_Accum", accum); setTex("_Direct", direct); setTex("_DirAcc", dirAcc); setTex("_Mask", mask); setTex("_Occ", occ);
                         trace(accum, s.samples, report);
 
                         // 7. Resolve, denoise the noisy part, add exact direct light, dilate.
@@ -1406,8 +1487,21 @@ namespace AnyBake
                                 foreach (int step in new[] { 1, 2, 4 }) { cs.SetInt("_Step", step); pass("Filter"); }
                             }
                         }
+                        // Ambient occlusion gets one pass of the edge-aware filter: applied after the denoiser, its own grain would
+                        // stay (7.9% texel to texel next to a cube at 256 samples, 2.1% filtered; wider passes lightened it there by 11%).
+                        if (s.ambientOcclusion && s.denoise)
+                        {
+                            int filter = cs.FindKernel("Filter");
+                            var occTmp = NewRT(A);
+                            cs.SetTexture(filter, "_Pos", pos); cs.SetTexture(filter, "_Nrm", nrm); cs.SetTexture(filter, "_Src", occ); cs.SetTexture(filter, "_Dst", occTmp);
+                            cs.SetFloat("_TexelSize", 1f / s.texelsPerUnit); cs.SetInt("_Step", 1);
+                            cs.Dispatch(filter, groups, groups, 1);
+                            Graphics.Blit(occTmp, occ);
+                            occTmp.Release(); Object.DestroyImmediate(occTmp);
+                        }
                         int combine = cs.FindKernel("Combine");
-                        cs.SetTexture(combine, "_DirectIn", direct); cs.SetTexture(combine, "_Pos", pos);
+                        cs.SetTexture(combine, "_DirectIn", direct); cs.SetTexture(combine, "_Pos", pos); cs.SetTexture(combine, "_OccIn", occ);
+                        cs.SetVector("_AOApply", new Vector4(s.ambientOcclusion ? 1 : 0, Mathf.Max(0, s.aoIndirectContribution), Mathf.Max(0, s.aoDirectContribution), 0));
                         cs.SetFloat("_Total", s.samples);
                         pass("Combine");
                         for (int i = 0; i < 8; i++) pass("Dilate");
@@ -1457,7 +1551,7 @@ namespace AnyBake
                     finally
                     {
                         RenderTexture.active = prevActive;
-                        foreach (var target in new[] { pos, nrm, accum, tmp, direct, dirAcc, mask }) { target.Release(); Object.DestroyImmediate(target); }
+                        foreach (var target in new[] { pos, nrm, accum, tmp, direct, dirAcc, mask, occ }) { target.Release(); Object.DestroyImmediate(target); }
                     }
                 }
 
@@ -1470,7 +1564,7 @@ namespace AnyBake
                     var pp = probesOnly ? probeRequest : probeSet.positions;
                     var back = new float[pp.Length];
                     var sh = new SphericalHarmonicsL2[pp.Length];
-                    var shDirect = probesOnly ? new SphericalHarmonicsL2[pp.Length] : sh;
+                    var shDirect = new SphericalHarmonicsL2[pp.Length];
                     var dirs = new Vector3[ProbeDirs];
                     for (int k = 0; k < ProbeDirs; k++) // evenly spread (Fibonacci sphere)
                     {
@@ -1495,7 +1589,7 @@ namespace AnyBake
                     try
                     {
                         setInt("_Probe", 1);
-                        setTex("_Pos", posTex); setTex("_Nrm", nrmTex); setTex("_Accum", accum); setTex("_Direct", direct); setTex("_DirAcc", lightDir); setTex("_Mask", occ);
+                        setTex("_Pos", posTex); setTex("_Nrm", nrmTex); setTex("_Accum", accum); setTex("_Direct", direct); setTex("_DirAcc", lightDir); setTex("_Mask", occ); setTex("_Occ", occ); // probes take no ambient occlusion: never written
                         label = string.Format("Light probes ({0})", pp.Length);
                         for (int start = 0; start < pp.Length; start += cap)
                         {
@@ -1584,6 +1678,14 @@ namespace AnyBake
                         }
                         else
                         {
+                            // Unity's Remove Ringing (LightProbeGroup.dering, on by default) softens each probe with a window per band:
+                            // fixed for the lights' part (measured on Unity's bake, 2022.3, any light type or direction). Windowing the
+                            // bounced part the same way comes closest to Unity's bake (worst axis 11-17% off, against 27-79% for the
+                            // lights' part alone), though Unity's own transform of it is not a fixed window.
+                            // shortcut: one flag for the whole set (the majority of the groups), upgrade to per group if scenes mix them.
+                            var probeGroups = All<LightProbeGroup>().Where(g => g.isActiveAndEnabled).ToArray();
+                            bool dering = probeGroups.Count(g => g.dering) * 2 > probeGroups.Length;
+                            for (int i = 0; i < pp.Length; i++) sh[i] = dering ? Window(sh[i] + shDirect[i]) : sh[i] + shDirect[i];
                             // A probe buried in a wall sees only back faces and bakes black, darkening whatever samples it:
                             // it takes the average of its 4 nearest open probes instead (Unity's legacy probes have no validity).
                             var open = Enumerable.Range(0, pp.Length).Where(i => back[i] <= 0.25f).ToArray();
@@ -1638,15 +1740,20 @@ namespace AnyBake
             // 8. Save, import as lightmaps, bind to the scene.
             string outDir = OutputFolder(scene);
             Directory.CreateDirectory(outDir);
-            // A smaller bake than the last one leaves its extra lightmaps behind: remove them.
+            // A smaller bake than the last one leaves its extra lightmaps and reflection probe textures behind: remove them
+            // (in one go: one by one, 52 probe textures took 4 s). The others are overwritten, keeping their GUIDs.
+            var reflection = All<ReflectionProbe>().Where(p => !Hdrp && p.isActiveAndEnabled && p.mode == ReflectionProbeMode.Baked).OrderBy(p => p.name).ToArray();
+            var stale = new List<string>();
             foreach (var old in Directory.GetFiles(outDir))
             {
                 string f = Path.GetFileNameWithoutExtension(old), num = new string(f.SkipWhile(c => !char.IsDigit(c)).TakeWhile(char.IsDigit).ToArray());
                 int n;
-                if (!old.EndsWith(".meta") && ((f.StartsWith("Lightmap-") || f.StartsWith("Shadowmask-")) && int.TryParse(num, out n)
-                    && (n >= atlasCount || (f.EndsWith("_dir") && !s.directional) || (f.StartsWith("Shadowmask-") && !useMask)) || f.StartsWith("ReflectionProbe-")))
-                    AssetDatabase.DeleteAsset(outDir + "/" + Path.GetFileName(old));
+                if (!old.EndsWith(".meta") && int.TryParse(num, out n) && ((f.StartsWith("Lightmap-") || f.StartsWith("Shadowmask-"))
+                    && (n >= atlasCount || (f.EndsWith("_dir") && !s.directional) || (f.StartsWith("Shadowmask-") && !useMask)) || f.StartsWith("ReflectionProbe-") && n >= reflection.Length))
+                    stale.Add(outDir + "/" + Path.GetFileName(old));
             }
+            var failed = new List<string>();
+            if (stale.Count > 0) AssetDatabase.DeleteAssets(stale.ToArray(), failed);
             var raw = new Texture2D[atlasCount];
             var maps = new Texture2D[atlasCount];
             var dirMaps = new Texture2D[s.directional ? atlasCount : 0];
@@ -1658,36 +1765,24 @@ namespace AnyBake
                 raw[i].SetPixels(rawPx[i]);
                 rawPx[i] = null;
                 File.WriteAllBytes(path, raw[i].EncodeToEXR(Texture2D.EXRFlags.CompressZIP));
-                AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate);
-                var imp = (TextureImporter)AssetImporter.GetAtPath(path);
-                imp.textureType = TextureImporterType.Lightmap;
-                imp.wrapMode = TextureWrapMode.Clamp;
-                imp.textureCompression = s.compression == LightmapCompression.None ? TextureImporterCompression.Uncompressed
-                    : s.compression == LightmapCompression.HighQuality ? TextureImporterCompression.CompressedHQ
-                    : s.compression == LightmapCompression.LowQuality ? TextureImporterCompression.CompressedLQ : TextureImporterCompression.Compressed;
-                imp.SaveAndReimport();
-                maps[i] = AssetDatabase.LoadAssetAtPath<Texture2D>(path);
+                maps[i] = ImportTexture(path, imp =>
+                {
+                    imp.textureType = TextureImporterType.Lightmap;
+                    imp.wrapMode = TextureWrapMode.Clamp;
+                    imp.textureCompression = s.compression == LightmapCompression.None ? TextureImporterCompression.Uncompressed
+                        : s.compression == LightmapCompression.HighQuality ? TextureImporterCompression.CompressedHQ
+                        : s.compression == LightmapCompression.LowQuality ? TextureImporterCompression.CompressedLQ : TextureImporterCompression.Compressed;
+                });
                 if (useMask)
                 {
                     path = outDir + "/Shadowmask-" + i + ".png";
                     File.WriteAllBytes(path, maskPng[i]);
-                    AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate);
-                    imp = (TextureImporter)AssetImporter.GetAtPath(path);
-                    imp.textureType = TextureImporterType.Shadowmask;
-                    imp.sRGBTexture = false;
-                    imp.wrapMode = TextureWrapMode.Clamp;
-                    imp.SaveAndReimport();
-                    masks[i] = AssetDatabase.LoadAssetAtPath<Texture2D>(path);
+                    masks[i] = ImportTexture(path, imp => { imp.textureType = TextureImporterType.Shadowmask; imp.sRGBTexture = false; imp.wrapMode = TextureWrapMode.Clamp; });
                 }
                 if (!s.directional) continue;
                 path = outDir + "/Lightmap-" + i + "_dir.png";
                 File.WriteAllBytes(path, dirPng[i]);
-                AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate);
-                imp = (TextureImporter)AssetImporter.GetAtPath(path);
-                imp.textureType = TextureImporterType.DirectionalLightmap;
-                imp.wrapMode = TextureWrapMode.Clamp;
-                imp.SaveAndReimport();
-                dirMaps[i] = AssetDatabase.LoadAssetAtPath<Texture2D>(path);
+                dirMaps[i] = ImportTexture(path, imp => { imp.textureType = TextureImporterType.DirectionalLightmap; imp.wrapMode = TextureWrapMode.Clamp; });
             }
 
             var store = All<AnyBakeStorage>().FirstOrDefault();
@@ -1716,8 +1811,8 @@ namespace AnyBake
             for (int i = 0; i < bakedLights.Count; i++) bakedLights[i].bakingOutput = outputs[i];
             // Baked reflection probes, rendered with the new lightmaps (and baked lights no longer drawn in realtime), as
             // Unity's Generate Lighting does: shiny surfaces otherwise reflect whatever lighting the probes last saw.
-            // shortcut: HDRP probes are skipped (this call there corrupts the next bakes, measured), upgrade through HDRP's own probe baking.
-            var reflection = All<ReflectionProbe>().Where(p => !Hdrp && p.isActiveAndEnabled && p.mode == ReflectionProbeMode.Baked).OrderBy(p => p.name).ToArray();
+            // HDRP's are baked by HDRP's own probe baking (Lightmapping.BakeReflectionProbe is not HDRP's way) and keep their texture themselves.
+            if (Hdrp) BakeHdrpProbes();
             var reflectionTex = new Texture[reflection.Length];
             for (int i = 0; i < reflection.Length; i++)
             {

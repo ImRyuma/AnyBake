@@ -16,6 +16,16 @@ namespace AnyBake
             Debug.Log("AnyBake self-test ok: " + what);
         }
 
+        // HDRP gives a light without its HDAdditionalLightData one when it renders (a probe bake), resetting the intensity
+        // to its own default: test lights get it at once, as HDRP's menu items do.
+        static Light NewLight(string name)
+        {
+            var l = new GameObject(name).AddComponent<Light>();
+            var hd = Type.GetType("UnityEngine.Rendering.HighDefinition.HDAdditionalLightData, Unity.RenderPipelines.HighDefinition.Runtime");
+            if (Baker.Hdrp && hd != null && !l.GetComponent(hd)) l.gameObject.AddComponent(hd);
+            return l;
+        }
+
         public static void Run()
         {
             try
@@ -27,7 +37,7 @@ namespace AnyBake
                 {
                     Func<LightType, Vector3, Light> mixed = (t, p) =>
                     {
-                        var l = new GameObject("Mixed").AddComponent<Light>();
+                        var l = NewLight("Mixed");
                         l.type = t; l.transform.position = p; l.range = 5; l.shadows = LightShadows.Hard; l.lightmapBakeType = LightmapBakeType.Mixed;
                         return l;
                     };
@@ -104,6 +114,7 @@ namespace AnyBake
 
                 // Light probes: one in the open, 1 above the floor (the others only give the set a volume).
                 var group = new GameObject("Probes").AddComponent<LightProbeGroup>();
+                group.dering = false; // the checks below read the probes' exact light; Remove Ringing has its own check
                 group.probePositions = new[] { new Vector3(-3, 1, -2), new Vector3(-4, 1, -4), new Vector3(-1, 1, -4), new Vector3(-3, 1, 0), new Vector3(-3, 3, -2), new Vector3(3, 0.5f, 2), new Vector3(-2.5f, 1, -2) }; // (3, 0.5, 2) is inside the cube
                 Func<Vector3, float> probe = dir =>
                 {
@@ -117,7 +128,7 @@ namespace AnyBake
                     return result[0].r;
                 };
 
-                var light = new GameObject("Sun").AddComponent<Light>();
+                var light = NewLight("Sun");
                 light.type = LightType.Directional; light.shadows = LightShadows.Soft;
                 light.transform.rotation = Quaternion.Euler(90, 0, 0); // straight down
                 // HDRP hands Unity's bake its punctual lights' intensity divided by pi (physical units): pi gives the same 1 as elsewhere.
@@ -127,6 +138,9 @@ namespace AnyBake
                 RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat; RenderSettings.ambientLight = Color.black;
                 var refl = new GameObject("Reflection").AddComponent<ReflectionProbe>();
                 refl.mode = UnityEngine.Rendering.ReflectionProbeMode.Baked; refl.transform.position = Vector3.up;
+                // HDRP drives the probe through its own component (added by its menu item, not by AddComponent<ReflectionProbe>).
+                var hdProbeType = Type.GetType("UnityEngine.Rendering.HighDefinition.HDAdditionalReflectionData, Unity.RenderPipelines.HighDefinition.Runtime");
+                Component hdProbe = Baker.Hdrp && hdProbeType != null ? refl.gameObject.GetComponent(hdProbeType) ?? refl.gameObject.AddComponent(hdProbeType) : null;
                 EditorSceneManager.SaveScene(scene, "Assets/AnyBakeTest/Test.unity");
 
                 // Software BVH always; hardware ray tracing too when the editor runs on a capable API (-force-d3d12).
@@ -134,9 +148,26 @@ namespace AnyBake
                 {
                     light.transform.rotation = Quaternion.Euler(90, 0, 0);
                     var s = new BakeSettings { texelsPerUnit = 10, atlasSize = 256, samples = 16, bounces = 0, hardwareRT = hw };
+                    var bakeStart = DateTime.Now.AddSeconds(-1);
                     var raw = Baker.Bake(s);
                     Check((Baker.LastBackend == "hardware ray tracing") == hw, "backend is " + Baker.LastBackend);
                     if (!Baker.Hdrp) Check(refl.bakedTexture && AssetDatabase.GetAssetPath(refl.bakedTexture).Contains("/ReflectionProbe-0"), "baked reflection probe is rendered with the new lightmaps");
+                    else
+                    {
+                        var hdBaked = hdProbe ? (Texture)hdProbe.GetType().GetProperty("bakedTexture").GetValue(hdProbe) : null;
+                        string path = hdBaked ? AssetDatabase.GetAssetPath(hdBaked) : "";
+                        Check(hdBaked && File.Exists(path) && File.GetLastWriteTime(path) > bakeStart, "HDRP baked reflection probe is rendered by HDRP after the lightmaps (" + path + ")");
+                    }
+                    if (!Baker.Hdrp && !hw)
+                    {
+                        // A re-bake overwrites the probe's texture (same GUID) and removes one no probe uses any more.
+                        string reflPath = AssetDatabase.GetAssetPath(refl.bakedTexture), stalePath = reflPath.Replace("ReflectionProbe-0", "ReflectionProbe-7");
+                        string guid = AssetDatabase.AssetPathToGUID(reflPath);
+                        AssetDatabase.CopyAsset(reflPath, stalePath);
+                        Baker.Bake(s);
+                        Check(AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(refl.bakedTexture)) == guid && !File.Exists(stalePath),
+                            "a re-bake keeps the reflection probe texture's GUID and removes stale ones");
+                    }
                     Vector4 so = floorR.lightmapScaleOffset;
                     Func<Texture2D[], float, float, float> at = (maps, x, z) =>
                         maps[floorR.lightmapIndex].GetPixelBilinear((x / 10 + 0.5f) * so.x + so.z, (z / 10 + 0.5f) * so.y + so.w).r;
@@ -148,6 +179,19 @@ namespace AnyBake
                     if (!legacyProbes) Debug.Log("AnyBake self-test: legacy light probe checks skipped (this project uses Adaptive Probe Volumes)");
                     if (legacyProbes) Check(probe(Vector3.up) > 0.9f && probe(Vector3.up) < 1.15f && probe(Vector3.down) < 0.15f,
                         "light probe gets the sun from above only (up " + probe(Vector3.up) + ", down " + probe(Vector3.down) + ")");
+                    if (legacyProbes)
+                    {
+                        // Remove Ringing (on by default in Unity) scales band 1 by 0.5291 and band 2 by 0.1247, as Unity's bake does.
+                        var plain = LightmapSettings.lightProbes.bakedProbes[0];
+                        group.dering = true;
+                        Baker.Bake(s);
+                        var softened = LightmapSettings.lightProbes.bakedProbes[0];
+                        group.dering = false;
+                        Baker.Bake(s);
+                        float b0 = softened[0, 0] / plain[0, 0], b1 = softened[0, 1] / plain[0, 1], b2 = softened[0, 6] / plain[0, 6];
+                        Check(Mathf.Abs(b0 - 1) < 0.01f && Mathf.Abs(b1 - 0.5291f) < 0.01f && Mathf.Abs(b2 - 0.1247f) < 0.01f,
+                            "Remove Ringing softens the probes as Unity does (bands x" + b0 + ", x" + b1 + ", x" + b2 + ")");
+                    }
                     if (legacyProbes)
                     {
                         var set = LightmapSettings.lightProbes; var inside = new Color[1];
@@ -171,6 +215,14 @@ namespace AnyBake
                     float edge = at(Baker.Bake(s), 2.4f, 2);
                     light.shadowAngle = 0; s.samples = 16;
                     Check(edge > 0.5f && edge < 0.95f, "shadow angle softens the shadow edge (" + edge + ")");
+                    // Ambient occlusion on direct light: next to the cube part of the surroundings is blocked within 1 m, less
+                    // and less going away from it; open floor keeps its light. (Unity's own values: checked by AOCompare.)
+                    s.ambientOcclusion = true; s.aoDirectContribution = 1; s.samples = 256;
+                    var aoRaw = Baker.Bake(s);
+                    float near = at(aoRaw, 2.25f, 2), mid = at(aoRaw, 1.9f, 2), far = at(aoRaw, 1.3f, 2), aoOpen = at(aoRaw, -3, -2);
+                    s.ambientOcclusion = false; s.aoDirectContribution = 0; s.samples = 16;
+                    Check(near < 0.85f && near < mid && mid < far && aoOpen > 0.97f,
+                        "ambient occlusion darkens the floor next to the cube, less further away (" + near + ", " + mid + ", " + far + ", open " + aoOpen + ")");
                     // Alpha cutout: a sheet above the floor, see-through on its x < -3 half, must only shade the other half.
                     var holes = new Texture2D(2, 1, TextureFormat.RGBA32, false) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp };
                     holes.SetPixels(new[] { new Color(1, 1, 1, 0), Color.white }); holes.Apply();
@@ -210,6 +262,34 @@ namespace AnyBake
                         Check(Mathf.Abs(through - 0.49f) < 0.05f, "transparent glass lets 1 - alpha through each face (" + through + ")");
                         UnityEngine.Object.DestroyImmediate(pane);
                     }
+#if UNITY_2023_1_OR_NEWER
+                    // HDRP's spot shapes, alone (sun off): a 1 x 1 m box over (-3, -2), a 60 degree pyramid of aspect 2 over (-3, 2),
+                    // both 2 m up, pointing down, intensity pi (1 after HDRP's division by pi).
+                    var hdLight = Type.GetType("UnityEngine.Rendering.HighDefinition.HDAdditionalLightData, Unity.RenderPipelines.HighDefinition.Runtime");
+                    if (Baker.Hdrp && hdLight != null)
+                    {
+                        light.enabled = false;
+                        Func<string, LightType, Vector3, Light> shaped = (name, type, pos) =>
+                        {
+                            var l = new GameObject(name).AddComponent<Light>(); var hd = l.gameObject.AddComponent(hdLight);
+                            l.type = type; l.lightmapBakeType = LightmapBakeType.Baked; l.intensity = Mathf.PI; l.range = 10; l.shadows = LightShadows.None;
+                            l.transform.position = pos; l.transform.rotation = Quaternion.Euler(90, 0, 0);
+                            if (type == LightType.Box) { hdLight.GetProperty("shapeWidth").SetValue(hd, 1f); hdLight.GetProperty("shapeHeight").SetValue(hd, 1f); }
+                            else { l.spotAngle = 60; hdLight.GetProperty("aspectRatio").SetValue(hd, 2f); }
+                            return l;
+                        };
+                        var boxL = shaped("Box", LightType.Box, new Vector3(-3, 2, -2));
+                        var pyrL = shaped("Pyramid", LightType.Pyramid, new Vector3(-3, 2, 2));
+                        var shapeRaw = Baker.Bake(new BakeSettings { texelsPerUnit = 10, atlasSize = 256, samples = 64, bounces = 0, hardwareRT = hw });
+                        float boxIn = at(shapeRaw, -3, -2), boxOut = at(shapeRaw, -2, -2), pyrIn = at(shapeRaw, -3, 2), pyrWide = at(shapeRaw, -1.2f, 2), pyrOut = at(shapeRaw, -3, 3.6f);
+                        // Pyramid: inverse square from 2 m (0.25) under it; 1.8 m aside still inside along x (half width 2.31 m), not 1.6 m along z (1.15 m).
+                        Check(Mathf.Abs(boxIn - 1) < 0.02f && boxOut < 0.01f && Mathf.Abs(pyrIn - 0.25f) < 0.01f && pyrWide > 0.05f && pyrOut < 0.01f,
+                            "HDRP box and pyramid lights light their own shape (box " + boxIn + ", " + boxOut + "; pyramid " + pyrIn + ", " + pyrWide + ", " + pyrOut + ")");
+                        UnityEngine.Object.DestroyImmediate(boxL.gameObject); UnityEngine.Object.DestroyImmediate(pyrL.gameObject);
+                        light.enabled = true;
+                        Baker.Bake(s); // the checks below read the scene as the sun's bake leaves it
+                    }
+#endif
                     Check(at(cutRaw, -3.5f, -2) > 0.99f && at(cutRaw, -2.5f, -2) < 0.01f,
                         "alpha cutout lets light through the holes only (" + at(cutRaw, -3.5f, -2) + ", " + at(cutRaw, -2.5f, -2) + ")");
                     Check(light.bakingOutput.isBaked && floorR.lightmapIndex == 0 && LightmapSettings.lightmaps.Length == 1, "scene is bound to the lightmap");
@@ -281,7 +361,7 @@ namespace AnyBake
 
                     // Rectangle light: 2x2 emitter 1 unit above the floor. Analytic value under its center is 0.554.
                     light.enabled = false;
-                    var rect = new GameObject("Rect").AddComponent<Light>();
+                    var rect = NewLight("Rect");
                     rect.type = LightType.Rectangle; rect.areaSize = new Vector2(2, 2);
                     rect.transform.position = new Vector3(-2, 1, -2); rect.transform.rotation = Quaternion.Euler(90, 0, 0);
                     rect.color = Color.white; rect.intensity = 1; rect.lightmapBakeType = LightmapBakeType.Baked;
@@ -320,12 +400,12 @@ namespace AnyBake
                     }
 
                     // Point light: built-in pipeline legacy falloff, 1 / (1 + 25 (d / range)^2), straight below the light.
-                    var point = new GameObject("Point").AddComponent<Light>();
+                    var point = NewLight("Point");
                     point.type = LightType.Point; point.lightmapBakeType = LightmapBakeType.Baked; point.range = 10; point.color = Color.white; point.intensity = unit;
                     point.transform.position = new Vector3(-2, 2, -2);
                     s.bounces = 0; s.samples = 256; // at 16 samples, noise alone can make the gap without the fix small
                     // Seams: under a nearby lamp, the two sides of the seam must agree better with the fix than without.
-                    var lamp = new GameObject("Lamp").AddComponent<Light>();
+                    var lamp = NewLight("Lamp");
                     lamp.type = LightType.Point; lamp.lightmapBakeType = LightmapBakeType.Baked; lamp.range = 10; lamp.color = Color.white; lamp.intensity = unit;
                     lamp.transform.position = new Vector3(22.3f, 0.5f, 0.4f);
                     Func<Texture2D[], float> gap = maps =>
