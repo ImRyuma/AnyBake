@@ -16,6 +16,16 @@ namespace AnyBake
             Debug.Log("AnyBake self-test ok: " + what);
         }
 
+        // HDRP gives a light without its HDAdditionalLightData one when it renders (a probe bake), resetting the intensity
+        // to its own default: test lights get it at once, as HDRP's menu items do.
+        static Light NewLight(string name)
+        {
+            var l = new GameObject(name).AddComponent<Light>();
+            var hd = Type.GetType("UnityEngine.Rendering.HighDefinition.HDAdditionalLightData, Unity.RenderPipelines.HighDefinition.Runtime");
+            if (Baker.Hdrp && hd != null && !l.GetComponent(hd)) l.gameObject.AddComponent(hd);
+            return l;
+        }
+
         public static void Run()
         {
             try
@@ -27,7 +37,7 @@ namespace AnyBake
                 {
                     Func<LightType, Vector3, Light> mixed = (t, p) =>
                     {
-                        var l = new GameObject("Mixed").AddComponent<Light>();
+                        var l = NewLight("Mixed");
                         l.type = t; l.transform.position = p; l.range = 5; l.shadows = LightShadows.Hard; l.lightmapBakeType = LightmapBakeType.Mixed;
                         return l;
                     };
@@ -117,7 +127,7 @@ namespace AnyBake
                     return result[0].r;
                 };
 
-                var light = new GameObject("Sun").AddComponent<Light>();
+                var light = NewLight("Sun");
                 light.type = LightType.Directional; light.shadows = LightShadows.Soft;
                 light.transform.rotation = Quaternion.Euler(90, 0, 0); // straight down
                 // HDRP hands Unity's bake its punctual lights' intensity divided by pi (physical units): pi gives the same 1 as elsewhere.
@@ -127,6 +137,9 @@ namespace AnyBake
                 RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat; RenderSettings.ambientLight = Color.black;
                 var refl = new GameObject("Reflection").AddComponent<ReflectionProbe>();
                 refl.mode = UnityEngine.Rendering.ReflectionProbeMode.Baked; refl.transform.position = Vector3.up;
+                // HDRP drives the probe through its own component (added by its menu item, not by AddComponent<ReflectionProbe>).
+                var hdProbeType = Type.GetType("UnityEngine.Rendering.HighDefinition.HDAdditionalReflectionData, Unity.RenderPipelines.HighDefinition.Runtime");
+                Component hdProbe = Baker.Hdrp && hdProbeType != null ? refl.gameObject.GetComponent(hdProbeType) ?? refl.gameObject.AddComponent(hdProbeType) : null;
                 EditorSceneManager.SaveScene(scene, "Assets/AnyBakeTest/Test.unity");
 
                 // Software BVH always; hardware ray tracing too when the editor runs on a capable API (-force-d3d12).
@@ -134,9 +147,16 @@ namespace AnyBake
                 {
                     light.transform.rotation = Quaternion.Euler(90, 0, 0);
                     var s = new BakeSettings { texelsPerUnit = 10, atlasSize = 256, samples = 16, bounces = 0, hardwareRT = hw };
+                    var bakeStart = DateTime.Now.AddSeconds(-1);
                     var raw = Baker.Bake(s);
                     Check((Baker.LastBackend == "hardware ray tracing") == hw, "backend is " + Baker.LastBackend);
                     if (!Baker.Hdrp) Check(refl.bakedTexture && AssetDatabase.GetAssetPath(refl.bakedTexture).Contains("/ReflectionProbe-0"), "baked reflection probe is rendered with the new lightmaps");
+                    else
+                    {
+                        var hdBaked = hdProbe ? (Texture)hdProbe.GetType().GetProperty("bakedTexture").GetValue(hdProbe) : null;
+                        string path = hdBaked ? AssetDatabase.GetAssetPath(hdBaked) : "";
+                        Check(hdBaked && File.Exists(path) && File.GetLastWriteTime(path) > bakeStart, "HDRP baked reflection probe is rendered by HDRP after the lightmaps (" + path + ")");
+                    }
                     Vector4 so = floorR.lightmapScaleOffset;
                     Func<Texture2D[], float, float, float> at = (maps, x, z) =>
                         maps[floorR.lightmapIndex].GetPixelBilinear((x / 10 + 0.5f) * so.x + so.z, (z / 10 + 0.5f) * so.y + so.w).r;
@@ -276,7 +296,7 @@ namespace AnyBake
 
                     // Rectangle light: 2x2 emitter 1 unit above the floor. Analytic value under its center is 0.554.
                     light.enabled = false;
-                    var rect = new GameObject("Rect").AddComponent<Light>();
+                    var rect = NewLight("Rect");
                     rect.type = LightType.Rectangle; rect.areaSize = new Vector2(2, 2);
                     rect.transform.position = new Vector3(-2, 1, -2); rect.transform.rotation = Quaternion.Euler(90, 0, 0);
                     rect.color = Color.white; rect.intensity = 1; rect.lightmapBakeType = LightmapBakeType.Baked;
@@ -315,12 +335,12 @@ namespace AnyBake
                     }
 
                     // Point light: built-in pipeline legacy falloff, 1 / (1 + 25 (d / range)^2), straight below the light.
-                    var point = new GameObject("Point").AddComponent<Light>();
+                    var point = NewLight("Point");
                     point.type = LightType.Point; point.lightmapBakeType = LightmapBakeType.Baked; point.range = 10; point.color = Color.white; point.intensity = unit;
                     point.transform.position = new Vector3(-2, 2, -2);
                     s.bounces = 0; s.samples = 256; // at 16 samples, noise alone can make the gap without the fix small
                     // Seams: under a nearby lamp, the two sides of the seam must agree better with the fix than without.
-                    var lamp = new GameObject("Lamp").AddComponent<Light>();
+                    var lamp = NewLight("Lamp");
                     lamp.type = LightType.Point; lamp.lightmapBakeType = LightmapBakeType.Baked; lamp.range = 10; lamp.color = Color.white; lamp.intensity = unit;
                     lamp.transform.position = new Vector3(22.3f, 0.5f, 0.4f);
                     Func<Texture2D[], float> gap = maps =>

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- HDRP: baked reflection and planar probes are rendered after the lightmaps too, through HDRP's own probe baking.
+  Before, they kept the lighting they last saw until baked by hand.
+
 ## 0.3.1-beta.1 - 2026-12-19
 
 - Builds: baked lights were drawn twice in players (in the lightmap and again in realtime), because a player reads which

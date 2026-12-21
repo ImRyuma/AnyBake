@@ -602,6 +602,27 @@ namespace AnyBake
             finally { Lightmapping.lightingSettings = old; Object.DestroyImmediate(off); }
         }
 
+        // HDRP's baked reflection and planar probes, through HDRP's own baking (what the probe's Bake button runs). Its class
+        // is not public: reached by name, so this assembly needs no HDRP reference. Returns how many were baked.
+        internal static int BakeHdrpProbes()
+        {
+            var probeType = Type.GetType("UnityEngine.Rendering.HighDefinition.HDProbe, Unity.RenderPipelines.HighDefinition.Runtime");
+            var system = Type.GetType("UnityEditor.Rendering.HighDefinition.HDBakedReflectionSystem, Unity.RenderPipelines.HighDefinition.Editor");
+            var bake = system != null ? system.GetMethod("BakeProbes", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static) : null;
+            var mode = probeType != null ? probeType.GetProperty("mode") : null;
+            if (bake == null || mode == null)
+            {
+                Debug.LogWarning("AnyBake: this HDRP version bakes its reflection probes differently; bake them from the probes' Bake button.");
+                return 0;
+            }
+            var probes = Object.FindObjectsOfType(probeType).Cast<Behaviour>().Where(p => p.isActiveAndEnabled && mode.GetValue(p).ToString() == "Baked").ToArray();
+            if (probes.Length == 0) return 0;
+            var list = Array.CreateInstance(probeType, probes.Length);
+            for (int i = 0; i < probes.Length; i++) list.SetValue(probes[i], i);
+            bake.Invoke(null, new object[] { list });
+            return probes.Length;
+        }
+
         // Folder the lightmaps of a scene go to.
         public static string OutputFolder(UnityEngine.SceneManagement.Scene scene)
         {
@@ -1611,7 +1632,8 @@ namespace AnyBake
             for (int i = 0; i < bakedLights.Count; i++) bakedLights[i].bakingOutput = outputs[i];
             // Baked reflection probes, rendered with the new lightmaps (and baked lights no longer drawn in realtime), as
             // Unity's Generate Lighting does: shiny surfaces otherwise reflect whatever lighting the probes last saw.
-            // shortcut: HDRP probes are skipped (this call there corrupts the next bakes, measured), upgrade through HDRP's own probe baking.
+            // HDRP's are baked by HDRP itself (this call there corrupts the next bakes, measured), and keep their texture themselves.
+            if (Hdrp) BakeHdrpProbes();
             var reflection = All<ReflectionProbe>().Where(p => !Hdrp && p.isActiveAndEnabled && p.mode == ReflectionProbeMode.Baked).OrderBy(p => p.name).ToArray();
             var reflectionTex = new Texture[reflection.Length];
             for (int i = 0; i < reflection.Length; i++)
