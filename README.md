@@ -151,8 +151,9 @@ Each one is marked with a `shortcut:` comment in the code.
   faces) take the average of their 4 nearest open probes, instead of baking black.
 - Open Image Denoise was only tried on Windows editors (2021.3, 2022.3 and 6000.0).
 - Material textures are read from Standard / URP style properties at 256px. Other shaders (Shader Graph, custom) are
-  rendered through their META pass over one UV period (as are map-driven Standard / URP Lit materials), so a non-integer
-  texture tiling in such a material repeats wrongly.
+  rendered through their META pass (as are map-driven Standard / URP Lit materials): over one UV period when the pass
+  repeats every period, else over the UV range the meshes use (a non-integer tiling inside the shader), at the same
+  resolution, so a wide range is sampled coarsely. Materials that also have an emission map keep the one-period render.
 - Terrains: bounce color from each layer's average color. Trees block and bounce light (their LOD0 meshes, no lightmap
   of their own, as in Unity's bake; every instance is copied into the scene, so very large forests use a lot of memory).
   Holes let light through, as in Unity's bake. Details (grass) are ignored.
