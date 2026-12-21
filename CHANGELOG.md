@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Faster bounces: from the second bounce on, a path whose light has dimmed goes on with a probability of its brightness
+  (Russian roulette, weighted so the result is unchanged on average). HordeVR (3 bounces): lightmaps 53 s -> 42 s.
+  Bounced-light grain in a closed room: 8.45% -> 8.56% texel to texel, mean within 0.3%.
+
 ## 0.3.1-beta.1 - 2026-12-19
 
 - Builds: baked lights were drawn twice in players (in the lightmap and again in realtime), because a player reads which
