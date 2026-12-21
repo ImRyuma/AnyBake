@@ -91,7 +91,7 @@ global one), the way Bakery's shaders do:
   **Assign To Materials** on the volume: it writes the volume into the materials it lights, as Bakery's "Assign volume"
   does, and later bakes keep those materials up to date.
 - Baked reflection probes are rendered again after the lightmaps (Unity's Generate Lighting does the same), so shiny
-  surfaces reflect the new lighting. In HDRP (checked in HDRP 14 and 17) the baked reflection and planar probes are rendered
+  surfaces reflect the new lighting. In HDRP (checked in HDRP 12, 14 and 17) the baked reflection and planar probes are rendered
   by HDRP's own probe baking, as their Bake button does.
 - Transparent materials (Render Type Transparent) let 1 - alpha of the light through each surface, uncolored, as in
   Unity's bake; alpha cutout materials let it through below their cutoff.
