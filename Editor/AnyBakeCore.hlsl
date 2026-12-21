@@ -198,6 +198,9 @@ float SphericalRect(float3 p, float3 corner, float3 ex, float3 ey, float2 r, out
 float3 Direct(float3 p, float3 n, bool first, int from, int to, inout uint rng, inout float4 wdir)
 {
     float3 sum = 0;
+    // At bounces, one light per call, picked in proportion to its unshadowed light here (weighted reservoir): one shadow ray.
+    float rW = 0, rT = 0, rS = 0;
+    float3 rC = 0, rL = 0;
     for (int i = from; i < to; i++)
     {
         Light l = _Lights[i];
@@ -279,6 +282,14 @@ float3 Direct(float3 p, float3 n, bool first, int from, int to, inout uint rng, 
         else if (l.u.w > 0) L = normalize(L + l.u.w * Sphere(rng));
         float ndl = dot(n, L);
         if (ndl <= 0) continue;
+        if (!first)
+        {
+            float rw = Lum(c) * ndl;
+            if (rw <= 0) continue;
+            rW += rw;
+            if (Rnd(rng) * rW < rw) { rC = c * ndl / rw; rL = L; rT = dist; rS = l.flags.z; }
+            continue;
+        }
         float t = dist;
         float2 unused;
         if (l.flags.z == 0 || Hit(p, L, t, true, unused) < 0) // flags.z: light casts shadows
@@ -290,6 +301,12 @@ float3 Direct(float3 p, float3 n, bool first, int from, int to, inout uint rng, 
             sum += c * w;
             wdir += float4(L, 1) * Lum(c * w);
         }
+    }
+    if (rW > 0)
+    {
+        float t = rT;
+        float2 unused;
+        if (rS == 0 || Hit(p, rL, t, true, unused) < 0) sum += rC * rW;
     }
     return sum;
 }

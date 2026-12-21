@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Faster bounces with many lights: where a bounce ray lands, one light is picked in proportion to the light it would
+  bring there (weighted reservoir sampling), and only it gets a shadow ray, instead of every light. Unbiased.
+  HordeVR (265 lights, 3 bounces): lightmaps 53 s -> 39 s, whole bake 107 s -> 92 s; error against a 4x-sample
+  reference 5.0% -> 5.1% (3 runs each), mean brightness the same.
 - Faster bounces: from the second bounce on, a path whose light has dimmed goes on with a probability of its brightness
   (Russian roulette, weighted so the result is unchanged on average). HordeVR (3 bounces): lightmaps 53 s -> 42 s.
   Bounced-light grain in a closed room: 8.45% -> 8.56% texel to texel, mean within 0.3%.
