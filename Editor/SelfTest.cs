@@ -168,6 +168,14 @@ namespace AnyBake
                     float edge = at(Baker.Bake(s), 2.4f, 2);
                     light.shadowAngle = 0; s.samples = 16;
                     Check(edge > 0.5f && edge < 0.95f, "shadow angle softens the shadow edge (" + edge + ")");
+                    // Ambient occlusion on direct light: next to the cube part of the surroundings is blocked within 1 m, less
+                    // and less going away from it; open floor keeps its light. (Unity's own values: checked by AOCompare.)
+                    s.ambientOcclusion = true; s.aoDirectContribution = 1; s.samples = 256;
+                    var aoRaw = Baker.Bake(s);
+                    float near = at(aoRaw, 2.25f, 2), mid = at(aoRaw, 1.9f, 2), far = at(aoRaw, 1.3f, 2), aoOpen = at(aoRaw, -3, -2);
+                    s.ambientOcclusion = false; s.aoDirectContribution = 0; s.samples = 16;
+                    Check(near < 0.85f && near < mid && mid < far && aoOpen > 0.97f,
+                        "ambient occlusion darkens the floor next to the cube, less further away (" + near + ", " + mid + ", " + far + ", open " + aoOpen + ")");
                     // Alpha cutout: a sheet above the floor, see-through on its x < -3 half, must only shade the other half.
                     var holes = new Texture2D(2, 1, TextureFormat.RGBA32, false) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp };
                     holes.SetPixels(new[] { new Color(1, 1, 1, 0), Color.white }); holes.Apply();

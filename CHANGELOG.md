@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Ambient occlusion, as Unity's Lighting setting of the same name (Max Distance, Indirect Contribution, Direct
+  Contribution), in the bake window's Advanced mode. Within 2% of Unity's bake next to a cube on a floor.
+
 ## 0.3.1-beta.1 - 2026-12-19
 
 - Builds: baked lights were drawn twice in players (in the lightmap and again in realtime), because a player reads which

@@ -25,6 +25,12 @@ namespace AnyBake
         public bool hardwareRT = true; // used when the editor runs on a ray tracing capable API (DX12), else software BVH
         public float indirectIntensity = 1; // scales bounced light, as Unity's Indirect Intensity
         public float albedoBoost = 1;       // brightens bounce colors toward white, as Unity's Albedo Boost (1 = off)
+        // Ambient occlusion, as Unity's Lighting settings of the same names: the share of a texel's surroundings blocked
+        // within Max Distance darkens indirect (and optionally direct) light by that share raised to the contribution.
+        public bool ambientOcclusion = false;
+        public float aoMaxDistance = 1;
+        public float aoIndirectContribution = 1;
+        public float aoDirectContribution = 0;
         public bool lightProbes = true;     // also bake the scene's light probes
         public LightmapCompression compression = LightmapCompression.NormalQuality;
         public int probeDirections = 256;   // directions traced around each light probe
@@ -1187,6 +1193,7 @@ namespace AnyBake
                 setInt("_Bounces", s.bounces);
                 setInt("_Probe", 0);
                 setVec("_GI", new Vector4(Mathf.Max(0, s.indirectIntensity), 1 / Mathf.Max(1, s.albedoBoost), 0, 0));
+                setVec("_AO", new Vector4(s.ambientOcclusion ? Mathf.Max(1e-4f, s.aoMaxDistance) : 0, 0, 0, 0));
 
                 // Runs `total` samples per texel in GPU passes of about 200 ms, timed as they go: Windows resets the GPU (and
                 // the editor crashes) when one pass runs over 2 s, and how long a sample takes depends on the scene.
@@ -1228,7 +1235,7 @@ namespace AnyBake
                 {
                     label = string.Format("Lightmap {0} of {1}", atlas + 1, atlasCount);
                     report(0);
-                    RenderTexture pos = NewRT(A), nrm = NewRT(A), accum = NewRT(A), tmp = NewRT(A), direct = NewRT(A), dirAcc = NewRT(A), mask = NewRT(A);
+                    RenderTexture pos = NewRT(A), nrm = NewRT(A), accum = NewRT(A), tmp = NewRT(A), direct = NewRT(A), dirAcc = NewRT(A), mask = NewRT(A), occ = NewRT(A);
                     try
                     {
                         // 5. World position + normal of every lightmap texel.
@@ -1251,10 +1258,10 @@ namespace AnyBake
                                     Graphics.DrawMeshNow(r.mesh, r.l2w, sub);
                             }
                         }
-                        foreach (var target in new[] { accum, direct, dirAcc, mask }) { Graphics.SetRenderTarget(target); GL.Clear(false, true, Color.clear); }
+                        foreach (var target in new[] { accum, direct, dirAcc, mask, occ }) { Graphics.SetRenderTarget(target); GL.Clear(false, true, Color.clear); }
 
                         // 6. Path trace.
-                        setTex("_Pos", pos); setTex("_Nrm", nrm); setTex("_Accum", accum); setTex("_Direct", direct); setTex("_DirAcc", dirAcc); setTex("_Mask", mask);
+                        setTex("_Pos", pos); setTex("_Nrm", nrm); setTex("_Accum", accum); setTex("_Direct", direct); setTex("_DirAcc", dirAcc); setTex("_Mask", mask); setTex("_Occ", occ);
                         trace(accum, s.samples, report);
 
                         // 7. Resolve, denoise the noisy part, add exact direct light, dilate.
@@ -1301,8 +1308,21 @@ namespace AnyBake
                                 foreach (int step in new[] { 1, 2, 4 }) { cs.SetInt("_Step", step); pass("Filter"); }
                             }
                         }
+                        // Ambient occlusion gets one pass of the edge-aware filter: applied after the denoiser, its own grain would
+                        // stay (7.9% texel to texel next to a cube at 256 samples, 2.1% filtered; wider passes lightened it there by 11%).
+                        if (s.ambientOcclusion && s.denoise)
+                        {
+                            int filter = cs.FindKernel("Filter");
+                            var occTmp = NewRT(A);
+                            cs.SetTexture(filter, "_Pos", pos); cs.SetTexture(filter, "_Nrm", nrm); cs.SetTexture(filter, "_Src", occ); cs.SetTexture(filter, "_Dst", occTmp);
+                            cs.SetFloat("_TexelSize", 1f / s.texelsPerUnit); cs.SetInt("_Step", 1);
+                            cs.Dispatch(filter, groups, groups, 1);
+                            Graphics.Blit(occTmp, occ);
+                            occTmp.Release(); Object.DestroyImmediate(occTmp);
+                        }
                         int combine = cs.FindKernel("Combine");
-                        cs.SetTexture(combine, "_DirectIn", direct); cs.SetTexture(combine, "_Pos", pos);
+                        cs.SetTexture(combine, "_DirectIn", direct); cs.SetTexture(combine, "_Pos", pos); cs.SetTexture(combine, "_OccIn", occ);
+                        cs.SetVector("_AOApply", new Vector4(s.ambientOcclusion ? 1 : 0, Mathf.Max(0, s.aoIndirectContribution), Mathf.Max(0, s.aoDirectContribution), 0));
                         cs.SetFloat("_Total", s.samples);
                         pass("Combine");
                         for (int i = 0; i < 8; i++) pass("Dilate");
@@ -1352,7 +1372,7 @@ namespace AnyBake
                     finally
                     {
                         RenderTexture.active = prevActive;
-                        foreach (var target in new[] { pos, nrm, accum, tmp, direct, dirAcc, mask }) { target.Release(); Object.DestroyImmediate(target); }
+                        foreach (var target in new[] { pos, nrm, accum, tmp, direct, dirAcc, mask, occ }) { target.Release(); Object.DestroyImmediate(target); }
                     }
                 }
 
@@ -1390,7 +1410,7 @@ namespace AnyBake
                     try
                     {
                         setInt("_Probe", 1);
-                        setTex("_Pos", posTex); setTex("_Nrm", nrmTex); setTex("_Accum", accum); setTex("_Direct", direct); setTex("_DirAcc", lightDir); setTex("_Mask", occ);
+                        setTex("_Pos", posTex); setTex("_Nrm", nrmTex); setTex("_Accum", accum); setTex("_Direct", direct); setTex("_DirAcc", lightDir); setTex("_Mask", occ); setTex("_Occ", occ); // probes take no ambient occlusion: never written
                         label = string.Format("Light probes ({0})", pp.Length);
                         for (int start = 0; start < pp.Length; start += cap)
                         {
