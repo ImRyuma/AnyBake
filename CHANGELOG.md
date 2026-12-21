@@ -6,6 +6,12 @@
   bring there (weighted reservoir sampling), and only it gets a shadow ray, instead of every light. Unbiased.
   HordeVR (265 lights, 3 bounces): lightmaps 53 s -> 39 s, whole bake 107 s -> 92 s; error against a 4x-sample
   reference 5.0% -> 5.1% (3 runs each), mean brightness the same.
+- Faster bounces: from the second bounce on, a path whose light has dimmed goes on with a probability of its brightness
+  (Russian roulette, weighted so the result is unchanged on average). HordeVR (3 bounces): lightmaps 53 s -> 42 s.
+  Bounced-light grain in a closed room: 8.45% -> 8.56% texel to texel, mean within 0.3%.
+- Light probes follow Remove Ringing (LightProbeGroup.dering, on by default in Unity): band 1 x 0.5291, band 2
+  x 0.1247, as Unity's bake does. It was ignored: probes had far stronger directional contrast than Unity's. Against
+  Unity's bake (sun, point, spot, rectangle, 1 bounce, 12 probes x 6 axes) the worst axis was 39-79% off, now 11-17%.
 - Custom shaders (Shader Graph and others) with a non-integer tiling inside them gave the wrong bounce color past one
   UV period: their META pass was rendered over one period and repeated. When the render does not repeat every period
   and the meshes go past it, it now covers the UV range they use.
