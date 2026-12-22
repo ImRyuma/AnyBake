@@ -74,7 +74,7 @@ global one), the way Bakery's shaders do:
 - Directional, point, spot, rectangle and disc lights (direct + shadows, anti-aliased inside each texel), multi-bounce
   diffuse GI. In HDRP also the pyramid and box spot shapes.
 - Light cookies, on every kind of light the render pipeline passes them for, with its size and offset: mostly within 0.5%
-  of Unity's bake, area lights within 4%. They follow the project's baked cookies editor setting.
+  of Unity's bake, area lights within 5%. They follow the project's baked cookies editor setting.
 - Cast Shadows and Receive Shadows of renderers, and Cast Shadows of terrains, count as in Unity's bake.
 - Light probes (L2 spherical harmonics, direct + bounced light + sky), traced on the GPU with the lightmaps. Remove
   Ringing (on by default on probe groups) softens them as Unity's bake does.
