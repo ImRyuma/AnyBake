@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Software ray tracing (GPUs without DXR, or an editor not on DX12) crashed the editor on large scenes: at lightmap chart edges
+  a ray without direction visited every triangle, and the pass ran past the 2 s Windows allows. HordeVR (2.2M triangles)
+  now bakes in 57 s on the software backend. Same image.
+
 ## 0.4.0-beta.1 - 2026-12-22
 
 - Light cookies are baked: directional, spot, point and area lights, with the size and texture the render pipeline gives

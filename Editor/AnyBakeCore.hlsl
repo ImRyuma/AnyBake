@@ -531,7 +531,9 @@ void BakeTexel(uint2 id)
             float3 pv = pj - p0;
             float pl = length(pv), pt = pl;
             float2 pb;
-            int ph = pl > 1e-6 ? Hit(p0, pv / pl, pt, false, pb) : -1;
+            int ph = -1;
+            // Not ?:, which HLSL always runs in full: at a chart's edge pv is 0, and a ray without direction visits every triangle.
+            [branch] if (pl > 1e-6) ph = Hit(p0, pv / pl, pt, false, pb);
             if (ph >= 0 && dot(cross(_Tris[ph].e1.xyz, _Tris[ph].e2.xyz), pv) < 0) pj = p0;
             float4 wdl = 0;
             float every = _GI.z;
