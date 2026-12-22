@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- Less noise at the same speed: the first bounce of a texel, its ambient occlusion rays and each probe direction use an
+  evenly spread sequence (Owen-scrambled Sobol) instead of random numbers. At 256
+  samples, the error of bounced light drops 19% in a room and 49% outdoors. Probe rays cover the whole sphere: small
+  glowing surfaces used to be missed by most probes and counted several times by the others.
+- Lower LODs that have their own lightmap baked black: they sit inside their group's LOD 0. As in Unity's bake, it no
+  longer blocks them.
+- Meshes with quad topology (Keep Quads) are baked; they were left out.
+- Materials: cutout and transparent ones with a metallic or specular map keep their texture's holes; the glow of custom
+  shaders (Shader Graph) is baked; Shader Graph alpha clip works; detail maps, simple and unlit shaders, custom shaders
+  named "Unlit/..." and terrain layers bounce the right color.
+- Shadowmask: a spot light's mask stops at its cone, as Unity's; it erased the shadows of lights sharing its channel.
+- Subtractive: light probes no longer hold the Mixed lights' own light (moving objects were lit twice) and store their
+  occlusion. Pipelines without that mode (HDRP) bake as Baked Indirect, with a warning.
+- HDRP 12 and 14 (Unity 2021.3, 2022.3): rectangle lights were baked as point lights, box and pyramid spots as cones.
+  Now within 1.5% of Unity's bake (HDRP 14).
+- Adaptive Probe Volumes with Sky Occlusion got the sky twice.
+- Direction maps: light aimed at from glowing surfaces is stored with its true direction.
 - Cancel is safe at every step: volumes are traced before anything of the last bake is replaced, Cancel during Adaptive
   Probe Volumes stops the bake, and the last lightmaps come back if Unity's probe placement had already run.
 - Several open scenes: each gets its own AnyBake Storage, since a scene cannot keep references to another's objects

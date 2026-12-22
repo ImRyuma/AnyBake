@@ -13,7 +13,7 @@ Shader "Hidden/AnyBake/UVRaster"
             #include "UnityCG.cginc"
 
             float4 _ST;
-            float _UseUV0, _Unshadowed;
+            float _UseUV0, _Flags;
 
             struct v2f { float4 pos : SV_POSITION; float3 wp : TEXCOORD0; float3 wn : TEXCOORD1; };
             struct fo { float4 p : SV_Target0; float4 n : SV_Target1; };
@@ -35,9 +35,34 @@ Shader "Hidden/AnyBake/UVRaster"
             {
                 fo o;
                 o.p = float4(i.wp, 1); // w = coverage
-                o.n = float4(i.wn, _Unshadowed); // w: 1 with Receive Shadows off
+                o.n = float4(i.wn, _Flags); // w: 1 with Receive Shadows off, + 2 x LOD group of a lower LOD
                 return o;
             }
+            ENDCG
+        }
+
+        // Multiplies the alpha already there by a texture's: the opacity of materials whose META pass draws alpha 1.
+        Pass
+        {
+            Cull Off ZTest Always ZWrite Off ColorMask A
+            Blend Zero One, Zero SrcAlpha
+
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment frag
+            #include "UnityCG.cginc"
+
+            sampler2D _MainTex;
+            float4 _MainTex_ST;
+            struct v2f { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
+            v2f vert(float4 vertex : POSITION, float2 uv : TEXCOORD0)
+            {
+                v2f o;
+                o.pos = mul(UNITY_MATRIX_VP, float4(vertex.xyz, 1));
+                o.uv = uv * _MainTex_ST.xy + _MainTex_ST.zw;
+                return o;
+            }
+            float4 frag(v2f i) : SV_Target { return tex2D(_MainTex, i.uv).a; }
             ENDCG
         }
     }
