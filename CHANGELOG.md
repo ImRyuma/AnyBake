@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Light probes with Remove Ringing (on by default) follow Unity's bake more closely: only as much softening as each probe
+  needs, instead of the most for all. Gap per axis 3.7% -> 1.1% on average, 25% -> 10% at worst.
 - DX11 (the default of Unity 2021 and 2022): light probes stored Shadowmask lights as blocked everywhere, so moving objects got no
   light from them. Since 0.4.0.
 - URP: rectangle and disc lights are baked whatever their Mode, as in Unity's bake. One left on Realtime or Mixed (a point light

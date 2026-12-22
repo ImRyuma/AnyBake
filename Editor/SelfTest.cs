@@ -260,6 +260,8 @@ namespace AnyBake
                         float b0 = softened[0, 0] / plain[0, 0], b1 = softened[0, 1] / plain[0, 1], b2 = softened[0, 6] / plain[0, 6];
                         Check(Mathf.Abs(b0 - 1) < 0.01f && Mathf.Abs(b1 - 0.5291f) < 0.01f && Mathf.Abs(b2 - 0.1247f) < 0.01f,
                             "Remove Ringing softens the probes as Unity does (bands x" + b0 + ", x" + b1 + ", x" + b2 + ")");
+                        var even = new UnityEngine.Rendering.SphericalHarmonicsL2(); even.AddAmbientLight(Color.gray); even[0, 1] = even[0, 0] * 0.3f;
+                        Check(Mathf.Abs(Baker.RemoveRinging(default, even)[0, 1] - even[0, 1]) < 1e-4f, "Remove Ringing leaves soft bounced light alone");
                     }
                     if (legacyProbes)
                     {

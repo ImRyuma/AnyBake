@@ -932,12 +932,39 @@ namespace AnyBake
             return AssetDatabase.LoadAssetAtPath<Texture2D>(path);
         }
 
-        // Unity's Remove Ringing window on a probe's light: band 1 x 0.5291, band 2 x 0.1247 (measured on Unity's bake).
-        static SphericalHarmonicsL2 Window(SphericalHarmonicsL2 sh)
+        // The nine functions SphericalHarmonicsL2.Evaluate sums, seen as arriving light (band 1 x 3 / 2, band 2 x 4), in 100 directions.
+        static readonly float[][] ArrivingLight = Enumerable.Range(0, 100).Select(i =>
+        {
+            float z = 1 - (2 * i + 1) / 100f, a = i * 2.39996323f, r = Mathf.Sqrt(1 - z * z), x = r * Mathf.Cos(a), y = r * Mathf.Sin(a);
+            return new[] { 1, 1.5f * y, 1.5f * z, 1.5f * x, 4 * x * y, 4 * y * z, 4 * (3 * z * z - 1), 4 * x * z, 4 * (x * x - y * y) };
+        }).ToArray();
+
+        // A probe's light with Unity's Remove Ringing (measured on its bake, 2022.3 and 6000.0): the lights' part takes a fixed window,
+        // then the whole a window that is only as strong as the probe needs, up to band 1 x 0.5738, band 2 x 0.1704.
+        // shortcut: how strong is a rule of our own, until no direction gets under 12% of the average light. On 48 probes it lands
+        // within 1.4% of Unity's on average, 7% at worst. Upgrade if Unity's own rule gets known.
+        internal static SphericalHarmonicsL2 RemoveRinging(SphericalHarmonicsL2 lights, SphericalHarmonicsL2 bounced)
         {
             for (int c = 0; c < 3; c++)
-                for (int b = 1; b < 9; b++) sh[c, b] *= b < 4 ? 0.5291f : 0.1247f;
-            return sh;
+                for (int b = 0; b < 9; b++) bounced[c, b] += lights[c, b] * (b == 0 ? 1 : b < 4 ? 0.922066f : 0.731864f);
+            var soft = bounced;
+            for (int step = 0; step <= 20; step++)
+            {
+                float band1 = Mathf.Lerp(1, 0.5738f, step / 20f), band2 = Mathf.Pow(band1, 3.187f);
+                bool rings = false;
+                for (int c = 0; c < 3; c++)
+                {
+                    for (int b = 1; b < 9; b++) soft[c, b] = bounced[c, b] * (b < 4 ? band1 : band2);
+                    for (int d = 0; d < ArrivingLight.Length && !rings; d++)
+                    {
+                        float light = 0;
+                        for (int b = 0; b < 9; b++) light += soft[c, b] * ArrivingLight[d][b];
+                        rings = light < 0.12f * soft[c, 0];
+                    }
+                }
+                if (!rings) break;
+            }
+            return soft;
         }
 
         // Folder the lightmaps of a scene go to.
@@ -2034,14 +2061,11 @@ namespace AnyBake
                         }
                         else
                         {
-                            // Unity's Remove Ringing (LightProbeGroup.dering, on by default) softens each probe with a window per band:
-                            // fixed for the lights' part (measured on Unity's bake, 2022.3, any light type or direction). Windowing the
-                            // bounced part the same way comes closest to Unity's bake (worst axis 11-17% off, against 27-79% for the
-                            // lights' part alone), though Unity's own transform of it is not a fixed window.
+                            // Remove Ringing: LightProbeGroup.dering, on by default.
                             // shortcut: one flag for the whole set (the majority of the groups), upgrade to per group if scenes mix them.
                             var probeGroups = All<LightProbeGroup>().Where(g => g.isActiveAndEnabled).ToArray();
                             bool dering = probeGroups.Count(g => g.dering) * 2 > probeGroups.Length;
-                            for (int i = 0; i < pp.Length; i++) sh[i] = dering ? Window(sh[i] + shDirect[i]) : sh[i] + shDirect[i];
+                            for (int i = 0; i < pp.Length; i++) sh[i] = dering ? RemoveRinging(shDirect[i], sh[i]) : sh[i] + shDirect[i];
                             // A probe buried in a wall sees only back faces and bakes black, darkening whatever samples it:
                             // it takes the average of its 4 nearest open probes instead (Unity's legacy probes have no validity).
                             var open = Enumerable.Range(0, pp.Length).Where(i => back[i] <= 0.25f).ToArray();
