@@ -2065,7 +2065,7 @@ namespace AnyBake
                             // shortcut: one flag for the whole set (the majority of the groups), upgrade to per group if scenes mix them.
                             var probeGroups = All<LightProbeGroup>().Where(g => g.isActiveAndEnabled).ToArray();
                             bool dering = probeGroups.Count(g => g.dering) * 2 > probeGroups.Length;
-                            for (int i = 0; i < pp.Length; i++) sh[i] = dering ? RemoveRinging(shDirect[i], sh[i]) : sh[i] + shDirect[i];
+                            System.Threading.Tasks.Parallel.For(0, pp.Length, i => sh[i] = dering ? RemoveRinging(shDirect[i], sh[i]) : sh[i] + shDirect[i]);
                             // A probe buried in a wall sees only back faces and bakes black, darkening whatever samples it:
                             // it takes the average of its 4 nearest open probes instead (Unity's legacy probes have no validity).
                             var open = Enumerable.Range(0, pp.Length).Where(i => back[i] <= 0.25f).ToArray();
