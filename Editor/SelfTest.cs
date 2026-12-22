@@ -57,6 +57,7 @@ namespace AnyBake
                     foreach (var c in new[] { (LightType.Spot, down, down, 4f, true), (LightType.Spot, toX, toMinusX, 4f, false),
                         (LightType.Rectangle, toMinusX, toX, 2f, false), (LightType.Rectangle, down, down, 20f, true) })
                     {
+                        if (c.Item1 == LightType.Rectangle && UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline && !Baker.Hdrp) continue; // URP bakes area lights fully
                         ls = new System.Collections.Generic.List<Light> { aimed(c.Item1, new Vector3(-c.Item4 / 2, 3, 0), c.Item2), aimed(c.Item1, new Vector3(c.Item4 / 2, 3, 0), c.Item3) };
                         ch = Baker.ShadowmaskChannels(ls, MixedLightingMode.Shadowmask);
                         Check((ch[ls[1]] == ch[ls[0]]) == c.Item5, "shadowmask channels follow Unity's light bounds (" + c.Item1 + " " + c.Item4 + " m: " + ch[ls[0]] + ", " + ch[ls[1]] + ")");
@@ -503,7 +504,7 @@ namespace AnyBake
                     var rect = NewLight("Rect");
                     rect.type = LightType.Rectangle; rect.areaSize = new Vector2(2, 2);
                     rect.transform.position = new Vector3(-2, 1, -2); rect.transform.rotation = Quaternion.Euler(90, 0, 0);
-                    rect.color = Color.white; rect.intensity = 1; rect.lightmapBakeType = LightmapBakeType.Baked;
+                    rect.color = Color.white; rect.intensity = 1; rect.lightmapBakeType = UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline && !Baker.Hdrp ? LightmapBakeType.Realtime : LightmapBakeType.Baked; // URP bakes area lights in any mode
                     s.samples = 4096;
                     var rectRaw = Baker.Bake(s);
                     float under = 0; // 3 x 3 texels around the center: one texel alone is still too noisy for a 4% check

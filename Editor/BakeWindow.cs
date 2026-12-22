@@ -108,8 +108,8 @@ namespace AnyBake
             foreach (var t in Baker.All<Terrain>())
                 if (t.enabled && t.gameObject.activeInHierarchy && t.terrainData && GameObjectUtility.AreStaticEditorFlagsSet(t.gameObject, StaticEditorFlags.ContributeGI)) { contributors++; lightmapped++; }
             foreach (var l in Baker.All<Light>())
-                if (l.isActiveAndEnabled && l.lightmapBakeType != LightmapBakeType.Realtime) bakedLights++;
-            realtime = Baker.All<Light>().Where(l => l.isActiveAndEnabled && l.lightmapBakeType == LightmapBakeType.Realtime).ToArray();
+                if (l.isActiveAndEnabled && Baker.ModeOf(l) != LightmapBakeType.Realtime) bakedLights++;
+            realtime = Baker.All<Light>().Where(l => l.isActiveAndEnabled && Baker.ModeOf(l) == LightmapBakeType.Realtime).ToArray();
             hasStorage = Baker.All<AnyBakeStorage>().Length > 0;
         }
 

@@ -70,6 +70,12 @@ namespace AnyBake
             return (n.StartsWith("Legacy Shaders/") || n.StartsWith("Mobile/") || n.StartsWith("Unlit/")) && AssetDatabase.GetAssetPath(s) == "Resources/unity_builtin_extra";
         }
 
+        // A light's mode as the bake takes it: URP bakes its area lights whatever their Mode, which a point light turned into one keeps.
+        internal static LightmapBakeType ModeOf(Light l)
+        {
+            return GraphicsSettings.currentRenderPipeline && !Hdrp && (l.type == LightType.Rectangle || l.type == LightType.Disc) ? LightmapBakeType.Baked : l.lightmapBakeType;
+        }
+
         // HDRP bakes in its own conventions: lights divided by pi, the sky from its Static Lighting Sky, materials through META.
         internal static bool Hdrp
         {
@@ -559,7 +565,7 @@ namespace AnyBake
             Func<Light, Light, bool> overlap = (a, b) => a.type == LightType.Directional || b.type == LightType.Directional
                 || (a.type == LightType.Spot || b.type == LightType.Spot ? LightBox(a).Intersects(LightBox(b))
                     : Vector3.Distance(a.transform.position, b.transform.position) < Reach(a) + Reach(b));
-            foreach (var l in lights.Where(l => l.lightmapBakeType == LightmapBakeType.Mixed && l.shadows != LightShadows.None)
+            foreach (var l in lights.Where(l => ModeOf(l) == LightmapBakeType.Mixed && l.shadows != LightShadows.None)
                 .OrderBy(l => l.type == LightType.Directional ? 0 : 1))
             {
                 int used = 0;
@@ -1329,7 +1335,7 @@ namespace AnyBake
 
             // 3. Lights. Mixed lights follow the scene's Lighting Mode: Baked Indirect bakes their bounced light only,
             // Subtractive their direct light too, Shadowmask their bounced light plus their shadows in a shadowmask channel.
-            var lights = All<Light>().Where(l => l.isActiveAndEnabled && l.lightmapBakeType != LightmapBakeType.Realtime &&
+            var lights = All<Light>().Where(l => l.isActiveAndEnabled && ModeOf(l) != LightmapBakeType.Realtime &&
                 (l.type == LightType.Directional || l.type == LightType.Point || l.type == LightType.Spot || l.type == LightType.Rectangle || l.type == LightType.Disc
 #if UNITY_2023_1_OR_NEWER
                 || l.type == LightType.Pyramid || l.type == LightType.Box // HDRP's spot shapes
@@ -1339,7 +1345,7 @@ namespace AnyBake
             var mixedMode = Lightmapping.TryGetLightingSettings(out sceneLighting) && sceneLighting ? sceneLighting.mixedBakeMode : Lightmapping.lightingSettingsDefaults.mixedBakeMode;
             if (((int)SupportedRenderingFeatures.active.mixedLightingModes & (1 << (int)mixedMode)) == 0 && mixedMode != MixedLightingMode.IndirectOnly)
             {
-                if (lights.Any(l => l.lightmapBakeType == LightmapBakeType.Mixed)) Debug.LogWarning("AnyBake: this render pipeline does not support the " + mixedMode + " lighting mode: baking as Baked Indirect.");
+                if (lights.Any(l => ModeOf(l) == LightmapBakeType.Mixed)) Debug.LogWarning("AnyBake: this render pipeline does not support the " + mixedMode + " lighting mode: baking as Baked Indirect.");
                 mixedMode = MixedLightingMode.IndirectOnly;
             }
             var channel = ShadowmaskChannels(lights, mixedMode);
@@ -1406,7 +1412,7 @@ namespace AnyBake
                 d.Add(new Vector4(f.x, f.y, f.z, disc ? Mathf.PI * area.x * area.x : rect ? area.x * area.y : box ? l.range : cosOuter));
                 int ch;
                 if (!channel.TryGetValue(l, out ch)) ch = -1;
-                bool mixed = l.lightmapBakeType == LightmapBakeType.Mixed;
+                bool mixed = ModeOf(l) == LightmapBakeType.Mixed;
                 // Shadowmask lights beyond four overlapping ones become fully baked, as in Unity.
                 bool bakeDirect = !mixed || mixedMode == MixedLightingMode.Subtractive || (mixedMode == MixedLightingMode.Shadowmask && ch < 0 && l.shadows != LightShadows.None);
                 // Shadowmask lights also get a probe occlusion slot: light probes store how much of them each probe sees,
