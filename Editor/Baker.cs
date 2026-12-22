@@ -1422,7 +1422,8 @@ namespace AnyBake
                     mixedLightingMode = mixed ? mixedMode : MixedLightingMode.IndirectOnly, occlusionMaskChannel = ch, probeOcclusionLightIndex = probeOcc ? occlusionLights++ : -1 });
                 Vector3 origin = tr.position;
                 var cookie = EditorSettings.enableCookiesInLightmapper && gi[li].cookieID != 0 ? EditorUtility.InstanceIDToObject(gi[li].cookieID) as Texture : null;
-                if (cookie && (cookie.dimension == TextureDimension.Cube) == (kind == GiType.Point)) // else it does not fit the light
+                bool sized = !dir || gi[li].coneAngle > 0 && gi[li].innerConeAngle > 0; // HDRP 17 gives the sun's cookie no size (Unity's bake then loses the sun when it repeats): no cookie
+                if (cookie && sized && (cookie.dimension == TextureDimension.Cube) == (kind == GiType.Point)) // else it does not fit the light
                 {
                     int first = cookies.IndexOf(cookie);
                     if (first < 0) { first = cookies.Count; cookies.AddRange(Enumerable.Repeat(cookie, kind == GiType.Point ? 6 : 1)); }
