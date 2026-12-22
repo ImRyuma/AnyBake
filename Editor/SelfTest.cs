@@ -84,6 +84,18 @@ namespace AnyBake
                     Check(android > 4 && (android < 5 || android > 34), "the brightest value the lightmap encoding keeps on Android is known (" + android + ")");
                 }
 
+                // Vertex colors in a shader's META pass: times the color, times its linear value, or not used.
+                foreach (var c in new[] { ("i.color.rgb", 1f), ("pow(i.color.rgb, 2.2)", 2.2f), ("0.7", 0f) })
+                {
+                    var shader = ShaderUtil.CreateShaderAsset("Shader \"Hidden/AnyBakeTest\" { SubShader { Pass { Tags { \"LightMode\" = \"Meta\" } Cull Off CGPROGRAM\n#pragma vertex vert\n#pragma fragment frag\n#include \"UnityCG.cginc\"\n"
+                        + "struct v2f { float4 pos : SV_POSITION; float4 color : COLOR; }; v2f vert(float4 v : POSITION, float4 color : COLOR) { v2f o; o.pos = mul(UNITY_MATRIX_VP, float4(v.xyz, 1)); o.color = color; return o; }\n"
+                        + "float4 frag(v2f i) : SV_Target { return float4((float3)(" + c.Item1 + "), 1); }\nENDCG } } }", false);
+                    var mat = new Material(shader);
+                    float power = Baker.VertexColorPower(mat);
+                    Check(power == c.Item2, "vertex colors of a META pass are found (" + c.Item1 + ": " + power + ")");
+                    UnityEngine.Object.DestroyImmediate(mat); UnityEngine.Object.DestroyImmediate(shader);
+                }
+
                 // Light grid: far from the origin, every point finds each light whose range reaches it, directional ones always.
                 {
                     var rnd = new System.Random(1); Func<float, float> r = m => (float)rnd.NextDouble() * m;

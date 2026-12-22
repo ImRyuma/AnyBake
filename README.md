@@ -163,8 +163,8 @@ Each one is marked with a `shortcut:` comment in the code.
   rendered through their META pass (as are map-driven Standard / URP Lit materials): over one UV period when the pass
   repeats every period, else over the UV range the meshes use (a non-integer tiling inside the shader), at the same
   resolution, so a wide range is sampled coarsely. Materials that also have an emission map keep the one-period render.
-- Custom shaders are rendered once per material on a plain quad: vertex colors, and patterns placed by world position,
-  do not reach the bounce color. Colored transparency (`_TransparencyLM`) is not supported.
+- Custom shaders are rendered once per material on a plain quad: patterns placed by world position do not reach the bounce
+  color. Vertex colors do when the shader multiplies its color by them (as ProBuilder's default material), one color per triangle. Colored transparency (`_TransparencyLM`) is not supported.
 - Terrains: bounce color from each layer's average color. Trees block and bounce light (their LOD0 meshes, no lightmap
   of their own, as in Unity's bake; every instance is copied into the scene, so very large forests use a lot of memory).
   Holes let light through, as in Unity's bake. Details (grass) are ignored.
