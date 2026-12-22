@@ -32,7 +32,7 @@ static float4 gMask;                 // Direct() adds the visibility of shadowma
 TextureCube<float4> _SkyCube;
 int _LightCount, _Samples, _Bounces;
 int _Probe; // 1: texels are light probe samples, see BakeTexel
-float4 _SkyTop, _SkyMid, _SkyBot; // gradient sky; _SkyTop.a = skybox intensity
+float4 _SkyTop, _SkyMid, _SkyBot; // gradient sky; _SkyTop.a = the skybox's Intensity Multiplier
 int _UseSkyCube;
 float4 _GI; // x: indirect intensity, y: 1 / albedo boost (Unity's Lighting settings of the same names)
 
@@ -58,14 +58,17 @@ float3 CosDir(float3 n, inout uint s)
     return dot(v, v) < 1e-8 ? n : normalize(v);
 }
 
+// Hit(): any = 0 finds the nearest hit, 1 any hit, LIGHT_RAY any hit on the way to a light (see Cut).
+#define LIGHT_RAY 2
+
 #ifdef ANYBAKE_RT
 // Hardware path (DXR). The closest-hit shader lives in AnyBakeHit.shader, the miss shader in AnyBakeRT.raytrace.
-int Hit(float3 o, float3 d, inout float t, bool any, out float2 bary)
+int Hit(float3 o, float3 d, inout float t, int any, out float2 bary)
 {
     RayDesc r;
     r.Origin = o; r.Direction = d; r.TMin = 0; r.TMax = t;
     Payload p;
-    p.t = t; p.prim = 0; p.bary = 0; // shadow rays skip the hit shader, so a hit leaves prim >= 0
+    p.t = t; p.prim = any == LIGHT_RAY; p.bary = 0; // shadow rays skip the hit shader, so a hit leaves prim >= 0
     uint flags = 0; // opaque triangles are marked so in the acceleration structure, cutout ones run the any-hit shader
     if (any) flags |= RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER;
     TraceRay(_Scene, flags, 0xFF, 0, 1, 0, r, p);
@@ -103,7 +106,7 @@ bool TriHit(Tri t, float3 o, float3 d, inout float tmax, inout float2 bary)
 }
 
 // Returns the hit triangle slot or -1; t is shortened to the hit distance. Two-sided.
-int Hit(float3 o, float3 d, inout float t, bool any, out float2 bary)
+int Hit(float3 o, float3 d, inout float t, int any, out float2 bary)
 {
     bary = 0;
     d = float3(abs(d.x) < 1e-9 ? 1e-9 : d.x, abs(d.y) < 1e-9 ? 1e-9 : d.y, abs(d.z) < 1e-9 ? 1e-9 : d.z);
@@ -120,7 +123,7 @@ int Hit(float3 o, float3 d, inout float t, bool any, out float2 bary)
             {
                 float tt = t;
                 float2 bb = 0;
-                if (TriHit(_Tris[n.leftFirst + i], o, d, tt, bb) && !Cut(n.leftFirst + i, bb))
+                if (TriHit(_Tris[n.leftFirst + i], o, d, tt, bb) && !Cut(n.leftFirst + i, bb, any == LIGHT_RAY))
                 {
                     t = tt; bary = bb;
                     hit = n.leftFirst + i;
@@ -149,9 +152,19 @@ int Hit(float3 o, float3 d, inout float t, bool any, out float2 bary)
 
 #endif
 
+// Mathf.LinearToGammaSpace and GammaToLinearSpace, also past 1.
+float ToGamma(float c) { return c >= 1 ? pow(c, 1 / 2.2) : c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c, 1 / 2.4) - 0.055; }
+float ToLinear(float c) { return c >= 1 ? pow(c, 2.2) : c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4); }
+
 float3 Sky(float3 d)
 {
-    if (_UseSkyCube) return _SkyCube.SampleLevel(sampler_linear_repeat, d, 0).rgb * _SkyTop.a;
+    if (_UseSkyCube)
+    {
+        float3 c = max(0, _SkyCube.SampleLevel(sampler_linear_repeat, d, 0).rgb);
+        // As in Unity's bake, the Intensity Multiplier scales the sky's gamma-space color.
+        float k = _SkyTop.a;
+        return k == 1 ? c : float3(ToLinear(ToGamma(c.r) * k), ToLinear(ToGamma(c.g) * k), ToLinear(ToGamma(c.b) * k));
+    }
     return d.y > 0 ? lerp(_SkyMid.rgb, _SkyTop.rgb, d.y) : lerp(_SkyMid.rgb, _SkyBot.rgb, -d.y);
 }
 
@@ -199,7 +212,9 @@ float SphericalRect(float3 p, float3 corner, float3 ex, float3 ey, float2 r, out
     return g0 + g1 + g2 + g3 - 6.2831853;
 }
 
-float3 Direct(float3 p, float3 n, bool first, int from, int to, inout uint rng, inout float4 wdir)
+// unshadowed: a texel of a renderer with Receive Shadows off. As in Unity's bake, only its own direct light ignores shadows,
+// not the light it bounces.
+float3 Direct(float3 p, float3 n, bool first, bool unshadowed, int from, int to, inout uint rng, inout float4 wdir)
 {
     float3 sum = 0;
     // At bounces, one light per call, picked in proportion to its unshadowed light here (weighted reservoir): one shadow ray.
@@ -307,7 +322,7 @@ float3 Direct(float3 p, float3 n, bool first, int from, int to, inout uint rng, 
         }
         float t = dist;
         float2 unused;
-        if (l.flags.z == 0 || Hit(p, L, t, true, unused) < 0) // flags.z: light casts shadows
+        if (l.flags.z == 0 || unshadowed || Hit(p, L, t, LIGHT_RAY, unused) < 0) // flags.z: light casts shadows
         {
             if (maskOnly) { gMask += float4(l.ind.w == 0, l.ind.w == 1, l.ind.w == 2, l.ind.w == 3); continue; } // no dynamic index: FXC cannot unroll it
             // A probe takes the light itself, not its cosine to the axis: it is placed by direction later. Surfaces its rays
@@ -321,7 +336,7 @@ float3 Direct(float3 p, float3 n, bool first, int from, int to, inout uint rng, 
     {
         float t = rT;
         float2 unused;
-        if (rS == 0 || Hit(p, rL, t, true, unused) < 0) sum += rC * rW;
+        if (rS == 0 || Hit(p, rL, t, LIGHT_RAY, unused) < 0) sum += rC * rW;
     }
     return sum;
 }
@@ -340,6 +355,7 @@ float3 Emitted(float3 p, float3 n, inout uint rng)
     Mat m = _Mats[(int)tu.uv2m.z];
     float2 b = float2(Rnd(rng), Rnd(rng));
     if (b.x + b.y > 1) b = 1 - b;
+    if (Cut(prim, b, false)) return 0; // a hole, or the share a transparent surface lets through, does not glow
     float3 v = tr.v0.xyz + tr.e1.xyz * b.x + tr.e2.xyz * b.y - p, cr = cross(tr.e1.xyz, tr.e2.xyz);
     float d2 = dot(v, v), dist = sqrt(d2), area2 = length(cr);
     float3 L = v / max(dist, 1e-9);
@@ -373,7 +389,7 @@ void BakeTexel(uint2 id)
     {
         // An area light gets one random point per call: close to a big one that is very noisy, so it takes 16 per sample.
         int reps = _Lights[(int)Nw.w - 1].pos.w > 2 ? 16 : 1;
-        for (int k = 0; k < _Samples * reps; k++) { gMask = 0; dsum += Direct(P.xyz, N, true, (int)Nw.w - 1, (int)Nw.w, rng, wd) / reps; msum += gMask / reps; }
+        for (int k = 0; k < _Samples * reps; k++) { gMask = 0; dsum += Direct(P.xyz, N, true, false, (int)Nw.w - 1, (int)Nw.w, rng, wd) / reps; msum += gMask / reps; }
         _DirAcc[id] = _DirAcc[id] + wd; // where the light came from on average: the probe puts it there, not at the light's centre
         _Accum[id] = acc + float4(0, 0, 0, _Samples);
         _Direct[id] = _Direct[id] + float4(dsum, 0);
@@ -406,7 +422,7 @@ void BakeTexel(uint2 id)
             float4 wdl = 0;
             float every = _Samples / (float)((_Samples + 3) / 4);
             gMask = 0;
-            dsum += Direct(pj, N, true, 0, _LightCount, rng, wdl) * every;
+            dsum += Direct(pj, N, true, Nw.w > 0, 0, _LightCount, rng, wdl) * every;
             msum += gMask * every;
             wd += wdl * every;
         }
@@ -433,7 +449,7 @@ void BakeTexel(uint2 id)
             {
                 gn = -gn;
                 if (b == 0) back++;
-                if (m.emission.w == 0) break; // as in Unity's bake: a back face absorbs, unless its material has Double Sided GI
+                if (!((uint)m.emission.w & 1)) break; // as in Unity's bake: a back face absorbs, unless its material has Double Sided GI
             }
             else // emissive surfaces light their front side only, as in Unity's bake
             {
@@ -444,7 +460,7 @@ void BakeTexel(uint2 id)
             thr *= albedo;
             p = p + d * t + gn * eps;
             n = gn;
-            sum += thr * Direct(p, n, false, 0, _LightCount, rng, unusedDir);
+            sum += thr * Direct(p, n, false, false, 0, _LightCount, rng, unusedDir);
             if (b >= 1 && b + 1 < _Bounces) // Russian roulette: a dim path goes on less often, weighted up when it does
             {
                 float q = saturate(max(thr.r, max(thr.g, thr.b)));

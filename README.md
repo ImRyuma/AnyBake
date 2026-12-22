@@ -147,7 +147,7 @@ global one), the way Bakery's shaders do:
 
 Each one is marked with a `shortcut:` comment in the code.
 
-- No SH lightmaps, no baked specular.
+- No SH lightmaps, no baked specular. Light cookies are not baked (Unity's bake applies them).
 - Light probes: Unity has no API to create a scene's probe set, so the first bake of a scene without one runs Unity's own
   bake once at its cheapest settings to place the probes (10 - 35 s on the scene below), and again whenever probes were
   moved, added or removed since. Probes inside geometry (more than a quarter of their rays hit back

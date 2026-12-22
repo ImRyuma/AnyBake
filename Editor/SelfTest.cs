@@ -262,6 +262,24 @@ namespace AnyBake
                         Check(Mathf.Abs(through - 0.49f) < 0.05f, "transparent glass lets 1 - alpha through each face (" + through + ")");
                         UnityEngine.Object.DestroyImmediate(pane);
                     }
+                    // What Unity's bake lets the sun through: Cast Shadows Off, a submesh without a material, and any caster where the
+                    // surface itself has Receive Shadows off.
+                    {
+                        var roof = GameObject.CreatePrimitive(PrimitiveType.Cube); roof.transform.position = new Vector3(-3, 2, -2); roof.transform.localScale = new Vector3(2, 0.02f, 2);
+                        var roofR = roof.GetComponent<MeshRenderer>(); roofR.sharedMaterial = white; roofR.receiveGI = ReceiveGI.LightProbes;
+                        GameObjectUtility.SetStaticEditorFlags(roof, StaticEditorFlags.ContributeGI);
+                        float shaded = at(Baker.Bake(s), -3, -2);
+                        roofR.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                        float castOff = at(Baker.Bake(s), -3, -2);
+                        roofR.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.On; roofR.sharedMaterials = new Material[0];
+                        float noMaterial = at(Baker.Bake(s), -3, -2);
+                        roofR.sharedMaterial = white; floorR.receiveShadows = false;
+                        float receiveOff = at(Baker.Bake(s), -3, -2);
+                        floorR.receiveShadows = true;
+                        Check(shaded < 0.01f && castOff > 0.99f && noMaterial > 0.99f && receiveOff > 0.99f, "Cast Shadows Off, a submesh without a material and Receive Shadows off let the sun through ("
+                            + shaded + ", " + castOff + ", " + noMaterial + ", " + receiveOff + ")");
+                        UnityEngine.Object.DestroyImmediate(roof);
+                    }
 #if UNITY_2023_1_OR_NEWER
                     // HDRP's spot shapes, alone (sun off): a 1 x 1 m box over (-3, -2), a 60 degree pyramid of aspect 2 over (-3, 2),
                     // both 2 m up, pointing down, intensity pi (1 after HDRP's division by pi).
@@ -395,6 +413,19 @@ namespace AnyBake
                         for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++)
                             underGlow += glowRaw[floorR.lightmapIndex].GetPixelBilinear(((-2 + dx * 0.1f) / 10 + 0.5f) * go.x + go.z, ((-2 + dz * 0.1f) / 10 + 0.5f) * go.y + go.w).r / 9;
                         Check(Mathf.Abs(underGlow - 0.554f) < 0.025f, "a glowing surface matches the analytic value at 256 samples (" + underGlow + ")");
+                        // Cut away entirely, the same quad gives no light.
+                        glowMat.color = new Color(0, 0, 0, 0); glowMat.SetFloat("_Mode", 1); glowMat.SetOverrideTag("RenderType", "TransparentCutout"); glowMat.EnableKeyword("_ALPHATEST_ON"); glowMat.SetFloat("_Cutoff", 0.5f); glowMat.renderQueue = 2450;
+                        float cutGlow = Baker.Bake(s)[floorR.lightmapIndex].GetPixelBilinear((-2 / 10f + 0.5f) * go.x + go.z, (-2 / 10f + 0.5f) * go.y + go.w).r;
+                        Check(cutGlow < 0.01f, "the holes of a glowing cutout material do not glow (" + cutGlow + ")");
+                        // Sky intensity: Unity scales the gamma-space color, so twice the intensity is 2^2.2 to 2^2.4 times the light.
+                        glow.SetActive(false);
+                        var skyMat = new Material(Shader.Find("Skybox/Procedural")); var keepSky = RenderSettings.skybox; var keepMode = RenderSettings.ambientMode;
+                        RenderSettings.skybox = skyMat; RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Skybox;
+                        Func<float, float> skyLight = k => { RenderSettings.ambientIntensity = k; var o = Baker.Bake(s); go = floorR.lightmapScaleOffset; return o[floorR.lightmapIndex].GetPixelBilinear(0.2f * go.x + go.z, 0.3f * go.y + go.w).b; };
+                        float sky1 = skyLight(1), sky2 = skyLight(2);
+                        RenderSettings.ambientIntensity = 1; RenderSettings.skybox = keepSky; RenderSettings.ambientMode = keepMode;
+                        Check(sky1 > 0.01f && sky2 / sky1 > 4.2f && sky2 / sky1 < 5.4f, "the sky's Intensity Multiplier scales its gamma-space color (" + sky1 + " -> " + sky2 + ")");
+                        UnityEngine.Object.DestroyImmediate(skyMat);
                         s.bounces = keepBounces;
                         UnityEngine.Object.DestroyImmediate(glow); UnityEngine.Object.DestroyImmediate(glowMat);
                     }

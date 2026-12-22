@@ -46,7 +46,7 @@ namespace AnyBake
         public static string LastDenoiser { get; private set; }
         public static string LastSummary { get; private set; } // one line for the bake window
 
-        class Receiver { public Component owner; public Matrix4x4 l2w; public Mesh mesh; public int w, h, atlas; public float scale; public Vector2 uvMin; public Vector4 st; public List<Vector4> seams; }
+        class Receiver { public Component owner; public bool unshadowed; public Matrix4x4 l2w; public Mesh mesh; public int w, h, atlas; public float scale; public Vector2 uvMin; public Vector4 st; public List<Vector4> seams; }
 
 
         static string AlbedoMap(Material m) { return m.HasProperty("_BaseMap") ? "_BaseMap" : m.HasProperty("_MainTex") ? "_MainTex" : null; }
@@ -643,7 +643,7 @@ namespace AnyBake
             var off = new LightingSettings { bakedGI = true, realtimeGI = false, lightmapResolution = 0.01f, lightmapMaxSize = 32, directSampleCount = 1,
                 indirectSampleCount = 1, environmentSampleCount = 1, lightProbeSampleCountMultiplier = 1, maxBounces = 0, ao = false,
                 filteringMode = LightingSettings.FilterMode.None, directionalityMode = LightmapsMode.NonDirectional,
-                mixedBakeMode = old ? old.mixedBakeMode : MixedLightingMode.IndirectOnly }; // probe volumes read it
+                mixedBakeMode = old ? old.mixedBakeMode : Lightmapping.lightingSettingsDefaults.mixedBakeMode }; // probe volumes read it
             try { ownBake = true; Lightmapping.lightingSettings = off; Lightmapping.Bake(); SessionState.SetBool(UnityBakedKey, false); }
             finally { ownBake = false; Lightmapping.lightingSettings = old; Object.DestroyImmediate(off); }
         }
@@ -833,8 +833,8 @@ namespace AnyBake
             // Materials: 4 vectors each (albedo, emission + double sided GI, tiling/offset, texture slices + alpha cutoff). Index 0 = default gray.
             // Known shaders: read from their properties. Others: color rendered by their META pass (a Material in textures).
             var matData = new List<Vector4> { Color.gray, Color.clear, new Vector4(1, 1, 0, 0), Vector4.zero };
-            Func<Material, Vector4> emission = m => { Vector4 e = Emission(m); e.w = m.doubleSidedGI ? 1 : 0; return e; };
-            var matIndex = new Dictionary<Material, int>();
+            Func<Material, int, Vector4> emission = (m, flags) => { Vector4 e = Emission(m); e.w = flags + (m.doubleSidedGI ? 1 : 0); return e; };
+            var matIndex = new Dictionary<(Material, int), int>();
             var metaMats = new List<int>(); // materials whose bounce color is a META render, sampled through their own UV range when needed
             var textures = new List<Object> { Texture2D.whiteTexture };
             var texIndex = new Dictionary<Object, int>();
@@ -845,14 +845,22 @@ namespace AnyBake
                 if (!texIndex.TryGetValue(t, out i)) { i = texIndex[t] = textures.Count; textures.Add(t); }
                 return i;
             };
-            Func<Material, int> matOf = m =>
+            // flags: 2 for a renderer with Cast Shadows Off, else 0 (see AnyBakeMat.hlsl).
+            Func<Material, int, int> matOf = (m, flags) =>
             {
                 int i;
-                if (!m) return 0;
-                if (matIndex.TryGetValue(m, out i)) return i;
+                if (!m) m = null; // a destroyed material is no material
+                if (!m && flags == 0) return 0;
+                if (matIndex.TryGetValue((m, flags), out i)) return i;
+                if (!m)
+                {
+                    matIndex[(m, flags)] = i = matData.Count / 4;
+                    for (int k = 0; k < 4; k++) matData.Add(k == 1 ? new Vector4(0, 0, 0, flags) : matData[k]);
+                    return i;
+                }
                 string map = AlbedoMap(m);
                 Vector2 sc = map != null ? m.GetTextureScale(map) : Vector2.one, of = map != null ? m.GetTextureOffset(map) : Vector2.zero;
-                matIndex[m] = i = matData.Count / 4;
+                matIndex[(m, flags)] = i = matData.Count / 4;
                 float spec;
                 if ((!KnownShader(m.shader) || MapDriven(m)) && MetaPass(m) >= 0)
                 {
@@ -861,7 +869,7 @@ namespace AnyBake
                     float cutoff = Cutoff(m);
                     string tint = m.HasProperty("_BaseColor") ? "_BaseColor" : m.HasProperty("_Color") ? "_Color" : null;
                     matData.Add(new Color(1, 1, 1, cutoff < 0 && tint != null ? m.GetColor(tint).a : 1)); // the META pass already includes color, specular part and tiling
-                    matData.Add(emission(m));
+                    matData.Add(emission(m, flags));
                     matData.Add(new Vector4(1, 1, 0, 0));
                     matData.Add(new Vector4(slice(m), EmissionMapSlice(m, slice), cutoff > 0 ? 0.5f : cutoff, 0));
                     // An emission map is sampled with the same tiling: such materials keep the one-period render.
@@ -870,7 +878,7 @@ namespace AnyBake
                     return i;
                 }
                 matData.Add(Albedo(m, out spec));
-                matData.Add(emission(m));
+                matData.Add(emission(m, flags));
                 matData.Add(new Vector4(sc.x, sc.y, of.x, of.y));
                 matData.Add(new Vector4(map != null ? slice(m.GetTexture(map)) : 0, EmissionMapSlice(m, slice), Cutoff(m), spec));
                 return i;
@@ -886,7 +894,8 @@ namespace AnyBake
             }
             var meshSeams = new Dictionary<Mesh, List<Vector4>>();
             // What gets baked: mesh renderers, and terrains as meshes made for this bake (in temp, freed at the end).
-            var sources = new List<(Component owner, Mesh mesh, Matrix4x4 l2w, Material[] mats, float lmScale, bool receives, bool occluder)>();
+            var sources = new List<(Component owner, Mesh mesh, Matrix4x4 l2w, Material[] mats, float lmScale, bool receives, bool occluder, int flags, bool unshadowed)>();
+            Func<ShadowCastingMode, int> castFlag = c => c == ShadowCastingMode.Off ? 2 : 0;
             var temp = new List<Object>();
             foreach (var mr in All<MeshRenderer>())
             {
@@ -894,7 +903,7 @@ namespace AnyBake
                 if (!GameObjectUtility.AreStaticEditorFlagsSet(mr.gameObject, StaticEditorFlags.ContributeGI)) continue;
                 var mf = mr.GetComponent<MeshFilter>();
                 if (mf && mf.sharedMesh)
-                    sources.Add((mr, mf.sharedMesh, mr.localToWorldMatrix, mr.sharedMaterials, mr.scaleInLightmap, mr.receiveGI == ReceiveGI.Lightmaps, !lodOnly.Contains(mr)));
+                    sources.Add((mr, mf.sharedMesh, mr.localToWorldMatrix, mr.sharedMaterials, mr.scaleInLightmap, mr.receiveGI == ReceiveGI.Lightmaps, !lodOnly.Contains(mr), castFlag(mr.shadowCastingMode), !mr.receiveShadows));
             }
             foreach (var t in All<Terrain>())
             {
@@ -905,16 +914,16 @@ namespace AnyBake
                 var mat = new Material(Shader.Find("Unlit/Texture")) { mainTexture = albedo, hideFlags = HideFlags.HideAndDontSave };
                 temp.Add(mesh); temp.Add(albedo); temp.Add(mat);
                 var scaleProp = new SerializedObject(t).FindProperty("m_ScaleInLightmap");
-                sources.Add((t, mesh, Matrix4x4.identity, new[] { mat }, scaleProp != null ? scaleProp.floatValue : 1, true, true));
+                sources.Add((t, mesh, Matrix4x4.identity, new[] { mat }, scaleProp != null ? scaleProp.floatValue : 1, true, true, castFlag(t.shadowCastingMode), false));
                 // Its trees block and bounce light (no lightmap of their own, as in Unity's bake): the LOD0 meshes of each
                 // prototype, placed per instance.
                 // shortcut: every instance is copied into the scene mesh, upgrade with instancing if forests run out of memory.
                 var td = t.terrainData;
                 var protos = td.treePrototypes;
-                var parts = new List<(Mesh mesh, Matrix4x4 m, Material[] mats)>[protos.Length];
+                var parts = new List<(Mesh mesh, Matrix4x4 m, Material[] mats, int flags)>[protos.Length];
                 for (int p = 0; p < protos.Length; p++)
                 {
-                    parts[p] = new List<(Mesh, Matrix4x4, Material[])>();
+                    parts[p] = new List<(Mesh, Matrix4x4, Material[], int)>();
                     var prefab = protos[p].prefab;
                     if (!prefab) continue;
                     var lod = prefab.GetComponent<LODGroup>();
@@ -922,7 +931,7 @@ namespace AnyBake
                     foreach (var r in rs.OfType<MeshRenderer>())
                     {
                         var f = r.GetComponent<MeshFilter>();
-                        if (f && f.sharedMesh) parts[p].Add((f.sharedMesh, prefab.transform.worldToLocalMatrix * r.transform.localToWorldMatrix, r.sharedMaterials));
+                        if (f && f.sharedMesh) parts[p].Add((f.sharedMesh, prefab.transform.worldToLocalMatrix * r.transform.localToWorldMatrix, r.sharedMaterials, castFlag(r.shadowCastingMode)));
                     }
                 }
                 foreach (var tree in td.treeInstances)
@@ -930,7 +939,7 @@ namespace AnyBake
                     if (tree.prototypeIndex < 0 || tree.prototypeIndex >= parts.Length) continue;
                     var place = Matrix4x4.TRS(t.GetPosition() + Vector3.Scale(tree.position, td.size), Quaternion.Euler(0, tree.rotation * Mathf.Rad2Deg, 0),
                         new Vector3(tree.widthScale, tree.heightScale, tree.widthScale));
-                    foreach (var part in parts[tree.prototypeIndex]) sources.Add((t, part.mesh, place * part.m, part.mats, 0, false, true));
+                    foreach (var part in parts[tree.prototypeIndex]) sources.Add((t, part.mesh, place * part.m, part.mats, 0, false, true, part.flags, false));
                 }
             }
             foreach (var src in sources)
@@ -946,8 +955,12 @@ namespace AnyBake
                 for (int sub = 0; sub < mesh.subMeshCount; sub++)
                 {
                     if (mesh.GetTopology(sub) != MeshTopology.Triangles) continue;
-                    var mat = mats.Length > 0 ? mats[Mathf.Min(sub, mats.Length - 1)] : null;
-                    int mi = matOf(mat);
+                    // A submesh past the end of the material list is not drawn, so Unity's bake lets light through it.
+                    bool drawn = sub < mats.Length;
+#if UNITY_6000_0_OR_NEWER
+                    drawn = drawn && mats[sub]; // Unity 6 also skips an empty slot; before, it blocks light
+#endif
+                    int mi = drawn ? matOf(mats[sub], src.flags) : 0;
                     var idx = mesh.GetTriangles(sub);
                     for (int i = 0; i < idx.Length; i += 3)
                     {
@@ -955,7 +968,7 @@ namespace AnyBake
 
                         Vector3 a = l2w.MultiplyPoint3x4(local[idx[i]]), b = l2w.MultiplyPoint3x4(local[idx[i + 1]]), c = l2w.MultiplyPoint3x4(local[idx[i + 2]]);
                         area += Vector3.Cross(b - a, c - a).magnitude * 0.5f;
-                        if (!occluder) continue;
+                        if (!occluder || !drawn) continue;
                         verts.Add(a); verts.Add(b); verts.Add(c);
                         Vector2 ua = uv[idx[i]], ub = uv[idx[i + 1]], uc = uv[idx[i + 2]];
                         triUVs.Add(new Vector4(ua.x, ua.y, ub.x, ub.y)); triUVs.Add(new Vector4(uc.x, uc.y, mi, 0));
@@ -983,7 +996,7 @@ namespace AnyBake
                 List<Vector4> seams;
                 if (!s.fixSeams) seams = new List<Vector4>();
                 else if (!meshSeams.TryGetValue(mesh, out seams)) meshSeams[mesh] = seams = Seams(mesh, luv);
-                receivers.Add(new Receiver { owner = src.owner, l2w = l2w, mesh = mesh, scale = scale, uvMin = uvMin, seams = seams,
+                receivers.Add(new Receiver { owner = src.owner, unshadowed = src.unshadowed, l2w = l2w, mesh = mesh, scale = scale, uvMin = uvMin, seams = seams,
                     w = Mathf.Clamp(Mathf.CeilToInt(ext.x * scale), 2, A - 4), h = Mathf.Clamp(Mathf.CeilToInt(ext.y * scale), 2, A - 4) });
             }
             // A scene lit by probes only still bakes them.
@@ -991,7 +1004,7 @@ namespace AnyBake
             bool anyProbes = apvBaked || (s.lightProbes && probeSetNow && probeSetNow.count > 0) || All<AnyBakeVolume>().Any(v => v.isActiveAndEnabled);
             if (receivers.Count == 0 && !probesOnly && !anyProbes) throw new InvalidOperationException("Nothing to bake: no active MeshRenderer or Terrain is marked Contribute GI.");
 
-            // Opaque triangles first, alpha-cutout and transparent ones last: the hardware path only runs its any-hit shader on the second group.
+            // Opaque triangles first; alpha-cutout, transparent and Cast Shadows Off ones last: the hardware path only runs its any-hit shader on the second group.
             int cutStart = 0;
             {
                 var v2 = new List<Vector3>(verts.Count); var u2 = new List<Vector4>(triUVs.Count);
@@ -999,7 +1012,8 @@ namespace AnyBake
                 {
                     for (int t = 0; t < verts.Count / 3; t++)
                     {
-                        if ((matData[(int)triUVs[t * 2 + 1].z * 4 + 3].z != 0) != (group == 1)) continue;
+                        int m = (int)triUVs[t * 2 + 1].z * 4;
+                        if ((matData[m + 3].z != 0 || ((int)matData[m + 1].w & 2) != 0) != (group == 1)) continue;
                         v2.Add(verts[t * 3]); v2.Add(verts[t * 3 + 1]); v2.Add(verts[t * 3 + 2]);
                         u2.Add(triUVs[t * 2]); u2.Add(triUVs[t * 2 + 1]);
                     }
@@ -1056,7 +1070,7 @@ namespace AnyBake
 #endif
                 )).ToList();
             LightingSettings sceneLighting;
-            var mixedMode = Lightmapping.TryGetLightingSettings(out sceneLighting) && sceneLighting ? sceneLighting.mixedBakeMode : MixedLightingMode.IndirectOnly;
+            var mixedMode = Lightmapping.TryGetLightingSettings(out sceneLighting) && sceneLighting ? sceneLighting.mixedBakeMode : Lightmapping.lightingSettingsDefaults.mixedBakeMode;
             var channel = ShadowmaskChannels(lights, mixedMode);
             var lightData = new List<Vector4>();
             var bakedLights = new List<Light>();
@@ -1426,6 +1440,7 @@ namespace AnyBake
                             bool noUv2 = r.mesh.uv2.Length == 0;
                             if (noUv2) Debug.LogWarning("AnyBake: mesh '" + r.mesh.name + "' has no lightmap UVs (UV2), using UV0. Enable 'Generate Lightmap UVs' on the model.", r.owner);
                             rasterMat.SetFloat("_UseUV0", noUv2 ? 1 : 0);
+                            rasterMat.SetFloat("_Unshadowed", r.unshadowed ? 1 : 0);
                             // Conservative: draw nudged by half a texel in 8 directions first, so thin triangles that cover no
                             // texel center still get texels; the exact draw comes last and wins wherever it covers.
                             for (int k = 8; k >= 0; k--)

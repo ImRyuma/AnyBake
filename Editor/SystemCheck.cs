@@ -17,7 +17,7 @@ namespace AnyBake
         public enum Level { Ok, Info, Warn, Fail }
         public class Item { public Level level; public string text; }
 
-        const string Version = "1"; // bump when the checks change, so everyone runs them again
+        const string Version = "2"; // bump when the checks change, so everyone runs them again
         const string KeyDone = "AnyBake.Check.Done", KeyItems = "AnyBake.Check.Items", KeyRt = "AnyBake.Check.HardwareRT", KeyRunning = "AnyBake.Check.Running";
         const string ComputePath = "Packages/com.imryuma.anybake/Editor/AnyBake.compute";
         const string RtPath = "Packages/com.imryuma.anybake/Editor/AnyBakeRT.raytrace";
