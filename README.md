@@ -155,7 +155,7 @@ Each one is marked with a `shortcut:` comment in the code.
 
 - No SH lightmaps, no baked specular. Light cookies: as Unity's bake, their alpha, or their color without an alpha channel.
 - Light probes: Unity has no API to create a scene's probe set, so the first bake of a scene without one runs Unity's own
-  bake once at its cheapest settings to place the probes (10 - 35 s on the scene below), and again whenever probes were
+  bake once at its cheapest settings to place the probes (10 - 35 s on the level below), and again whenever probes were
   moved, added or removed since. Probes inside geometry (more than a quarter of their rays hit back
   faces) take the average of their 4 nearest open probes, instead of baking black.
 - Open Image Denoise was only tried on Windows editors (2021.3, 2022.3 and 6000.0).
@@ -216,55 +216,43 @@ Against the exact integral, a small glowing box (a 1.2 x 0.26 x 0.02 m lamp 3.9 
 its edge, 8192 samples) bakes within 8% at 9 of 10 floor points with AnyBake (16% low at the noisiest one); Unity's bake
 ranges from 18% too dark to 61% too bright at the same points, so near small emitters a gap to Unity is often Unity's.
 
-On a real scene (a VR game level, built-in pipeline: 2.2M triangles, 265 baked lights, 972 lightmapped renderers),
-AnyBake makes 3 lightmaps and 7861 light probes in about 40 s (0.4.0). An early version took 71 s for the lightmaps alone,
-Unity's Progressive GPU 4 in 216 s and Bakery 4 in 596 s, at the same texel density, samples and bounces.
-Direct light alone: all 12 measured views within 2% of Unity's. With bounced and glowing light, AnyBake's views are 1% to
-about 50% brighter than Unity's, the most in rooms lit by glowing lamp meshes, where Unity's bake of glowing surfaces is
-itself off by -18% to +61% against the exact value (above). Bakery was 20% off Unity's (with the project's own Bakery
-light setup). One of the scene's ceiling lamps rebuilt alone (its rectangle light, no glowing mesh) matches Unity's
-bake within 0.5%.
+On a real VR game level, see *Comparison with Unity and Bakery*. In an older test of that level, direct light alone was within
+2% of Unity's in all 12 views, and one of its ceiling lamps rebuilt alone (its rectangle light, no glowing mesh) within 0.5%.
 Other Unity versions and AMD / Intel GPUs are not tested yet.
 
-## Speed
+## Comparison with Unity and Bakery
 
-Measured on an RTX 4070 Laptop, Unity 2022.3, DX12. Unity's Progressive GPU lightmapper ran with filtering and AO off.
+A real VR game level (built-in pipeline: 2.2M triangles, 972 lightmapped renderers, 266 baked lights, 7861 light probes),
+baked by each on 2026-12-22 on the same laptop (RTX 4070 Laptop 8 GB, Unity 2022.3, no game running): 8 texels per unit,
+2048 px lightmaps, 3 bounces.
 
-Synthetic scene (307k triangles, 1 directional light, 30 texels/unit, 512 samples, 4 bounces):
+| Baker | Time | Lightmaps |
+|---|---|---|
+| **AnyBake 0.4, hardware ray tracing** (256 samples, Open Image Denoise, seam fixing) | **35 s** | 3 |
+| AnyBake, software BVH, same settings (with the fix that follows 0.4.0, which crashes on this scene in that mode) | 57 s | 3 |
+| Unity Progressive GPU (256 indirect and 32 direct samples, Auto filtering) | 329 s | 4 |
+| Bakery 1.98 (its defaults: 16 GI samples, Open Image Denoise, seam fixing) | 634 s | 4 |
 
-| Baker | Time |
-|---|---|
-| Unity Progressive GPU | 23.4 s (48.5 s on the first bake of a session) |
-| AnyBake, software BVH | 15.3 s |
-| AnyBake, hardware ray tracing | 4.9 s |
+AnyBake's time is the average of two bakes, the others are single bakes. Unity's is on DX11: on DX12 it ran out of video
+memory here. In an older test of this level it took 216 s on DX12. Bakery used the level's own Bakery lights.
 
-Real scene (a VRChat world: 602k triangles, 425 lightmapped renderers, 98 baked lights of which 30 are rectangle
-lights, 3 x 2048px lightmaps, 8 texels/unit, 3 bounces):
+![Six views of the level baked with Unity, Bakery and AnyBake](Docs~/compare.jpg)
 
-| Baker | Time |
-|---|---|
-| Bakery 1.98 (OptiX 9, its defaults: 16 GI samples, OIDN denoiser and seam fixing on) | 122 - 128 s |
-| Unity Progressive GPU (256 samples, no filter) | 39.1 s (62 - 69 s on the first bake of a session) |
-| AnyBake, software BVH (256 samples, Open Image Denoise, lightmaps only) | 31.9 s |
-| AnyBake, hardware ray tracing (256 samples, Open Image Denoise, lightmaps only) | 27.4 s |
-| AnyBake, hardware ray tracing, lightmaps + 6876 light probes | 32.5 s |
-| AnyBake 0.3: hardware ray tracing, lightmaps + light probes + seam fixing, tighter atlas (2 lightmaps instead of 3) | 32.3 s |
+Average brightness of the image (linear light) over twelve views of the level:
 
-Same scene at 24 texels/unit: the tighter atlas needs 10 x 2048px lightmaps instead of 15. AnyBake with hardware ray
-tracing: 117 - 159 s (seam fixing itself takes 2 s; the spread comes from the laptop GPU slowing down as it heats up
-over several long bakes in a row). Older figures, before soft shadows, light probes
-and the tighter atlas: AnyBake 123.9 s (15 lightmaps), Bakery 1.98 446.6 s (12 lightmaps, its defaults).
+| | Range | Median |
+|---|---|---|
+| AnyBake / Unity | 1.00 - 1.90 | 1.24 |
+| AnyBake / Bakery | 1.06 - 1.53 | 1.17 |
+| Bakery / Unity | 0.90 - 1.63 | 1.04 |
 
-Later version of the same world (2.04M triangles, 88k of them alpha cutout, 922 lightmapped renderers, 269 baked
-lights, 7608 light probes, 8 texels/unit, 2048px lightmaps), GPU otherwise idle: AnyBake 225 - 232 s for 27 lightmaps
-plus all light probes (hardware ray tracing, seam fixing on), Bakery 1.98 488.8 s for its 4 lightmaps, its defaults.
-Twelve views: no view has more than 2% of its pixels visibly apart, and the average brightness of a view differs by
-2 to 13% between the two bakers (`Docs~/compare-new-scene.png`).
+- The two views of the living room, lit by ordinary lights, are within 1% of Unity's and 6-9% of Bakery's.
+- AnyBake is brighter in the dark corridors and rooms lit by glowing lamp meshes. With their glow turned off, those views come
+  out darker than Bakery's, so the gap comes from these meshes. Near small ones Unity's own bake is off by -18% to +61%
+  against the exact value (see *Self-test*); Bakery's was not checked that way.
+- The largest gap to Unity (1.90, third row) is a wall Unity leaves dark; Bakery and AnyBake both light it.
 
-Twelve camera views of that scene rendered with each baker's lightmaps look close between Bakery and AnyBake (checked by
-eye, not measured). Bakery was driven from a batch script with its default quality settings.
-
-Not an exact like-for-like: the two bakers pack their atlases differently and Unity samples direct light separately.
+Not an exact like-for-like: samples do not mean the same thing in each baker, and each packs its lightmaps its own way.
 
 ## License
 
