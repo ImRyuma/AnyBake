@@ -37,7 +37,8 @@ Or put the source folder in your project's `Packages/` folder, or add it with *A
    backend, about 0.1 s). A failed check blocks baking and says why; a hardware ray tracing test that fails only
    switches to software ray tracing. The check runs again by itself when the GPU, graphics API or Unity version
    changes; **Re-run** runs it on demand (after a driver update, say).
-4. Press **Bake**. A progress bar shows the lightmap being baked and the time left; **Cancel** stops the bake;
+4. Press **Bake**. The scene is saved at the end (AnyBake asks first if it had unsaved changes). A progress bar shows the
+   lightmap being baked and the time left; **Cancel** stops the bake;
    AnyBake writes nothing until the very end, so the previous lightmaps stay. **Clear** removes the baked lighting
    from the scene (the lightmap folder goes to the system trash).
 
@@ -52,8 +53,8 @@ The window has three modes, picked at the top (the choice is remembered):
   probe sampling and the size material textures are sampled at, and a reset to defaults.
 
 Above the settings the window lists what the scene holds and what would spoil the bake, each with its fix: an unsaved
-scene (**Save Scene**), nothing marked to bake, no light to bake, lights left in Realtime mode, Unity's Auto Generate lighting being on (it would
-replace AnyBake's lightmaps: **Turn Off Auto Generate**), and models without lightmap UVs (**Generate Lightmap UVs**).
+scene (**Save Scene**), nothing marked to bake, no light to bake, lights left in Realtime mode, Unity's Auto Generate lighting being on, or Bake On
+Scene Load in Unity 6 (they would replace AnyBake's lightmaps: a button turns them off), and models without lightmap UVs (**Generate Lightmap UVs**).
 
 Lightmaps are written next to the scene in `<SceneName>_AnyBake/` (**Show Lightmaps** finds them). An `AnyBake Storage`
 object is added to the scene; it re-applies the lightmaps on load and keeps the settings they were baked with, which the
@@ -123,7 +124,7 @@ global one), the way Bakery's shaders do:
   light's inner angle otherwise); lights set to "No Shadows" cast none. Rectangle and disc lights, as in Unity's bake, have
   no falloff to their range and stop where their centre is farther than range + half their size (half diagonal; half the
   disc's Area Size). Disc lights match Unity's bake within 0.5%. Emissive surfaces
-  light their front side only, and always glow: Unity's own bake draws emission in the emitter's lightmap, so it drops
+  light their front side only (both with Double Sided Global Illumination), and always glow: Unity's own bake draws emission in the emitter's lightmap, so it drops
   the light of glowing faces thinner than a texel (common on merged or badly unwrapped lamp meshes). The bake window
   lists those emitters (AnyBake is brighter near them than Unity) and selects them in one click. A Gradient environment is baked from Unity's own ambient probe, as Unity does (within
   1-3% of Unity's bake on open ground).
@@ -164,7 +165,8 @@ Each one is marked with a `shortcut:` comment in the code.
   repeats every period, else over the UV range the meshes use (a non-integer tiling inside the shader), at the same
   resolution, so a wide range is sampled coarsely. Materials that also have an emission map keep the one-period render.
 - Custom shaders are rendered once per material on a plain quad: patterns placed by world position do not reach the bounce
-  color. Vertex colors do when the shader multiplies its color by them (as ProBuilder's default material), one color per triangle. Colored transparency (`_TransparencyLM`) is not supported.
+  color. Vertex colors do when the shader multiplies its color by them (as ProBuilder's default material), one color per triangle.
+  Shaders without a META pass (Unlit/Color, Unlit/Texture, Mobile/VertexLit) bounce their own color; Unity's bake makes them white. Colored transparency (`_TransparencyLM`) is not supported.
 - Terrains: bounce color from each layer's average color. Trees block and bounce light (their LOD0 meshes, no lightmap
   of their own, as in Unity's bake; every instance is copied into the scene, so very large forests use a lot of memory).
   Holes let light through, as in Unity's bake. Details (grass) are ignored.

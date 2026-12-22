@@ -57,6 +57,7 @@ namespace AnyBake
                     foreach (var c in new[] { (LightType.Spot, down, down, 4f, true), (LightType.Spot, toX, toMinusX, 4f, false),
                         (LightType.Rectangle, toMinusX, toX, 2f, false), (LightType.Rectangle, down, down, 20f, true) })
                     {
+                        if (c.Item1 == LightType.Rectangle && UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline && !Baker.Hdrp) continue; // URP bakes area lights fully
                         ls = new System.Collections.Generic.List<Light> { aimed(c.Item1, new Vector3(-c.Item4 / 2, 3, 0), c.Item2), aimed(c.Item1, new Vector3(c.Item4 / 2, 3, 0), c.Item3) };
                         ch = Baker.ShadowmaskChannels(ls, MixedLightingMode.Shadowmask);
                         Check((ch[ls[1]] == ch[ls[0]]) == c.Item5, "shadowmask channels follow Unity's light bounds (" + c.Item1 + " " + c.Item4 + " m: " + ch[ls[0]] + ", " + ch[ls[1]] + ")");
@@ -503,7 +504,7 @@ namespace AnyBake
                     var rect = NewLight("Rect");
                     rect.type = LightType.Rectangle; rect.areaSize = new Vector2(2, 2);
                     rect.transform.position = new Vector3(-2, 1, -2); rect.transform.rotation = Quaternion.Euler(90, 0, 0);
-                    rect.color = Color.white; rect.intensity = 1; rect.lightmapBakeType = LightmapBakeType.Baked;
+                    rect.color = Color.white; rect.intensity = 1; rect.lightmapBakeType = UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline && !Baker.Hdrp ? LightmapBakeType.Realtime : LightmapBakeType.Baked; // URP bakes area lights in any mode
                     s.samples = 4096;
                     var rectRaw = Baker.Bake(s);
                     float under = 0; // 3 x 3 texels around the center: one texel alone is still too noisy for a 4% check
@@ -538,6 +539,12 @@ namespace AnyBake
                         var metaGlow = Baker.MetaEmission(glowMat, 16, out metaScale);
                         Check(metaGlow && Mathf.Abs(metaScale - 1) < 0.02f && Mathf.Abs(metaGlow.GetPixel(8, 8).r - 1) < 0.02f, "a META pass gives its emission (" + metaScale + ")");
                         UnityEngine.Object.DestroyImmediate(metaGlow);
+                        // Turned over, it lights the floor from its back with Double Sided Global Illumination only.
+                        glow.transform.eulerAngles = new Vector3(90, 0, 0);
+                        Func<float> underBack = () => Baker.Bake(s)[floorR.lightmapIndex].GetPixelBilinear((-2 / 10f + 0.5f) * go.x + go.z, (-2 / 10f + 0.5f) * go.y + go.w).r;
+                        float oneSided = underBack(); glowMat.doubleSidedGI = true; float twoSided = underBack();
+                        glowMat.doubleSidedGI = false; glow.transform.eulerAngles = new Vector3(-90, 0, 0);
+                        Check(oneSided < 0.01f && Mathf.Abs(twoSided - 0.554f) < 0.04f, "the back of a glowing surface glows with Double Sided Global Illumination only (" + oneSided + ", " + twoSided + ")");
                         // Cut away entirely, the same quad gives no light.
                         glowMat.color = new Color(0, 0, 0, 0); glowMat.SetFloat("_Mode", 1); glowMat.SetOverrideTag("RenderType", "TransparentCutout"); glowMat.EnableKeyword("_ALPHATEST_ON"); glowMat.SetFloat("_Cutoff", 0.5f); glowMat.renderQueue = 2450;
                         float cutGlow = Baker.Bake(s)[floorR.lightmapIndex].GetPixelBilinear((-2 / 10f + 0.5f) * go.x + go.z, (-2 / 10f + 0.5f) * go.y + go.w).r;
@@ -642,6 +649,11 @@ namespace AnyBake
                         float open = at(Baker.Bake(s), -3, -2);
                         Check(Mathf.Abs(open - 0.5f) < 0.02f, "flat sky lights open floor (" + open + ")");
                         if (legacyProbes) Check(Mathf.Abs(probe(Vector3.up) - 0.5f) < 0.03f, "flat sky lights the probe (" + probe(Vector3.up) + ")");
+                        var skyMode = RenderSettings.ambientMode; var skyMat = RenderSettings.skybox;
+                        RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Skybox; RenderSettings.skybox = null;
+                        float noSkybox = at(Baker.Bake(s), -3, -2);
+                        RenderSettings.ambientMode = skyMode; RenderSettings.skybox = skyMat;
+                        Check(Mathf.Abs(noSkybox - 0.5f) < 0.02f, "without a skybox material the ambient color lights the scene (" + noSkybox + ")");
                         RenderSettings.ambientLight = Color.black;
                     }
 

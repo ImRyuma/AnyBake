@@ -108,8 +108,8 @@ namespace AnyBake
             foreach (var t in Baker.All<Terrain>())
                 if (t.enabled && t.gameObject.activeInHierarchy && t.terrainData && GameObjectUtility.AreStaticEditorFlagsSet(t.gameObject, StaticEditorFlags.ContributeGI)) { contributors++; lightmapped++; }
             foreach (var l in Baker.All<Light>())
-                if (l.isActiveAndEnabled && l.lightmapBakeType != LightmapBakeType.Realtime) bakedLights++;
-            realtime = Baker.All<Light>().Where(l => l.isActiveAndEnabled && l.lightmapBakeType == LightmapBakeType.Realtime).ToArray();
+                if (l.isActiveAndEnabled && Baker.ModeOf(l) != LightmapBakeType.Realtime) bakedLights++;
+            realtime = Baker.All<Light>().Where(l => l.isActiveAndEnabled && Baker.ModeOf(l) == LightmapBakeType.Realtime).ToArray();
             hasStorage = Baker.All<AnyBakeStorage>().Length > 0;
         }
 
@@ -127,7 +127,7 @@ namespace AnyBake
             }
             if (contributors == 0)
                 EditorGUILayout.HelpBox("Nothing to bake: mark the objects that should get lightmaps as Static (Contribute GI), with Receive Global Illumination set to Lightmaps.", MessageType.Warning);
-            bool sky = RenderSettings.ambientMode == AmbientMode.Skybox ? RenderSettings.skybox != null
+            bool sky = RenderSettings.ambientMode == AmbientMode.Skybox && RenderSettings.skybox ? true
                 : RenderSettings.ambientMode == AmbientMode.Trilight ? RenderSettings.ambientSkyColor.maxColorComponent > 0 || RenderSettings.ambientEquatorColor.maxColorComponent > 0 || RenderSettings.ambientGroundColor.maxColorComponent > 0
                 : RenderSettings.ambientLight.maxColorComponent > 0;
             if (lightmapped > 0 && bakedLights == 0 && !sky)
@@ -137,12 +137,21 @@ namespace AnyBake
                 EditorGUILayout.HelpBox(realtime.Length + " light(s) are Realtime and will not be baked: set their Mode to Baked or Mixed.", MessageType.Info);
                 if (GUILayout.Button("Select Them")) Selection.objects = realtime.Where(l => l).Select(l => (UnityEngine.Object)l.gameObject).ToArray();
             }
+#if UNITY_6000_0_OR_NEWER
+            // Unity 6 has no Auto Generate; scenes that had it on bake again when they open.
+            if (Baker.BakesOnLoad)
+            {
+                EditorGUILayout.HelpBox("Unity is set to bake this scene when it opens (Bake On Scene Load), and would replace AnyBake's lightmaps.", MessageType.Warning);
+                if (GUILayout.Button("Turn Off Bake On Scene Load")) { Lightmapping.bakeOnSceneLoad = Lightmapping.BakeOnSceneLoadMode.Never; EditorSceneManager.MarkSceneDirty(scene); }
+            }
+#else
             LightingSettings ls;
             if (Lightmapping.TryGetLightingSettings(out ls) && ls.autoGenerate)
             {
                 EditorGUILayout.HelpBox("Unity's Auto Generate lighting is on: Unity will bake on its own and replace AnyBake's lightmaps.", MessageType.Warning);
                 if (GUILayout.Button("Turn Off Auto Generate")) { ls.autoGenerate = false; EditorUtility.SetDirty(ls); }
             }
+#endif
             if (noUv != null && (noUv.Count > 0 || noUvOther > 0))
             {
                 EditorGUILayout.HelpBox(string.Format("Lightmapped meshes without lightmap UVs: {0} model(s){1}. Their texture UVs are used instead, and those usually overlap.",
@@ -276,7 +285,11 @@ namespace AnyBake
                     {
                         try
                         {
-                            foreach (var t in Baker.Bake(settings)) DestroyImmediate(t);
+                            bool edited = Enumerable.Range(0, EditorSceneManager.sceneCount).Any(i => EditorSceneManager.GetSceneAt(i).isDirty);
+                            Baker.Bake(settings, false);
+                            // The lightmap files are replaced, but where each object lies in them is stored in the scene.
+                            if (!edited || EditorUtility.DisplayDialog("AnyBake", "Save the scene? The bake replaced its lightmap files: closed without saving, the scene would show wrong lighting.", "Save", "Later"))
+                                EditorSceneManager.SaveOpenScenes();
                         }
                         catch (InvalidOperationException e)
                         {

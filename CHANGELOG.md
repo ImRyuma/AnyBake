@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- URP: rectangle and disc lights are baked whatever their Mode, as in Unity's bake. One left on Realtime or Mixed (a point light
+  turned into an area light, say) was skipped or lost its direct light.
+- Glowing materials with Double Sided Global Illumination light both sides, as in Unity's bake. Only the front did.
+- With the environment set to Skybox and no skybox material, the ambient color lights the scene, as in Unity's bake. It baked black.
+- The window saves the scene after a bake, or asks first when it had unsaved changes: the lightmap files are replaced at once, so
+  closing without saving left the scene with wrong lighting.
+- Unity 6: the window warns when Unity is set to bake the scene as it opens (Bake On Scene Load, for scenes that had Auto Generate
+  on in an older version), which would replace AnyBake's lightmaps.
+- The window no longer keeps a second copy of every lightmap in memory while it saves them (64 MB per 2048 px lightmap, on the GPU too).
 - Meshes with zero or missing normals baked invalid numbers (NaN), which the denoiser could spread. They are lit by the direction
   their triangles face, as Unity's bake does for zero normals (it bakes meshes without any normals black).
 - Vertex colors tint the bounced light of custom shaders that multiply their color by them, such as ProBuilder's default
