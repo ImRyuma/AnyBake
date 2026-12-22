@@ -465,7 +465,8 @@ float3 Emitted(float3 p, float3 n, inout uint rng, out float3 L)
     float3 v = tr.v0.xyz + tr.e1.xyz * b.x + tr.e2.xyz * b.y - p, cr = cross(tr.e1.xyz, tr.e2.xyz);
     float d2 = dot(v, v), dist = sqrt(d2), area2 = length(cr);
     L = v / max(dist, 1e-9);
-    float cosL = -dot(cr, L) / area2, cosN = dot(n, L); // emissive surfaces light their front side only
+    float cosL = -dot(cr, L) / area2, cosN = dot(n, L); // emissive surfaces light their front side only, or both with Double Sided GI
+    if ((uint)m.emission.w & 1) cosL = abs(cosL);
     if (cosL <= 0 || cosN <= 0) return 0;
     float t = dist * 0.999;
     float2 unused;
@@ -587,9 +588,9 @@ void BakeTexel(uint2 id)
                     break;
                 }
             }
-            else // emissive surfaces light their front side only, as in Unity's bake
             {
-                // Weighed against aiming at this triangle from the last point (Emitted), where that was done.
+                // Glow, of a front face or a double sided one. Weighed against aiming at this triangle from the last point (Emitted),
+                // where that was done.
                 float pb = dot(n, d) / 3.14159265, pl = tu.uv2m.w * 2 / length(cross(tr.e1.xyz, tr.e2.xyz)) * t * t / -dot(gn, d);
                 sum += thr * emission * (_Probe && b == 0 || tu.uv2m.w == 0 ? 1 : pb / (pb + pl));
             }

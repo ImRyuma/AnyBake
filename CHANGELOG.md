@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Glowing materials with Double Sided Global Illumination light both sides, as in Unity's bake. Only the front did.
+- With the environment set to Skybox and no skybox material, the ambient color lights the scene, as in Unity's bake. It baked black.
 - The window saves the scene after a bake, or asks first when it had unsaved changes: the lightmap files are replaced at once, so
   closing without saving left the scene with wrong lighting.
 - Unity 6: the window warns when Unity is set to bake the scene as it opens (Bake On Scene Load, for scenes that had Auto Generate

@@ -1641,7 +1641,7 @@ namespace AnyBake
                     Object.DestroyImmediate(face);
                     skyTop.w = 1;
                 }
-                else if (RenderSettings.ambientMode == AmbientMode.Flat && !Hdrp) skyTop = skyMid = skyBot = RenderSettings.ambientLight.linear;
+                else if (!Hdrp && (RenderSettings.ambientMode == AmbientMode.Flat || RenderSettings.ambientMode == AmbientMode.Skybox && !RenderSettings.skybox)) skyTop = skyMid = skyBot = RenderSettings.ambientLight.linear;
                 if (!gradient) skyTop.w = RenderSettings.ambientIntensity;
                 if (Hdrp) skyTop.w = 1;
                 if (probesOnly && probeNoSky) skyTop = skyMid = skyBot = Color.clear;
