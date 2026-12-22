@@ -79,7 +79,12 @@ namespace AnyBake
         internal static SphericalHarmonicsL2[] Light(BakeSettings s, Vector3[] at, out float[] validity)
         {
             SphericalHarmonicsL2[] direct;
-            var indirect = Baker.BakeProbesAt(s, at, out direct, out validity);
+            SphericalHarmonicsL2[] indirect;
+            // With Sky Occlusion the shaders add the sky themselves: Unity's own bake leaves it out too.
+            var set = ProbeReferenceVolume.instance.currentBakingSet;
+            Baker.probeNoSky = set && set.skyOcclusion;
+            try { indirect = Baker.BakeProbesAt(s, at, out direct, out validity); }
+            finally { Baker.probeNoSky = false; }
             int n = at.Length;
             using (var ctx = new ReferenceContext())
             using (var buf = new NativeArray<SphericalHarmonicsL2>(n, Allocator.Temp))

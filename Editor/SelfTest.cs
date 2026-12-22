@@ -284,6 +284,27 @@ namespace AnyBake
                         LightProbes.CalculateInterpolatedLightAndOcclusionProbes(new[] { new Vector3(-2.5f, 1, -2), new Vector3(-4, 1, -4) }, new UnityEngine.Rendering.SphericalHarmonicsL2[2], occ);
                         if (legacyProbes) Check(light.bakingOutput.probeOcclusionLightIndex == 0 && light.bakingOutput.occlusionMaskChannel == 0 && occ[0].x < 0.01f && occ[1].x > 0.99f,
                             "Shadowmask light probes store the sun's occlusion (under the sheet " + occ[0].x + ", open " + occ[1].x + ")");
+                        // Subtractive: the sun stays realtime on moving objects, so probes must hold none of its light.
+                        lighting.mixedBakeMode = MixedLightingMode.Subtractive;
+                        if (legacyProbes && !Baker.Hdrp)
+                        {
+                            Baker.Bake(s);
+                            Check(Mathf.Abs(probe(Vector3.up)) < 0.02f && light.bakingOutput.probeOcclusionLightIndex == 0, "Subtractive: probes leave the sun's own light out (" + probe(Vector3.up) + ")");
+                        }
+                        // A spot's shadowmask stops at its cone.
+                        lighting.mixedBakeMode = MixedLightingMode.Shadowmask;
+                        if (!Baker.Hdrp)
+                        {
+                            light.enabled = false;
+                            var spot = NewLight("Spot"); spot.type = LightType.Spot; spot.spotAngle = 60; spot.range = 10; spot.shadows = LightShadows.Hard; spot.lightmapBakeType = LightmapBakeType.Mixed;
+                            spot.transform.position = new Vector3(-3, 3, 2); spot.transform.eulerAngles = new Vector3(90, 0, 0);
+                            Baker.Bake(s);
+                            var png = new Texture2D(2, 2); png.LoadImage(File.ReadAllBytes("Assets/AnyBakeTest/Test_AnyBake/Shadowmask-0.png"));
+                            float inCone = at(new[] { png }, -3, 2), outCone = at(new[] { png }, -3, -1);
+                            Check(inCone > 0.99f && outCone < 0.01f, "a spot's shadowmask stops at its cone (" + inCone + ", " + outCone + ")");
+                            UnityEngine.Object.DestroyImmediate(spot.gameObject);
+                            light.enabled = true;
+                        }
                         light.lightmapBakeType = LightmapBakeType.Baked;
                         lighting.mixedBakeMode = MixedLightingMode.IndirectOnly;
                     }
@@ -317,6 +338,18 @@ namespace AnyBake
                         floorR.receiveShadows = true;
                         Check(shaded < 0.01f && castOff > 0.99f && noMaterial > 0.99f && receiveOff > 0.99f, "Cast Shadows Off, a submesh without a material and Receive Shadows off let the sun through ("
                             + shaded + ", " + castOff + ", " + noMaterial + ", " + receiveOff + ")");
+                        // A mesh of quads blocks like any other. A lower LOD is not shaded by its own group's LOD 0 around it.
+                        var quads = new Mesh { vertices = mesh.vertices, normals = mesh.normals, uv = mesh.uv }; quads.SetIndices(new[] { 0, 1, 2, 3 }, MeshTopology.Quads, 0);
+                        roof.GetComponent<MeshFilter>().sharedMesh = quads; roof.transform.localScale = Vector3.one * 0.2f;
+                        float quadShade = at(Baker.Bake(s), -3, -2);
+                        Check(quadShade < 0.01f, "a mesh of quads casts its shadow (" + quadShade + ")");
+                        roof.GetComponent<MeshFilter>().sharedMesh = mesh; roof.transform.localScale = Vector3.one; roof.transform.position = new Vector3(0, 2, 0);
+                        var lodGo = new GameObject("LOD"); var lods = lodGo.AddComponent<LODGroup>();
+                        float under0 = at(Baker.Bake(s), -3, -2);
+                        lods.SetLODs(new[] { new LOD(0.5f, new Renderer[] { roofR }), new LOD(0.1f, new Renderer[] { floorR }) });
+                        float underOwn = at(Baker.Bake(s), -3, -2);
+                        Check(under0 < 0.01f && underOwn > 0.99f, "a lower LOD's lightmap ignores its own LOD 0 (" + under0 + " -> " + underOwn + ")");
+                        UnityEngine.Object.DestroyImmediate(lodGo);
                         UnityEngine.Object.DestroyImmediate(roof);
                     }
 #if UNITY_2023_1_OR_NEWER
@@ -452,6 +485,10 @@ namespace AnyBake
                         for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++)
                             underGlow += glowRaw[floorR.lightmapIndex].GetPixelBilinear(((-2 + dx * 0.1f) / 10 + 0.5f) * go.x + go.z, ((-2 + dz * 0.1f) / 10 + 0.5f) * go.y + go.w).r / 9;
                         Check(Mathf.Abs(underGlow - 0.554f) < 0.025f, "a glowing surface matches the analytic value at 256 samples (" + underGlow + ")");
+                        float metaScale; // a custom shader's glow is read from its META pass: here the Standard shader's, as if unknown
+                        var metaGlow = Baker.MetaEmission(glowMat, 16, out metaScale);
+                        Check(metaGlow && Mathf.Abs(metaScale - 1) < 0.02f && Mathf.Abs(metaGlow.GetPixel(8, 8).r - 1) < 0.02f, "a META pass gives its emission (" + metaScale + ")");
+                        UnityEngine.Object.DestroyImmediate(metaGlow);
                         // Cut away entirely, the same quad gives no light.
                         glowMat.color = new Color(0, 0, 0, 0); glowMat.SetFloat("_Mode", 1); glowMat.SetOverrideTag("RenderType", "TransparentCutout"); glowMat.EnableKeyword("_ALPHATEST_ON"); glowMat.SetFloat("_Cutoff", 0.5f); glowMat.renderQueue = 2450;
                         float cutGlow = Baker.Bake(s)[floorR.lightmapIndex].GetPixelBilinear((-2 / 10f + 0.5f) * go.x + go.z, (-2 / 10f + 0.5f) * go.y + go.w).r;
@@ -564,18 +601,19 @@ namespace AnyBake
                     var directOnly = Baker.Bake(s);
                     s.bounces = 2; s.denoise = false;
                     var noisyMaps = Baker.Bake(s);
-                    float noisy = rough(noisyMaps, directOnly), energy = total(noisyMaps, directOnly, false), energyFar = total(noisyMaps, directOnly, true);
+                    float noisy = rough(noisyMaps, directOnly);
                     // Unbiased: few samples must give the same total bounced light as many samples, only noisier.
                     // (16 samples of this small light are off by 2.5% by chance alone, 128 by under 1%.)
-                    Func<int, float> bounced = n =>
+                    Func<int, bool, float> bounced = (n, far) =>
                     {
                         s.samples = n; s.bounces = 2; var with2 = Baker.Bake(s);
-                        s.bounces = 0; float sum = total(with2, Baker.Bake(s), false); // against its own direct light, which has noise too
+                        s.bounces = 0; float sum = total(with2, Baker.Bake(s), far); // against its own direct light, which has noise too
                         s.bounces = 2; return sum;
                     };
-                    float some = bounced(128), reference = bounced(1024);
+                    float some = bounced(128, false), reference = bounced(1024, false), energyFar = bounced(1024, true);
                     Check(Mathf.Abs(some / reference - 1) < 0.03f, "128 samples carry the same bounced light as 1024 (x" + some / reference + ")");
-                    s.samples = 16;
+                    s.samples = 64;
+                    s.bounces = 0; directOnly = Baker.Bake(s); s.bounces = 2; noisy = rough(Baker.Bake(s), directOnly);
                     s.denoise = true;
                     foreach (bool oidn in new[] { false, true })
                     {
@@ -606,7 +644,7 @@ namespace AnyBake
                 // The bake keeps its settings in the scene; Clear removes the lightmaps and their folder.
                 var stored = new BakeSettings();
                 JsonUtility.FromJsonOverwrite(Baker.All<AnyBakeStorage>()[0].settings, stored);
-                Check(stored.samples == 16 && stored.texelsPerUnit == 10 && stored.denoise, "bake settings are saved with the scene");
+                Check(stored.samples == 64 && stored.texelsPerUnit == 10 && stored.denoise, "bake settings are saved with the scene");
                 // Two open scenes baked at once: each keeps its own objects in its own storage.
                 {
                     var second = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
