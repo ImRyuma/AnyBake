@@ -392,6 +392,14 @@ namespace AnyBake
                         Check(under0 < 0.01f && underOwn > 0.99f, "a lower LOD's lightmap ignores its own LOD 0 (" + under0 + " -> " + underOwn + ")");
                         UnityEngine.Object.DestroyImmediate(lodGo);
                         UnityEngine.Object.DestroyImmediate(roof);
+                        // Missing or zero normals: lit as its triangles face, not NaN.
+                        var bare = UnityEngine.Object.Instantiate(mesh); bare.normals = null;
+                        var zero = UnityEngine.Object.Instantiate(mesh); zero.normals = new Vector3[mesh.vertexCount];
+                        floor.GetComponent<MeshFilter>().sharedMesh = bare; float bareLit = at(Baker.Bake(s), -3, -2);
+                        floor.GetComponent<MeshFilter>().sharedMesh = zero; float zeroLit = at(Baker.Bake(s), -3, -2);
+                        floor.GetComponent<MeshFilter>().sharedMesh = mesh;
+                        Check(bareLit > 0.99f && zeroLit > 0.99f, "meshes without normals, or with zero ones, are lit (" + bareLit + ", " + zeroLit + ")");
+                        UnityEngine.Object.DestroyImmediate(bare); UnityEngine.Object.DestroyImmediate(zero);
                     }
 #if UNITY_2023_1_OR_NEWER
                     // HDRP's spot shapes, alone (sun off): a 1 x 1 m box over (-3, -2), a 60 degree pyramid of aspect 2 over (-3, 2),

@@ -135,6 +135,21 @@ namespace AnyBake
             return read;
         }
 
+        // The mesh, or a copy whose missing or zero normals come from the triangles around them (as Unity's bake does for zero
+        // ones; it bakes meshes without any black).
+        static Mesh WithNormals(Mesh mesh)
+        {
+            var normals = mesh.normals;
+            if (normals.Length > 0 && normals.All(n => n.sqrMagnitude > 1e-12f)) return mesh;
+            var copy = Object.Instantiate(mesh);
+            copy.name = mesh.name; copy.hideFlags = HideFlags.HideAndDontSave;
+            copy.RecalculateNormals();
+            var found = copy.normals;
+            for (int i = 0; i < normals.Length; i++) if (normals[i].sqrMagnitude > 1e-12f) found[i] = normals[i];
+            copy.normals = found;
+            return copy;
+        }
+
         // Triangle corners of a submesh (-1: of all of them), quads split in two; none for lines and points.
         static int[] Triangles(Mesh mesh, int sub)
         {
@@ -1108,6 +1123,7 @@ namespace AnyBake
                 foreach (var r in lower.Concat(lods[0].renderers)) if (r) lodGroup[r] = lodGroups;
             }
             var meshSeams = new Dictionary<Mesh, List<Vector4>>();
+            var shaded = new Dictionary<Mesh, Mesh>(); // see WithNormals
             // What gets baked: mesh renderers, and terrains as meshes made for this bake (in temp, freed at the end).
             var sources = new List<(Component owner, Mesh mesh, Matrix4x4 l2w, Material[] mats, float lmScale, bool receives, bool occluder, int flags, int texelFlags)>();
             Func<ShadowCastingMode, int> castFlag = c => c == ShadowCastingMode.Off ? 2 : 0;
@@ -1219,6 +1235,13 @@ namespace AnyBake
                     shrunk++;
                     if (scale / Mathf.Sqrt(area) < shrunkTo) { shrunkTo = scale / Mathf.Sqrt(area); shrunkMost = src.owner; }
                 }
+                Mesh lit;
+                if (!shaded.TryGetValue(mesh, out lit))
+                {
+                    shaded[mesh] = lit = WithNormals(mesh);
+                    if (lit != mesh) temp.Add(lit);
+                }
+                mesh = lit;
                 List<Vector4> seams;
                 if (!s.fixSeams) seams = new List<Vector4>();
                 else if (!meshSeams.TryGetValue(mesh, out seams)) meshSeams[mesh] = seams = Seams(mesh, luv);
