@@ -64,6 +64,26 @@ namespace AnyBake
                     }
                 }
 
+                // Triangle tree: 4096 clusters of triangles that shrink towards a corner used to make it deeper than the path tracer's stack.
+                {
+                    var soup = new System.Collections.Generic.List<Vector3>();
+                    for (int c = 0; c < 4096; c++) for (int i = 0; i < 40; i++) { float z = Mathf.Pow(0.11f, i); for (int k = 0; k < 3; k++) soup.Add(new Vector3(c * 3 + (k == 1 ? z : 0), k == 2 ? z : 0, z)); }
+                    int[] slots; var tree = Bvh.Build(soup, out slots);
+                    var depth = new int[tree.Length]; int held = 0;
+                    var todo = new System.Collections.Generic.Stack<int>(); todo.Push(0);
+                    while (todo.Count > 0)
+                    {
+                        int i = todo.Pop();
+                        if (tree[i].count > 0) { held += tree[i].count; continue; }
+                        for (int k = 0; k < 2; k++) { depth[tree[i].leftFirst + k] = depth[i] + 1; todo.Push(tree[i].leftFirst + k); }
+                    }
+                    Check(depth.Max() <= 48 && held == soup.Count / 3 && slots.Distinct().Count() == held, "the triangle tree fits the path tracer's stack and holds every triangle (" + depth.Max() + " levels, " + held + " triangles)");
+                }
+                {
+                    float android = Baker.EncodingLimit(BuildTarget.Android);
+                    Check(android > 4 && (android < 5 || android > 34), "the brightest value the lightmap encoding keeps on Android is known (" + android + ")");
+                }
+
                 // Light grid: far from the origin, every point finds each light whose range reaches it, directional ones always.
                 {
                     var rnd = new System.Random(1); Func<float, float> r = m => (float)rnd.NextDouble() * m;

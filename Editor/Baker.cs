@@ -663,6 +663,19 @@ namespace AnyBake
             return new Vector4(grid ? 1 / size : 0, slots - 1, 0, 0);
         }
 
+        // The brightest lightmap value the platform's Lightmap Encoding keeps in a Linear project: 2 (Low, dLDR) or 5 (Normal,
+        // RGBM) before the gamma of 2.2, no limit for High. The setting has no public API.
+        internal static float EncodingLimit(BuildTarget target)
+        {
+            var get = typeof(PlayerSettings).GetMethods(System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public)
+                .FirstOrDefault(m => (m.Name == "GetLightmapEncodingQualityForPlatform" || m.Name == "GetLightmapEncodingQualityForPlatformGroup") && m.GetParameters().Length == 1);
+            if (get == null) return float.PositiveInfinity;
+            object platform = target;
+            if (get.GetParameters()[0].ParameterType == typeof(BuildTargetGroup)) platform = BuildPipeline.GetBuildTargetGroup(target);
+            string quality = get.Invoke(null, new[] { platform }).ToString();
+            return quality == "Low" ? Mathf.Pow(2, 2.2f) : quality == "Normal" ? Mathf.Pow(5, 2.2f) : float.PositiveInfinity;
+        }
+
         static RenderTexture NewRT(int size)
         {
             var rt = new RenderTexture(size, size, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear)
@@ -1547,7 +1560,7 @@ namespace AnyBake
                 int bake = cs.FindKernel("Bake");
                 int groups = (A + 7) / 8;
                 Action<string, ComputeBuffer> setBuf = null; Action<string, int> setInt = null;
-                Action<string, Texture> setTex = null; Action<string, Vector4> setVec = null; Action dispatch = null;
+                Action<string, Texture> setTex = null; Action<string, Vector4> setVec = null; Action<int> dispatch = null; // the edge of the tile to cover, in texels
                 if (rt)
                 {
 #if UNITY_2021_2_OR_NEWER
@@ -1583,7 +1596,7 @@ namespace AnyBake
                     rts.SetAccelerationStructure("_Scene", accel);
                     setBuf = (n, b) => rts.SetBuffer(n, b); setInt = (n, v) => rts.SetInt(n, v); setTex = (n, t) => rts.SetTexture(n, t);
                     setVec = (n, v) => rts.SetVector(n, v);
-                    dispatch = () => rts.Dispatch("RayGen", A, A, 1);
+                    dispatch = w => rts.Dispatch("RayGen", w, w, 1);
 #endif
                 }
                 else
@@ -1592,7 +1605,7 @@ namespace AnyBake
                     cs.SetBuffer(bake, "_Nodes", nodeBuf);
                     setBuf = (n, b) => cs.SetBuffer(bake, n, b); setInt = (n, v) => cs.SetInt(n, v); setTex = (n, t) => cs.SetTexture(bake, n, t);
                     setVec = (n, v) => cs.SetVector(n, v);
-                    dispatch = () => cs.Dispatch(bake, groups, groups, 1);
+                    dispatch = w => cs.Dispatch(bake, (w + 7) / 8, (w + 7) / 8, 1);
                 }
                 setBuf("_Tris", triBuf); setBuf("_TriUVs", uvBuf); setBuf("_Mats", matBuf); setBuf("_Lights", lightBuf);
                 setBuf("_Emit", emitBuf); setInt("_EmitCount", emit.Count);
@@ -1608,8 +1621,9 @@ namespace AnyBake
 
                 // Runs `total` samples per texel in GPU passes of about 200 ms, timed as they go: Windows resets the GPU (and
                 // the editor crashes) when one pass runs over 2 s, and how long a sample takes depends on the scene.
-                // shortcut: at least one sample per texel per pass, upgrade to tiled dispatches if one sample ever takes seconds.
-                int perPass = 1;
+                // On the software backend one sample of a whole lightmap can take that long on a slow GPU: it starts in tiles, and
+                // goes on in tiles unless the whole lightmap fits in a pass.
+                bool compiled = false; // the first pass also waits for the driver to compile the shader, for seconds: not a measure
                 // Progress: one unit per lightmap, one for all light probes. Cancel throws, and the finally blocks free the GPU;
                 // AnyBake writes nothing before step 8 (only the one-time probe placement may already have run).
                 var probesToBake = LightmapSettings.lightProbes;
@@ -1628,17 +1642,28 @@ namespace AnyBake
                 };
                 Action<RenderTexture, int, Action<float>> trace = (waitOn, total, at) =>
                 {
-                    perPass = 1; // the next target may cost far more per sample than the last one
+                    int perPass = 1, tile = rt ? A : Mathf.Min(256, A); // the next target may cost far more per sample than the last one
                     for (int done = 0; done < total;)
                     {
                         int n = Mathf.Min(perPass, total - done);
                         setInt("_Samples", n);
-                        var passClock = System.Diagnostics.Stopwatch.StartNew();
-                        dispatch();
-                        RenderTexture.active = waitOn; // reading a texel back waits for the GPU
-                        sync.ReadPixels(new Rect(0, 0, 1, 1), 0, 0);
+                        double ms = 1; // of the slowest tile
+                        for (int y = 0; y < A; y += tile)
+                            for (int x = 0; x < A; x += tile)
+                            {
+                                setInt("_OriginX", x); setInt("_OriginY", y);
+                                var passClock = System.Diagnostics.Stopwatch.StartNew();
+                                dispatch(tile);
+                                RenderTexture.active = waitOn; // reading a texel back waits for the GPU
+                                sync.ReadPixels(new Rect(0, 0, 1, 1), 0, 0);
+                                if (compiled || tile == A) ms = Math.Max(ms, passClock.Elapsed.TotalMilliseconds);
+                                compiled = true;
+                                if (tile < A) at(done / (float)total);
+                            }
                         done += n;
-                        perPass = Mathf.Clamp((int)(200 * n / Math.Max(passClock.Elapsed.TotalMilliseconds, 1)), 1, Mathf.Min(64, n * 8));
+                        double whole = ms * Math.Pow(Math.Ceiling(A / (double)tile), 2);
+                        if (tile < A && whole <= 200 * n) { tile = A; ms = whole; }
+                        perPass = Mathf.Clamp((int)(200 * n / ms), 1, Mathf.Min(64, n * 8));
                         at(done / (float)total);
                     }
                 };
@@ -2017,6 +2042,12 @@ namespace AnyBake
             var dirMaps = new Texture2D[s.directional ? atlasCount : 0];
             var masks = new Texture2D[useMask ? atlasCount : 0];
             var exr = new byte[atlasCount][];
+            float limit = EncodingLimit(EditorUserBuildSettings.activeBuildTarget);
+            var clipped = new int[atlasCount]; var filled = new int[atlasCount];
+            System.Threading.Tasks.Parallel.For(0, atlasCount, i => { foreach (var c in rawPx[i]) if (c.maxColorComponent > 0) { filled[i]++; if (c.maxColorComponent > limit) clipped[i]++; } });
+            if (clipped.Sum() > filled.Sum() * 0.001f)
+                Debug.LogWarning(string.Format("AnyBake: {0:0.0}% of the lightmaps is brighter than {1:0.0}, the most the Lightmap Encoding of {2} keeps: it will look flat and too dark there. Raise Lightmap Encoding in Project Settings > Player > Other Settings, or dim the lights.",
+                    100f * clipped.Sum() / filled.Sum(), limit, EditorUserBuildSettings.activeBuildTarget));
             System.Threading.Tasks.Parallel.For(0, atlasCount, i => exr[i] = ImageConversion.EncodeArrayToEXR(rawPx[i], UnityEngine.Experimental.Rendering.GraphicsFormat.R32G32B32A32_SFloat, (uint)A, (uint)A, 0, Texture2D.EXRFlags.CompressZIP));
             for (int i = 0; i < atlasCount; i++)
             {

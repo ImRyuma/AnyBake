@@ -10,6 +10,9 @@ namespace AnyBake
         public struct Node { public Vector3 min; public int leftFirst; public Vector3 max; public int count; }
 
         const int Bins = 8, LeafSize = 4;
+        const int MaxDepth = 48; // STACK in AnyBakeCore.hlsl: a deeper tree would lose triangles there without a word
+
+        struct Job { public int node, first, count, depth; }
 
         static float HalfArea(Vector3 lo, Vector3 hi)
         {
@@ -32,17 +35,45 @@ namespace AnyBake
                 order[i] = i;
             }
 
-            Vector3 inf = Vector3.positiveInfinity;
             var nodes = new List<Node>(2 * n) { new Node() };
-            var todo = new Stack<Vector3Int>(); // x = node, y = first, z = count
-            todo.Push(new Vector3Int(0, 0, n));
+            // The top of the tree on one thread, then its branches in parallel, each in a list of its own (its root first).
+            var branches = new List<Job>();
+            Split(nodes, new Job { count = n }, order, lo, hi, cen, Mathf.Max(n / 16, 4096), branches);
+            var built = new List<Node>[branches.Count];
+            var slots = order;
+            System.Threading.Tasks.Parallel.For(0, built.Length, i =>
+            {
+                var job = branches[i];
+                built[i] = new List<Node>(2 * job.count) { new Node() };
+                Split(built[i], new Job { first = job.first, count = job.count, depth = job.depth }, slots, lo, hi, cen, 0, null);
+            });
+            for (int i = 0; i < built.Length; i++)
+            {
+                int offset = nodes.Count - 1;
+                for (int k = 0; k < built[i].Count; k++)
+                {
+                    var node = built[i][k];
+                    if (node.count == 0) node.leftFirst += offset;
+                    if (k == 0) nodes[branches[i].node] = node; else nodes.Add(node);
+                }
+            }
+            return nodes.ToArray();
+        }
+
+        // Splits a node down to leaves, or down to `small` triangles, left in `rest`.
+        static void Split(List<Node> nodes, Job root, int[] order, Vector3[] lo, Vector3[] hi, Vector3[] cen, int small, List<Job> rest)
+        {
+            Vector3 inf = Vector3.positiveInfinity;
+            var todo = new Stack<Job>();
+            todo.Push(root);
             var binLo = new Vector3[Bins]; var binHi = new Vector3[Bins];
             var binN = new int[Bins]; var rightCost = new float[Bins];
 
             while (todo.Count > 0)
             {
                 var job = todo.Pop();
-                int first = job.y, count = job.z, end = first + count;
+                if (job.count <= small) { rest.Add(job); continue; }
+                int first = job.first, count = job.count, end = first + count;
                 Vector3 bl = inf, bh = -inf, cl = inf, ch = -inf;
                 for (int i = first; i < end; i++)
                 {
@@ -57,7 +88,7 @@ namespace AnyBake
                     int mid = first + count / 2; // fallback: median split, valid because bounds are recomputed per node
                     Vector3 e = ch - cl;
                     int ax = e.x > e.y ? (e.x > e.z ? 0 : 2) : (e.y > e.z ? 1 : 2);
-                    if (e[ax] > 0)
+                    if (e[ax] > 0 && job.depth + Mathf.Ceil(Mathf.Log(count, 2)) < MaxDepth) // else halving: it reaches the leaves in time
                     {
                         float k = Bins / e[ax], c0 = cl[ax];
                         for (int b = 0; b < Bins; b++) { binN[b] = 0; binLo[b] = inf; binHi[b] = -inf; }
@@ -97,12 +128,11 @@ namespace AnyBake
                     }
                     node.leftFirst = nodes.Count; node.count = 0;
                     nodes.Add(new Node()); nodes.Add(new Node());
-                    todo.Push(new Vector3Int(node.leftFirst, first, mid - first));
-                    todo.Push(new Vector3Int(node.leftFirst + 1, mid, end - mid));
+                    todo.Push(new Job { node = node.leftFirst, first = first, count = mid - first, depth = job.depth + 1 });
+                    todo.Push(new Job { node = node.leftFirst + 1, first = mid, count = end - mid, depth = job.depth + 1 });
                 }
-                nodes[job.x] = node;
+                nodes[job.node] = node;
             }
-            return nodes.ToArray();
         }
     }
 }

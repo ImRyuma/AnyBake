@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Software ray tracing on slow GPUs: a sample of a whole lightmap can take longer than the 2 s Windows allows. The first one
+  is now traced in tiles, and the rest too unless the whole lightmap fits in a short pass. Same image.
+- Software ray tracing is faster (HordeVR 57 s -> 50 s): its triangle tree is built on all CPU cores (2 million triangles: 14 s -> 4.6 s, same tree).
+  The tree can no longer get deeper than the GPU's stack, which would have lost triangles without a word.
+- A warning when lightmaps are brighter than the platform's Lightmap Encoding can hold (Low Quality, Android's default before Unity 6,
+  stops at 4.6): they looked flat and too dark on the device only.
+
 ## 0.4.1-beta.1 - 2026-12-22
 
 - Software ray tracing (GPUs without DXR, or an editor not on DX12) crashed the editor on large scenes: at lightmap chart edges
