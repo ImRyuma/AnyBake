@@ -79,7 +79,7 @@ namespace AnyBake
         // Renders the material's bounce color over a range of its UV0 (by default one period, 0 to 1) into one slice of the
         // texture array, as the META pass gives it to Unity's bake. Alpha: 1 where drawn, 0 where the pass clips (cutout).
         // emission: its glow instead of its color. opacity: a UVRaster material set up to multiply the alpha map in.
-        public static void RenderMeta(Material m, int pass, RenderTexture target, int slice, Rect? uv0 = null, bool emission = false, Material opacity = null)
+        public static void RenderMeta(Material m, int pass, RenderTexture target, int slice, Rect? uv0 = null, bool emission = false, Material opacity = null, float vertexColor = 1)
         {
             var quad = new Mesh();
             var corners = new[] { new Vector3(0, 0, 0), new Vector3(1, 0, 0), new Vector3(1, 1, 0), new Vector3(0, 1, 0) };
@@ -88,7 +88,7 @@ namespace AnyBake
             quad.vertices = corners; quad.uv = uv.Select(c => range.min + Vector2.Scale(c, range.size)).ToArray(); quad.uv2 = uv; quad.uv3 = uv;
             quad.normals = Enumerable.Repeat(Vector3.back, 4).ToArray();
             quad.tangents = Enumerable.Repeat(new Vector4(1, 0, 0, 1), 4).ToArray();
-            quad.colors = Enumerable.Repeat(Color.white, 4).ToArray();
+            quad.colors = Enumerable.Repeat(new Color(vertexColor, vertexColor, vertexColor, 1), 4).ToArray();
             quad.triangles = new[] { 0, 2, 1, 0, 3, 2 };
             var cmd = new CommandBuffer();
             cmd.SetRenderTarget(target, 0, CubemapFace.Unknown, slice);
@@ -133,6 +133,21 @@ namespace AnyBake
             for (int i = 0; i < px.Length; i++) px[i] /= scale;
             read.SetPixels(px); read.Apply();
             return read;
+        }
+
+        // The mesh, or a copy whose missing or zero normals come from the triangles around them (as Unity's bake does for zero
+        // ones; it bakes meshes without any black).
+        static Mesh WithNormals(Mesh mesh)
+        {
+            var normals = mesh.normals;
+            if (normals.Length > 0 && normals.All(n => n.sqrMagnitude > 1e-12f)) return mesh;
+            var copy = Object.Instantiate(mesh);
+            copy.name = mesh.name; copy.hideFlags = HideFlags.HideAndDontSave;
+            copy.RecalculateNormals();
+            var found = copy.normals;
+            for (int i = 0; i < normals.Length; i++) if (normals[i].sqrMagnitude > 1e-12f) found[i] = normals[i];
+            copy.normals = found;
+            return copy;
         }
 
         // Triangle corners of a submesh (-1: of all of them), quads split in two; none for lines and points.
@@ -830,6 +845,38 @@ namespace AnyBake
             }
         }
 
+        // How the material's META color follows the mesh's vertex colors: 0 not at all (or in a way of its own), 1 times the vertex color,
+        // 2.2 times its gamma to linear conversion. Seen by rendering the pass with white, then with half gray vertices.
+        internal static float VertexColorPower(Material m)
+        {
+            const int size = 16;
+            var arr = new RenderTexture(size, size, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear) { dimension = TextureDimension.Tex2DArray, volumeDepth = 2 };
+            var flat = new RenderTexture(size, size, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear);
+            var read = new Texture2D(size, size, TextureFormat.RGBAFloat, false, true);
+            var prev = RenderTexture.active;
+            try
+            {
+                arr.Create(); flat.Create();
+                var sum = new float[2];
+                for (int k = 0; k < 2; k++)
+                {
+                    RenderMeta(m, MetaPass(m), arr, k, null, false, null, k == 0 ? 1 : 0.5f);
+                    Graphics.CopyTexture(arr, k, 0, flat, 0, 0);
+                    RenderTexture.active = flat;
+                    read.ReadPixels(new Rect(0, 0, size, size), 0, 0);
+                    sum[k] = read.GetPixels().Sum(c => c.r + c.g + c.b);
+                }
+                float half = sum[0] > 0 ? sum[1] / sum[0] : 1;
+                return Mathf.Abs(half - 0.5f) < 0.02f ? 1 : Mathf.Abs(half - 0.214f) < 0.02f ? 2.2f : 0;
+            }
+            finally
+            {
+                RenderTexture.active = prev;
+                arr.Release(); flat.Release();
+                Object.DestroyImmediate(arr); Object.DestroyImmediate(flat); Object.DestroyImmediate(read);
+            }
+        }
+
         // HDRP's baked reflection and planar probes, through HDRP's own baking (what the probe's Bake button runs). Its class
         // is not public: reached by name, so this assembly needs no HDRP reference. Returns how many were baked.
         internal static int BakeHdrpProbes()
@@ -1043,6 +1090,21 @@ namespace AnyBake
                 matData.Add(new Vector4(map != null ? slice(m.GetTexture(map)) : 0, EmissionMapSlice(m, slice), Cutoff(m), spec));
                 return i;
             };
+            // Custom shaders that draw vertex colors (ProBuilder's default material does): the material again, times the average
+            // color of the triangle's corners, in steps of 1/31. shortcut: one color per triangle, upgrade if big triangles need more.
+            var vertexPower = new Dictionary<Material, float>();
+            var tinted = new Dictionary<(int, int), int>();
+            Func<Material, int, Color, int> tintedMat = (m, mi, c) =>
+            {
+                if (vertexPower[m] > 1) c = c.linear;
+                int r = Mathf.RoundToInt(Mathf.Clamp01(c.r) * 31), g = Mathf.RoundToInt(Mathf.Clamp01(c.g) * 31), b = Mathf.RoundToInt(Mathf.Clamp01(c.b) * 31), key = r << 10 | g << 5 | b, i;
+                if (key == 0x7FFF) return mi;
+                if (tinted.TryGetValue((mi, key), out i)) return i;
+                tinted[(mi, key)] = i = matData.Count / 4;
+                for (int k = 0; k < 4; k++) matData.Add(k == 0 ? Vector4.Scale(matData[mi * 4], new Vector4(r / 31f, g / 31f, b / 31f, 1)) : matData[mi * 4 + k]);
+                if (metaMats.Contains(mi)) metaMats.Add(i);
+                return i;
+            };
             var receivers = new List<Receiver>();
             // As in Unity's bake, renderers only in LOD levels above 0 get lightmaps but neither block nor bounce light.
             // A lower LOD usually lies inside its group's LOD 0, which must not block its lightmap: groups that need it get a number.
@@ -1061,6 +1123,7 @@ namespace AnyBake
                 foreach (var r in lower.Concat(lods[0].renderers)) if (r) lodGroup[r] = lodGroups;
             }
             var meshSeams = new Dictionary<Mesh, List<Vector4>>();
+            var shaded = new Dictionary<Mesh, Mesh>(); // see WithNormals
             // What gets baked: mesh renderers, and terrains as meshes made for this bake (in temp, freed at the end).
             var sources = new List<(Component owner, Mesh mesh, Matrix4x4 l2w, Material[] mats, float lmScale, bool receives, bool occluder, int flags, int texelFlags)>();
             Func<ShadowCastingMode, int> castFlag = c => c == ShadowCastingMode.Off ? 2 : 0;
@@ -1121,6 +1184,7 @@ namespace AnyBake
                 var l2w = src.l2w;
                 bool mirrored = l2w.determinant < 0, occluder = src.occluder;
                 var mats = src.mats;
+                var tint = mesh.colors;
                 float area = 0;
                 for (int sub = 0; sub < mesh.subMeshCount; sub++)
                 {
@@ -1130,6 +1194,9 @@ namespace AnyBake
                     drawn = drawn && mats[sub]; // Unity 6 also skips an empty slot; before, it blocks light
 #endif
                     int mi = drawn ? matOf(mats[sub], src.flags) : 0;
+                    bool tints = tint.Length == local.Length && drawn && occluder && mats[sub] && !KnownShader(mats[sub].shader) && MetaPass(mats[sub]) >= 0;
+                    if (tints && !vertexPower.ContainsKey(mats[sub])) vertexPower[mats[sub]] = VertexColorPower(mats[sub]);
+                    tints = tints && vertexPower[mats[sub]] > 0;
                     var idx = mesh.GetTriangles(sub);
                     for (int i = 0; i < idx.Length; i += 3)
                     {
@@ -1140,7 +1207,7 @@ namespace AnyBake
                         if (!occluder || !drawn) continue;
                         verts.Add(a); verts.Add(b); verts.Add(c);
                         Vector2 ua = uv[idx[i]], ub = uv[idx[i + 1]], uc = uv[idx[i + 2]];
-                        triUVs.Add(new Vector4(ua.x, ua.y, ub.x, ub.y)); triUVs.Add(new Vector4(uc.x, uc.y, mi, 0));
+                        triUVs.Add(new Vector4(ua.x, ua.y, ub.x, ub.y)); triUVs.Add(new Vector4(uc.x, uc.y, tints ? tintedMat(mats[sub], mi, (tint[idx[i]] + tint[idx[i + 1]] + tint[idx[i + 2]]) / 3) : mi, 0));
                     }
                 }
                 // Scale In Lightmap 0: as in Unity's bake, no lightmap (light probes light it), but it still blocks and bounces light.
@@ -1168,6 +1235,13 @@ namespace AnyBake
                     shrunk++;
                     if (scale / Mathf.Sqrt(area) < shrunkTo) { shrunkTo = scale / Mathf.Sqrt(area); shrunkMost = src.owner; }
                 }
+                Mesh lit;
+                if (!shaded.TryGetValue(mesh, out lit))
+                {
+                    shaded[mesh] = lit = WithNormals(mesh);
+                    if (lit != mesh) temp.Add(lit);
+                }
+                mesh = lit;
                 List<Vector4> seams;
                 if (!s.fixSeams) seams = new List<Vector4>();
                 else if (!meshSeams.TryGetValue(mesh, out seams)) meshSeams[mesh] = seams = Seams(mesh, luv);

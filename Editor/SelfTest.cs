@@ -84,6 +84,18 @@ namespace AnyBake
                     Check(android > 4 && (android < 5 || android > 34), "the brightest value the lightmap encoding keeps on Android is known (" + android + ")");
                 }
 
+                // Vertex colors in a shader's META pass: times the color, times its linear value, or not used.
+                foreach (var c in new[] { ("i.color.rgb", 1f), ("pow(i.color.rgb, 2.2)", 2.2f), ("0.7", 0f) })
+                {
+                    var shader = ShaderUtil.CreateShaderAsset("Shader \"Hidden/AnyBakeTest\" { SubShader { Pass { Tags { \"LightMode\" = \"Meta\" } Cull Off CGPROGRAM\n#pragma vertex vert\n#pragma fragment frag\n#include \"UnityCG.cginc\"\n"
+                        + "struct v2f { float4 pos : SV_POSITION; float4 color : COLOR; }; v2f vert(float4 v : POSITION, float4 color : COLOR) { v2f o; o.pos = mul(UNITY_MATRIX_VP, float4(v.xyz, 1)); o.color = color; return o; }\n"
+                        + "float4 frag(v2f i) : SV_Target { return float4((float3)(" + c.Item1 + "), 1); }\nENDCG } } }", false);
+                    var mat = new Material(shader);
+                    float power = Baker.VertexColorPower(mat);
+                    Check(power == c.Item2, "vertex colors of a META pass are found (" + c.Item1 + ": " + power + ")");
+                    UnityEngine.Object.DestroyImmediate(mat); UnityEngine.Object.DestroyImmediate(shader);
+                }
+
                 // Light grid: far from the origin, every point finds each light whose range reaches it, directional ones always.
                 {
                     var rnd = new System.Random(1); Func<float, float> r = m => (float)rnd.NextDouble() * m;
@@ -380,6 +392,14 @@ namespace AnyBake
                         Check(under0 < 0.01f && underOwn > 0.99f, "a lower LOD's lightmap ignores its own LOD 0 (" + under0 + " -> " + underOwn + ")");
                         UnityEngine.Object.DestroyImmediate(lodGo);
                         UnityEngine.Object.DestroyImmediate(roof);
+                        // Missing or zero normals: lit as its triangles face, not NaN.
+                        var bare = UnityEngine.Object.Instantiate(mesh); bare.normals = null;
+                        var zero = UnityEngine.Object.Instantiate(mesh); zero.normals = new Vector3[mesh.vertexCount];
+                        floor.GetComponent<MeshFilter>().sharedMesh = bare; float bareLit = at(Baker.Bake(s), -3, -2);
+                        floor.GetComponent<MeshFilter>().sharedMesh = zero; float zeroLit = at(Baker.Bake(s), -3, -2);
+                        floor.GetComponent<MeshFilter>().sharedMesh = mesh;
+                        Check(bareLit > 0.99f && zeroLit > 0.99f, "meshes without normals, or with zero ones, are lit (" + bareLit + ", " + zeroLit + ")");
+                        UnityEngine.Object.DestroyImmediate(bare); UnityEngine.Object.DestroyImmediate(zero);
                     }
 #if UNITY_2023_1_OR_NEWER
                     // HDRP's spot shapes, alone (sun off): a 1 x 1 m box over (-3, -2), a 60 degree pyramid of aspect 2 over (-3, 2),

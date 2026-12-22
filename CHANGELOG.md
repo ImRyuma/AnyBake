@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Meshes with zero or missing normals baked invalid numbers (NaN), which the denoiser could spread. They are lit by the direction
+  their triangles face, as Unity's bake does for zero normals (it bakes meshes without any normals black).
+- Vertex colors tint the bounced light of custom shaders that multiply their color by them, such as ProBuilder's default
+  material: they bounced white. Within 2% of Unity's bake.
 - Software ray tracing on slow GPUs: a sample of a whole lightmap can take longer than the 2 s Windows allows. The first one
   is now traced in tiles, and the rest too unless the whole lightmap fits in a short pass. Same image.
 - Software ray tracing is faster (HordeVR 57 s -> 50 s): its triangle tree is built on all CPU cores (2 million triangles: 14 s -> 4.6 s, same tree).

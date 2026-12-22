@@ -27,7 +27,7 @@ Shader "Hidden/AnyBake/UVRaster"
                 o.pos.y = -o.pos.y;
                 #endif
                 o.wp = mul(unity_ObjectToWorld, float4(vertex.xyz, 1)).xyz;
-                o.wn = UnityObjectToWorldNormal(normal);
+                o.wn = dot(normal, normal) > 0 ? UnityObjectToWorldNormal(normal) : 0; // a zero normal would normalize to NaN
                 return o;
             }
 
