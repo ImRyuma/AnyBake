@@ -1,6 +1,6 @@
 {
   "name": "com.imryuma.anybake",
-  "version": "0.3.1-beta.1",
+  "version": "0.4.0-beta.1",
   "displayName": "AnyBake",
   "description": "Open-source GPU lightmap baker. Runs on any GPU with compute shader support (NVIDIA, AMD, Intel).",
   "unity": "2021.3",

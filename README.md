@@ -13,7 +13,7 @@ It runs on NVIDIA, AMD and Intel GPUs. No CUDA, no OptiX, no native plugin. Two 
 The backend is picked automatically and printed in the bake log. To get the hardware backend, set DX12 as the
 first graphics API in *Project Settings > Player > Other Settings* (or start the editor with `-force-d3d12`).
 
-Status: **beta** (0.3.1-beta.1). It bakes real scenes and matches Unity's own baker closely (see *Self-test* below), but
+Status: **beta** (0.4.0-beta.1). It bakes real scenes and matches Unity's own baker closely (see *Self-test* below), but
 expect rough edges: back up your scene before baking, and please report problems in the issues.
 
 ## Install
@@ -21,7 +21,7 @@ expect rough edges: back up your scene before baking, and please report problems
 Unity 2021.3 or newer (tested: 2021.3, 2022.3, 6000.0). In *Window > Package Manager > + > Add package from git URL*, enter:
 
 ```
-https://github.com/ImRyuma/AnyBake.git#v0.3.1-beta.1
+https://github.com/ImRyuma/AnyBake.git#v0.4.0-beta.1
 ```
 
 Or download `AnyBake-<version>.unitypackage` from the [releases](https://github.com/ImRyuma/AnyBake/releases) and
@@ -52,7 +52,7 @@ The window has three modes, picked at the top (the choice is remembered):
   probe sampling and the size material textures are sampled at, and a reset to defaults.
 
 Above the settings the window lists what the scene holds and what would spoil the bake, each with its fix: an unsaved
-scene (**Save Scene**), nothing marked to bake, no light to bake, Unity's Auto Generate lighting being on (it would
+scene (**Save Scene**), nothing marked to bake, no light to bake, lights left in Realtime mode, Unity's Auto Generate lighting being on (it would
 replace AnyBake's lightmaps: **Turn Off Auto Generate**), and models without lightmap UVs (**Generate Lightmap UVs**).
 
 Lightmaps are written next to the scene in `<SceneName>_AnyBake/` (**Show Lightmaps** finds them). An `AnyBake Storage`
@@ -71,11 +71,14 @@ global one), the way Bakery's shaders do:
 
 ## What it does
 
-- Directional, point, spot and rectangle lights (direct + shadows, anti-aliased inside each texel), multi-bounce diffuse GI.
-  In HDRP (Unity 6) also the pyramid and box spot shapes.
+- Directional, point, spot, rectangle and disc lights (direct + shadows, anti-aliased inside each texel), multi-bounce
+  diffuse GI. In HDRP also the pyramid and box spot shapes.
+- Light cookies, on every kind of light the render pipeline passes them for, with its size and offset: mostly within 0.5%
+  of Unity's bake, area lights within 4%. They follow the project's baked cookies editor setting.
+- Cast Shadows and Receive Shadows of renderers, and Cast Shadows of terrains, count as in Unity's bake.
 - Light probes (L2 spherical harmonics, direct + bounced light + sky), traced on the GPU with the lightmaps. Remove
   Ringing (on by default on probe groups) softens them as Unity's bake does.
-- Adaptive Probe Volumes (Unity 6, URP and HDRP): Unity places the probes, AnyBake lights them and Unity's own
+- Adaptive Probe Volumes (Unity 6, URP and HDRP 17.0.4 or newer): Unity places the probes, AnyBake lights them and Unity's own
   post-processing finishes them. Within 1-3% of Unity's APV bake per probe (direct light alone: identical), same
   probes flagged as inside geometry.
 - Probe volumes (any pipeline, any Unity version): add an **AnyBake Volume** (**GameObject > Light > AnyBake Volume**
@@ -113,7 +116,9 @@ global one), the way Bakery's shaders do:
 - Albedo and emission textures tint bounced light; sky light from the skybox or Unity's gradient / flat ambient colors.
 - Low noise near lights: rectangle and disc lights that look big from a point are sampled over the solid angle they
   cover, and glowing surfaces are aimed at directly, picked by their power and their emission map's brightness (next
-  event estimation with multiple importance sampling), so small lamps and large panels bake clean at 256 samples.
+  event estimation with multiple importance sampling), so small lamps and large panels bake clean at 256 samples. First
+  bounces, ambient occlusion and probe rays follow an evenly spread sequence (Owen-scrambled Sobol).
+- Many lights: each point only looks at the lights whose range reaches it, through a grid.
 - Point and spot falloff and spot cone shape follow Unity (legacy curves in the built-in pipeline, inverse square and the
   light's inner angle otherwise); lights set to "No Shadows" cast none. Rectangle and disc lights, as in Unity's bake, have
   no falloff to their range and stop where their centre is farther than range + half their size (half diagonal; half the
@@ -126,7 +131,8 @@ global one), the way Bakery's shaders do:
   the built-in pipeline's non-linear intensity). Bounce color is the Standard / URP Lit META pass value (diffuse plus a
   little specular), not the raw albedo; materials with a metallic or specular map, or in the specular setup, are rendered
   through that pass. Back faces absorb bounced light unless the material has Double Sided Global Illumination.
-- LOD groups: as in Unity, only LOD 0 blocks and bounces light; the other levels get lightmaps.
+- LOD groups: as in Unity, only LOD 0 blocks and bounces light; the other levels get lightmaps, which their own LOD 0
+  does not darken.
 - Meshes without lightmap UVs (UV2) fall back to their texture UVs, as in Unity. The window lists them and its
   **Generate Lightmap UVs** button turns on Unity's own import option for those models; the bake log says how many
   lightmaps such meshes take (texture UVs often tile far past 0..1 and then fill a whole lightmap each). With Bakery
@@ -211,8 +217,8 @@ its edge, 8192 samples) bakes within 8% at 9 of 10 floor points with AnyBake (16
 ranges from 18% too dark to 61% too bright at the same points, so near small emitters a gap to Unity is often Unity's.
 
 On a real scene (a VR game level, built-in pipeline: 2.2M triangles, 265 baked lights, 972 lightmapped renderers),
-AnyBake made 3 lightmaps in 71 s (today: 3 lightmaps and 7861 light probes in 100 s, with glowing surfaces aimed at
-directly), Unity's Progressive GPU 4 in 216 s and Bakery 4 in 596 s, at the same texel density, samples and bounces.
+AnyBake makes 3 lightmaps and 7861 light probes in about 40 s (0.4.0). An early version took 71 s for the lightmaps alone,
+Unity's Progressive GPU 4 in 216 s and Bakery 4 in 596 s, at the same texel density, samples and bounces.
 Direct light alone: all 12 measured views within 2% of Unity's. With bounced and glowing light, AnyBake's views are 1% to
 about 50% brighter than Unity's, the most in rooms lit by glowing lamp meshes, where Unity's bake of glowing surfaces is
 itself off by -18% to +61% against the exact value (above). Bakery was 20% off Unity's (with the project's own Bakery
@@ -242,7 +248,7 @@ lights, 3 x 2048px lightmaps, 8 texels/unit, 3 bounces):
 | AnyBake, software BVH (256 samples, Open Image Denoise, lightmaps only) | 31.9 s |
 | AnyBake, hardware ray tracing (256 samples, Open Image Denoise, lightmaps only) | 27.4 s |
 | AnyBake, hardware ray tracing, lightmaps + 6876 light probes | 32.5 s |
-| AnyBake today: hardware ray tracing, lightmaps + light probes + seam fixing, tighter atlas (2 lightmaps instead of 3) | 32.3 s |
+| AnyBake 0.3: hardware ray tracing, lightmaps + light probes + seam fixing, tighter atlas (2 lightmaps instead of 3) | 32.3 s |
 
 Same scene at 24 texels/unit: the tighter atlas needs 10 x 2048px lightmaps instead of 15. AnyBake with hardware ray
 tracing: 117 - 159 s (seam fixing itself takes 2 s; the spread comes from the laptop GPU slowing down as it heats up
