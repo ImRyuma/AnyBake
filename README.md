@@ -90,7 +90,8 @@ global one), the way Bakery's shaders do:
   renderers inside it, and moving objects that carry an **AnyBake Volume Receiver** (as Bakery's volume trigger).
 - Builds: the AnyBake Storage component applies the lightmaps and tells Unity which lights are baked when the scene
   loads, so a player looks the same as the editor, with or without static batching (Windows builds of a test scene,
-  2021.3, 2022.3 and 6000.0, built-in pipeline and URP: identical pixels).
+  2021.3, 2022.3 and 6000.0, built-in pipeline and URP: identical pixels). Shadowmask and Subtractive with directional lightmaps
+  too, checked in the built-in pipeline of 2022.3.
 - VRChat worlds: VRChat strips scripts it does not know, AnyBake's included. Lightmaps and baked lights still work: the
   scene is saved into the build as AnyBake left it in the editor (a Windows player with AnyBake's components removed
   while building matches the editor pixel for pixel, with and without light probes, 2022.3; 6000.0 without). Volumes are bound by
@@ -154,7 +155,8 @@ global one), the way Bakery's shaders do:
 
 Each one is marked with a `shortcut:` comment in the code.
 
-- No SH lightmaps, no baked specular. Light cookies: as Unity's bake, their alpha, or their color without an alpha channel.
+- No SH lightmaps, no baked specular. Light cookies: as Unity's bake, their alpha, or their color without an alpha
+  channel; the sun's is not baked in HDRP 17.
 - Light probes: Unity has no API to create a scene's probe set, so the first bake of a scene without one runs Unity's own
   bake once at its cheapest settings to place the probes (10 - 35 s on the level below), and again whenever probes were
   moved, added or removed since. Probes inside geometry (more than a quarter of their rays hit back
@@ -166,7 +168,9 @@ Each one is marked with a `shortcut:` comment in the code.
   resolution, so a wide range is sampled coarsely. Materials that also have an emission map keep the one-period render.
 - Custom shaders are rendered once per material on a plain quad: patterns placed by world position do not reach the bounce
   color. Vertex colors do when the shader multiplies its color by them (as ProBuilder's default material), one color per triangle.
-  Shaders without a META pass (Unlit/Color, Unlit/Texture, Mobile/VertexLit) bounce their own color; Unity's bake makes them white. Colored transparency (`_TransparencyLM`) is not supported.
+  Shaders without a META pass (Unlit/Color, Unlit/Texture, Mobile/VertexLit) bounce their own color; Unity's bake makes them white
+  (built-in pipeline) or gray (URP, HDRP). Terrains bounce their layers' color; Unity's bake made one white in the same test. Meshes
+  without normals are lit; Unity bakes them black. Colored transparency (`_TransparencyLM`) is not supported.
 - Terrains: bounce color from each layer's average color. Trees block and bounce light (their LOD0 meshes, no lightmap
   of their own, as in Unity's bake; every instance is copied into the scene, so very large forests use a lot of memory).
   Holes let light through, as in Unity's bake. Details (grass) are ignored.
@@ -202,11 +206,12 @@ Each one is marked with a `shortcut:` comment in the code.
 Unity -batchmode -projectPath <project using the package> -executeMethod AnyBake.SelfTest.Run -quit
 ```
 
-Add `-force-d3d12` to also test the hardware backend. Do not pass `-nographics`.
+Run it with `-force-d3d11` and with `-force-d3d12`, which also tests the hardware backend. Do not pass `-nographics`.
 
 Verified on Unity 2021.3, 2022.3 and 6000.0 (Unity 6; D3D11 and D3D12, NVIDIA RTX 4070 Laptop): the built-in
 pipeline on all three, URP 14 (2022.3) and 17 (Unity 6), HDRP 12 (2021.3), 14 (2022.3) and 17 (Unity 6); both backends
-produce the same values. Checks that depend on the pipeline adapt to it (HDRP's
+produce the same values. In Unity 2022.3 also on Vulkan, and on Windows' software adapter (WARP), the only one tested so far that
+is not NVIDIA's. Checks that depend on the pipeline adapt to it (HDRP's
 physical light units, its own sky, no legacy light probes when the project uses Adaptive Probe Volumes).
 
 Against Unity 6's own Progressive GPU bake (same scene, 1024 samples, filtering off), in the built-in pipeline and URP:
@@ -214,6 +219,9 @@ sun, point, spot, rectangle, emissive and flat sky light agree within 0-7% at ev
 edges within 3%; built-in spot edges, see limitations), with and without linear light intensity, also out to each
 light's range and in a closed room with 1 and 3 bounces. In HDRP 17 (physical units: lux, candela, nits), sun, point,
 spot, rectangle and a gradient Static Lighting Sky agree within 0-3.5%, HDRP emissive within 5%.
+About 80 small scenes (324 points: every kind of light, shadow settings, cookies, skies, materials, vertex colors, LODs, meshes
+without normals...) were baked by Unity and AnyBake in five pipelines (built-in 2022.3 and Unity 6, URP 14 and 17, HDRP 14). They agree
+within 3% or 0.006, but for points on a sharp edge, faded glowing materials (8% brighter), and what *Known limits* lists.
 Against the exact integral, a small glowing box (a 1.2 x 0.26 x 0.02 m lamp 3.9 m above the floor, lying flat or on
 its edge, 8192 samples) bakes within 8% at 9 of 10 floor points with AnyBake (16% low at the noisiest one); Unity's bake
 ranges from 18% too dark to 61% too bright at the same points, so near small emitters a gap to Unity is often Unity's.

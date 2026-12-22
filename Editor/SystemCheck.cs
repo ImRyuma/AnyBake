@@ -168,7 +168,7 @@ namespace AnyBake
                     Graphics.SetRenderTarget(r); GL.Clear(false, true, Color.clear);
                     return r;
                 };
-                RenderTexture accum = target(), direct = target(), dirAcc = target(), mask = target();
+                RenderTexture accum = target(), direct = target(), dirAcc = target(), mask = target(), occ = target();
                 var tex = new Texture2DArray(4, 4, 1, TextureFormat.RGBA32, false); dispose.Add(() => Object.DestroyImmediate(tex));
                 tex.SetPixels(Enumerable.Repeat(Color.white, 16).ToArray(), 0); tex.Apply();
                 var cube = new RenderTexture(4, 4, 0, RenderTextureFormat.ARGBHalf) { dimension = TextureDimension.Cube };
@@ -213,7 +213,7 @@ namespace AnyBake
                 setBuf("_Cookies", buffer(1, 48)); setTex("_CookieTex", tex);
                 setBuf("_LightIds", idBuf); setBuf("_LightCells", buffer(1, 16)); setVec("_LightGrid", Vector4.zero);
                 setTex("_Tex", tex); setTex("_SkyCube", cube); setTex("_Pos", pos); setTex("_Nrm", nrm);
-                setTex("_Accum", accum); setTex("_Direct", direct); setTex("_DirAcc", dirAcc); setTex("_Mask", mask); setTex("_Occ", mask); // _Occ: not written with _AO.x = 0
+                setTex("_Accum", accum); setTex("_Direct", direct); setTex("_DirAcc", dirAcc); setTex("_Mask", mask); setTex("_Occ", occ);
                 setVec("_SkyTop", Vector4.zero); setVec("_SkyMid", Vector4.zero); setVec("_SkyBot", Vector4.zero); setVec("_GI", new Vector4(1, 1, 4, 0)); setVec("_AO", Vector4.zero);
                 setInt("_OriginX", 0); setInt("_OriginY", 0); setInt("_UseSkyCube", 0); setInt("_Bounces", 0); setInt("_Probe", 0); setInt("_Samples", 4);
                 dispatch();
