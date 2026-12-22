@@ -204,6 +204,15 @@ namespace AnyBake
                     // With Adaptive Probe Volumes on (Unity 6 pipelines), Unity places no legacy light probes: their checks are skipped.
                     bool legacyProbes = LightmapSettings.lightProbes && LightmapSettings.lightProbes.count > 0;
                     if (!legacyProbes) Debug.Log("AnyBake self-test: legacy light probe checks skipped (this project uses Adaptive Probe Volumes)");
+#if ANYBAKE_APV
+                    {
+                        float[] validity; // the same open and buried places as the light probes below
+                        var apv = ApvBaker.Light(s, new[] { new Vector3(-3, 1, -2), new Vector3(3, 0.5f, 2) }, out validity);
+                        var seen = new Color[2]; apv[0].Evaluate(new[] { Vector3.up, Vector3.down }, seen);
+                        Check(seen[0].r > 0.4f && seen[0].r < 1.15f && seen[0].r > 5 * seen[1].r && validity[0] < 0.25f && validity[1] > 0.25f,
+                            "Adaptive Probe Volumes get the sun from above only, and know a buried probe (up " + seen[0].r + ", down " + seen[1].r + ", validity " + validity[0] + ", " + validity[1] + ")");
+                    }
+#endif
                     if (legacyProbes) Check(probe(Vector3.up) > 0.9f && probe(Vector3.up) < 1.15f && probe(Vector3.down) < 0.15f,
                         "light probe gets the sun from above only (up " + probe(Vector3.up) + ", down " + probe(Vector3.down) + ")");
                     if (legacyProbes)
@@ -523,6 +532,35 @@ namespace AnyBake
                         Check(all.Min() > 0.01f && Enumerable.Range(0, 4).All(i => Mathf.Abs(all[i] - few[i]) < 1e-3f) && few[9] < 0.001f,
                             "lights found through the grid light as without it (" + all.Min() + " to " + all.Max() + ", alone " + few[0] + ")");
                         foreach (var l in lamps) UnityEngine.Object.DestroyImmediate(l.gameObject);
+                    }
+
+                    // Light cookies: a different alpha in each quarter, read 1 m around the point under the light, against the light alone.
+                    if (!Baker.Hdrp) // HDRP keeps an area light's cookie in its own component
+                    {
+                        Func<int, Color> quarter = i => new Color(1, 1, 1, i % 16 / 8 * 0.25f + i / 128 * 0.5f + 0.25f); // rows from v = 0
+                        var pixels = Enumerable.Range(0, 256).Select(quarter).ToArray();
+                        var flat = new Texture2D(16, 16, TextureFormat.RGBA32, false, true) { wrapMode = TextureWrapMode.Clamp }; flat.SetPixels(pixels); flat.Apply();
+                        var cubeMap = new Cubemap(16, TextureFormat.RGBA32, false); for (int f = 0; f < 6; f++) cubeMap.SetPixels(pixels, (CubemapFace)f); cubeMap.Apply();
+                        s.bounces = 0; s.samples = 64;
+                        var expected = new[] { 0.25f, 0.5f, 0.75f, 1f }; // (-x, -z), (+x, -z), (-x, +z), (+x, +z)
+                        foreach (var c in new[] { (LightType.Directional, new[] { 0, 1, 2, 3 }), (LightType.Spot, new[] { 0, 1, 2, 3 }), (LightType.Point, new[] { 2, 3, 0, 1 }), (LightType.Rectangle, new[] { 1, 0, 3, 2 }) })
+                        {
+                            if (c.Item1 == LightType.Rectangle && UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline) continue; // URP gives no area light cookie to a bake
+                            var l = NewLight("Cookie"); l.type = c.Item1; l.lightmapBakeType = LightmapBakeType.Baked; l.range = 10; l.intensity = unit; l.color = Color.white; l.shadows = LightShadows.None;
+                            l.spotAngle = 100; l.areaSize = Vector2.one * 2; l.transform.position = new Vector3(-2, c.Item1 == LightType.Rectangle ? 0.3f : 2, -2);
+                            l.transform.rotation = c.Item1 == LightType.Point ? Quaternion.identity : Quaternion.Euler(90, 0, 0);
+                            float r = c.Item1 == LightType.Rectangle ? 0.5f : 0.25f; // a panel's cookie is only sharp close under it
+                            Func<float[]> read = () => { var maps = Baker.Bake(s); return new[] { at(maps, -2 - r, -2 - r), at(maps, -2 + r, -2 - r), at(maps, -2 - r, -2 + r), at(maps, -2 + r, -2 + r) }; };
+                            var plain = read();
+                            l.cookie = c.Item1 == LightType.Point ? (Texture)cubeMap : flat; l.cookieSize = 1;
+                            var masked = read();
+                            var part = masked.Select((v, i) => v / plain[i]).ToArray();
+                            // A panel lights every point from all its quarters: only the order is checked there.
+                            Check(c.Item1 == LightType.Rectangle ? part[1] < part[0] && part[0] < part[3] && part[3] < part[2] : Enumerable.Range(0, 4).All(i => Mathf.Abs(part[i] - expected[c.Item2[i]]) < 0.03f),
+                                "a " + c.Item1 + " light's cookie shapes it (" + string.Join(", ", part) + ")");
+                            UnityEngine.Object.DestroyImmediate(l.gameObject);
+                        }
+                        UnityEngine.Object.DestroyImmediate(flat); UnityEngine.Object.DestroyImmediate(cubeMap);
                     }
 
                     // Point light: built-in pipeline legacy falloff, 1 / (1 + 25 (d / range)^2), straight below the light.

@@ -210,6 +210,7 @@ namespace AnyBake
                 }
                 setBuf("_Tris", triBuf); setBuf("_TriUVs", uvBuf); setBuf("_Mats", matBuf); setBuf("_Lights", lightBuf); setBuf("_Emit", buffer(1, 8)); setInt("_EmitCount", 0);
                 var idBuf = buffer(2, 4); idBuf.SetData(new uint[] { 1, 0 }); // one light, tested everywhere
+                setBuf("_Cookies", buffer(1, 48)); setTex("_CookieTex", tex);
                 setBuf("_LightIds", idBuf); setBuf("_LightCells", buffer(1, 16)); setVec("_LightGrid", Vector4.zero);
                 setTex("_Tex", tex); setTex("_SkyCube", cube); setTex("_Pos", pos); setTex("_Nrm", nrm);
                 setTex("_Accum", accum); setTex("_Direct", direct); setTex("_DirAcc", dirAcc); setTex("_Mask", mask); setTex("_Occ", mask); // _Occ: not written with _AO.x = 0

@@ -1248,13 +1248,13 @@ namespace AnyBake
             int occlusionLights = 0;
             // HDRP hands Unity's bake its own light data (intensity / pi, inner cone percent, its own area size, dimmer,
             // atmosphere): read the same through the pipeline's lights delegate rather than re-deriving it.
-            UnityEngine.Experimental.GlobalIllumination.LightDataGI[] hdrpGI = null;
-            if (Hdrp)
-            {
-                var gi = new Unity.Collections.NativeArray<UnityEngine.Experimental.GlobalIllumination.LightDataGI>(lights.Count, Unity.Collections.Allocator.Temp);
-                UnityEngine.Experimental.GlobalIllumination.Lightmapping.GetDelegate()(lights.ToArray(), gi);
-                hdrpGI = gi.ToArray(); gi.Dispose();
-            }
+            // Cookies come from there in every pipeline: each has its own idea of their size, and HDRP of which one it is.
+            var giArray = new Unity.Collections.NativeArray<UnityEngine.Experimental.GlobalIllumination.LightDataGI>(lights.Count, Unity.Collections.Allocator.Temp);
+            UnityEngine.Experimental.GlobalIllumination.Lightmapping.GetDelegate()(lights.ToArray(), giArray);
+            var gi = giArray.ToArray(); giArray.Dispose();
+            var hdrpGI = Hdrp ? gi : null;
+            var cookies = new List<Texture>(); // one per slice; a cubemap takes 6 in a row
+            var cookieData = new List<Vector4>(); // see CookieAxes in AnyBakeCore.hlsl
             for (int li = 0; li < lights.Count; li++)
             {
                 var l = lights[li];
@@ -1314,7 +1314,23 @@ namespace AnyBake
                 outputs.Add(new LightBakingOutput { isBaked = true, lightmapBakeType = mixed && (!bakeDirect || mixedMode == MixedLightingMode.Subtractive) ? LightmapBakeType.Mixed : LightmapBakeType.Baked,
                     mixedLightingMode = mixed ? mixedMode : MixedLightingMode.IndirectOnly, occlusionMaskChannel = ch, probeOcclusionLightIndex = probeOcc ? occlusionLights++ : -1 });
                 Vector3 origin = tr.position;
-                d.Add(new Vector4(mixed && mixedMode == MixedLightingMode.Subtractive ? 2 : bakeDirect ? 1 : 0, box ? Vector3.Dot(origin, f) : cosInner, l.shadows != LightShadows.None ? 1 : 0, GraphicsSettings.currentRenderPipeline ? 0 : 1));
+                var cookie = EditorSettings.enableCookiesInLightmapper && gi[li].cookieID != 0 ? EditorUtility.InstanceIDToObject(gi[li].cookieID) as Texture : null;
+                if (cookie && (cookie.dimension == TextureDimension.Cube) == (kind == GiType.Point)) // else it does not fit the light
+                {
+                    int first = cookies.IndexOf(cookie);
+                    if (first < 0) { first = cookies.Count; cookies.AddRange(Enumerable.Repeat(cookie, kind == GiType.Point ? 6 : 1)); }
+                    float tanV = Mathf.Tan(l.spotAngle * 0.5f * Mathf.Deg2Rad);
+                    Vector3 at = dir ? gi[li].position : origin; // URP adds the cookie's offset
+                    Vector2 half = kind == GiType.Point ? Vector2.one : dir ? new Vector2(gi[li].coneAngle, gi[li].innerConeAngle) * 0.5f // where Unity puts a directional cookie's size
+                        : box ? new Vector2(gi[li].shape0, gi[li].shape1) * 0.5f
+                        : new Vector2(pyramid ? tanV * gi[li].shape0 : tanV, tanV);
+                    half = Vector2.Max(half, Vector2.one * 1e-4f);
+                    Vector3 cx = tr.right / half.x, cy = tr.up / half.y;
+                    cookieData.Add(new Vector4(cx.x, cx.y, cx.z, -Vector3.Dot(at, cx))); cookieData.Add(new Vector4(cy.x, cy.y, cy.z, -Vector3.Dot(at, cy)));
+                    cookieData.Add(new Vector4(first, dir && cookie.wrapMode == TextureWrapMode.Repeat ? 1 : 0, UnityEngine.Experimental.Rendering.GraphicsFormatUtility.HasAlphaChannel(cookie.graphicsFormat) ? 1 : 0, 0));
+                }
+                else cookie = null;
+                d.Add(new Vector4(mixed && mixedMode == MixedLightingMode.Subtractive ? 2 : bakeDirect ? 1 : 0, box ? Vector3.Dot(origin, f) : cosInner, (l.shadows != LightShadows.None ? 1 : 0) + (cookie ? cookieData.Count / 3 * 2 : 0), GraphicsSettings.currentRenderPipeline ? 0 : 1));
                 // Soft shadows as in Unity's own bake: shadow radius for point and spot lights, shadow angle for directional ones.
                 float soft = l.shadows != LightShadows.Soft ? 0 : dir ? Mathf.Tan(l.shadowAngle * 0.5f * Mathf.Deg2Rad) : l.shadowRadius;
                 if (pyramid)
@@ -1422,6 +1438,11 @@ namespace AnyBake
             // Material textures as one array; sRGB so sampling returns linear color.
             var texArray = new RenderTexture(TexSize, TexSize, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB)
             { dimension = TextureDimension.Tex2DArray, volumeDepth = textures.Count, wrapMode = TextureWrapMode.Repeat, filterMode = FilterMode.Bilinear };
+            int cookieSize = cookies.Count > 0 ? Mathf.ClosestPowerOfTwo(Mathf.Clamp(cookies.Max(t => t.width), 4, 1024)) : 4;
+            var cookieArray = new RenderTexture(cookieSize, cookieSize, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB)
+            { dimension = TextureDimension.Tex2DArray, volumeDepth = Mathf.Max(1, cookies.Count), wrapMode = TextureWrapMode.Repeat, filterMode = FilterMode.Bilinear };
+            if (cookieData.Count == 0) cookieData.AddRange(new Vector4[3]); // buffers cannot be empty
+            var cookieBuf = new ComputeBuffer(cookieData.Count / 3, 48);
             // Sky: the skybox rendered to a cubemap, or Unity's gradient / flat ambient colors.
             // HDRP puts its Static Lighting Sky (black without one) in the skybox material's _Tex every frame; a camera there
             // would draw the visual sky instead, so it is read directly.
@@ -1446,6 +1467,16 @@ namespace AnyBake
             {
                 triBuf.SetData(tris); uvBuf.SetData(uvs2); lightBuf.SetData(lightData.ToArray());
                 if (!texArray.Create()) throw new InvalidOperationException(textures.Count + " material textures of " + TexSize + "px do not fit in video memory: lower Material Texture Size.");
+                if (!cookieArray.Create()) throw new InvalidOperationException(cookies.Count + " light cookies of " + cookieSize + "px do not fit in video memory.");
+                cookieBuf.SetData(cookieData);
+                for (int i = 0; i < cookies.Count; i++)
+                {
+                    if (cookies[i].dimension != TextureDimension.Cube) { Graphics.Blit(cookies[i], cookieArray, 0, i); continue; }
+                    var face = new Texture2D(cookies[i].width, cookies[i].width, cookies[i].graphicsFormat, UnityEngine.Experimental.Rendering.TextureCreationFlags.None);
+                    temp.Add(face);
+                    Graphics.CopyTexture(cookies[i], i - cookies.IndexOf(cookies[i]), 0, face, 0, 0);
+                    Graphics.Blit(face, cookieArray, 0, i);
+                }
                 cube.Create();
                 var metaRange = MetaRanges(metaMats, uvs2, matData);
                 for (int i = 0; i < textures.Count; i++)
@@ -1568,6 +1599,7 @@ namespace AnyBake
                 setTex("_Tex", texArray); setTex("_SkyCube", hdrpSky ? hdrpSky : cube);
                 setVec("_SkyTop", skyTop); setVec("_SkyMid", skyMid); setVec("_SkyBot", skyBot);
                 setInt("_UseSkyCube", (skyCube || gradient || hdrpSky) && !(probesOnly && probeNoSky) ? 1 : 0);
+                setBuf("_Cookies", cookieBuf); setTex("_CookieTex", cookieArray);
                 setBuf("_LightCells", cellBuf); setBuf("_LightIds", idBuf); setVec("_LightGrid", lightGrid);
                 setInt("_Bounces", s.bounces);
                 setInt("_Probe", 0);
@@ -1935,12 +1967,12 @@ namespace AnyBake
             {
                 EditorUtility.ClearProgressBar();
                 if (nodeBuf != null) nodeBuf.Release();
-                triBuf.Release(); uvBuf.Release(); matBuf.Release(); lightBuf.Release(); emitBuf.Release(); cellBuf.Release(); idBuf.Release();
-                texArray.Release(); cube.Release();
+                triBuf.Release(); uvBuf.Release(); matBuf.Release(); lightBuf.Release(); emitBuf.Release(); cellBuf.Release(); idBuf.Release(); cookieBuf.Release();
+                texArray.Release(); cube.Release(); cookieArray.Release();
 #if UNITY_2021_2_OR_NEWER
                 if (accel != null) accel.Dispose();
 #endif
-                foreach (var o in new Object[] { rasterMat, rtGo, rtMesh, hitMat, hitMatCut, texArray, cube, sync, readback }.Concat(temp)) if (o) Object.DestroyImmediate(o);
+                foreach (var o in new Object[] { rasterMat, rtGo, rtMesh, hitMat, hitMatCut, texArray, cube, cookieArray, sync, readback }.Concat(temp)) if (o) Object.DestroyImmediate(o);
             }
 
             if (probesOnly) return null;
