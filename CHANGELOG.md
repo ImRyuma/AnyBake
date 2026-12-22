@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0-beta.1 - 2026-12-22
 
 - Light cookies are baked: directional, spot, point and area lights, with the size and texture the render pipeline gives
   Unity's bake. They follow the project's "Enable baked cookies support" editor setting. They were ignored.
