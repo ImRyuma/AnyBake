@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- DX11 (the default of Unity 2021 and 2022): light probes stored Shadowmask lights as blocked everywhere, so moving objects got no
+  light from them. Since 0.4.0.
 - URP: rectangle and disc lights are baked whatever their Mode, as in Unity's bake. One left on Realtime or Mixed (a point light
   turned into an area light, say) was skipped or lost its direct light.
 - Glowing materials with Double Sided Global Illumination light both sides, as in Unity's bake. Only the front did.

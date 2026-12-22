@@ -202,7 +202,7 @@ Each one is marked with a `shortcut:` comment in the code.
 Unity -batchmode -projectPath <project using the package> -executeMethod AnyBake.SelfTest.Run -quit
 ```
 
-Add `-force-d3d12` to also test the hardware backend. Do not pass `-nographics`.
+Run it with `-force-d3d11` and with `-force-d3d12`, which also tests the hardware backend. Do not pass `-nographics`.
 
 Verified on Unity 2021.3, 2022.3 and 6000.0 (Unity 6; D3D11 and D3D12, NVIDIA RTX 4070 Laptop): the built-in
 pipeline on all three, URP 14 (2022.3) and 17 (Unity 6), HDRP 12 (2021.3), 14 (2022.3) and 17 (Unity 6); both backends

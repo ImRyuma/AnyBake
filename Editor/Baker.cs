@@ -1938,13 +1938,13 @@ namespace AnyBake
                     var posTex = new Texture2D(A, A, TextureFormat.RGBAFloat, false, true);
                     var nrmTex = new Texture2D(A, A, TextureFormat.RGBAFloat, false, true);
                     var read = new Texture2D(A, A, TextureFormat.RGBAFloat, false, true);
-                    RenderTexture accum = NewRT(A), direct = NewRT(A), lightDir = NewRT(A), occ = NewRT(A);
+                    RenderTexture accum = NewRT(A), direct = NewRT(A), lightDir = NewRT(A), occ = NewRT(A), noOcc = NewRT(4); // one texture bound twice loses one of the two on DX11
                     // Probe occlusion (Shadowmask): per probe, up to 4 (light slot, visibility, channel), as Unity's bake stores it.
                     var occlusion = new List<Vector3>[pp.Length];
                     try
                     {
                         setInt("_Probe", ProbeDirs);
-                        setTex("_Pos", posTex); setTex("_Nrm", nrmTex); setTex("_Accum", accum); setTex("_Direct", direct); setTex("_DirAcc", lightDir); setTex("_Mask", occ); setTex("_Occ", occ); // probes take no ambient occlusion: never written
+                        setTex("_Pos", posTex); setTex("_Nrm", nrmTex); setTex("_Accum", accum); setTex("_Direct", direct); setTex("_DirAcc", lightDir); setTex("_Mask", occ); setTex("_Occ", noOcc); // probes take no ambient occlusion: never written
                         label = string.Format("Light probes ({0})", pp.Length);
                         for (int start = 0; start < pp.Length; start += cap)
                         {
@@ -2078,7 +2078,7 @@ namespace AnyBake
                     {
                         RenderTexture.active = prevActive;
                         foreach (var o in new Object[] { posTex, nrmTex, read }) Object.DestroyImmediate(o);
-                        foreach (var target in new[] { accum, direct, lightDir, occ }) { target.Release(); Object.DestroyImmediate(target); }
+                        foreach (var target in new[] { accum, direct, lightDir, occ, noOcc }) { target.Release(); Object.DestroyImmediate(target); }
                     }
                 }
             }
