@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Faster with many lights: every point only looks at the lights whose range reaches it, through a grid of light lists.
+  Same image. HordeVR (265 lights): tracing the lightmaps 33.6 s -> 8.6 s, the light probes 3.9 s -> 0.8 s.
 - Renderers and terrains with Cast Shadows Off no longer shadow lights, and renderers with Receive Shadows off take
   no shadows from them, in lightmaps and shadowmasks, as in Unity's bake. Both settings were ignored.
 - Submeshes past the end of a renderer's material list (or any, with an empty list) are not drawn, so they no longer

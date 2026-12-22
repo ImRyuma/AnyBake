@@ -20,6 +20,11 @@ StructuredBuffer<Node> _Nodes;
 #endif
 StructuredBuffer<Tri> _Tris;
 StructuredBuffer<Light> _Lights;
+// Lights by place. _LightIds holds lists: a length, then that many light numbers. The list at 0 is tested everywhere; a hash
+// table of cubic cells (xyz: cell, w: where its list starts, 0: empty slot) gives the lights whose range reaches each cell.
+StructuredBuffer<int4> _LightCells;
+StructuredBuffer<uint> _LightIds;
+float4 _LightGrid; // x: 1 / cell size (0: no grid), y: table size - 1
 StructuredBuffer<float2> _Emit; // emissive triangles: (triangle, running sum of their chance to be picked)
 int _EmitCount;
 Texture2D<float4> _Pos, _Nrm;
@@ -30,7 +35,7 @@ RWTexture2D<float4> _Occ;            // ambient occlusion: rays blocked within _
 float4 _AO;                          // x: ambient occlusion max distance, 0: off
 static float4 gMask;                 // Direct() adds the visibility of shadowmask lights here
 TextureCube<float4> _SkyCube;
-int _LightCount, _Samples, _Bounces;
+int _Samples, _Bounces;
 int _Probe; // 1: texels are light probe samples, see BakeTexel
 float4 _SkyTop, _SkyMid, _SkyBot; // gradient sky; _SkyTop.a = the skybox's Intensity Multiplier
 int _UseSkyCube;
@@ -212,17 +217,37 @@ float SphericalRect(float3 p, float3 corner, float3 ex, float3 ey, float2 r, out
     return g0 + g1 + g2 + g3 - 6.2831853;
 }
 
+// Where the list of the lights that reach p's cell starts, 0 for none. The table always has empty slots, so the search ends.
+uint LightList(float3 p)
+{
+    if (_LightGrid.x == 0) return 0;
+    int3 c = (int3)floor(p * _LightGrid.x);
+    uint mask = (uint)_LightGrid.y;
+    uint slot = MixBits((uint)c.x * 73856093u ^ (uint)c.y * 19349663u ^ (uint)c.z * 83492791u) & mask;
+    for (uint k = 0; k <= mask; k++)
+    {
+        int4 cell = _LightCells[slot];
+        if (cell.w == 0) return 0;
+        if (all(cell.xyz == c)) return (uint)cell.w;
+        slot = (slot + 1) & mask;
+    }
+    return 0;
+}
+
+// one: the only light to take, -1 for all of them.
 // unshadowed: a texel of a renderer with Receive Shadows off. As in Unity's bake, only its own direct light ignores shadows,
 // not the light it bounces.
-float3 Direct(float3 p, float3 n, bool first, bool unshadowed, int from, int to, inout uint rng, inout float4 wdir)
+float3 Direct(float3 p, float3 n, bool first, bool unshadowed, int one, inout uint rng, inout float4 wdir)
 {
     float3 sum = 0;
     // At bounces, one light per call, picked in proportion to its unshadowed light here (weighted reservoir): one shadow ray.
     float rW = 0, rT = 0, rS = 0;
     float3 rC = 0, rL = 0;
-    for (int i = from; i < to; i++)
+    uint list = one < 0 ? LightList(p) : 0, far = _LightIds[0];
+    uint count = one < 0 ? far + (list > 0 ? _LightIds[list] : 0) : 1;
+    for (uint i = 0; i < count; i++)
     {
-        Light l = _Lights[i];
+        Light l = _Lights[one >= 0 ? (uint)one : i < far ? _LightIds[1 + i] : _LightIds[list + 1 + i - far]];
         bool maskOnly = first && l.flags.x == 0; // mixed light: direct stays realtime, only its shadowmask is baked
         if (maskOnly && l.ind.w < 0) continue;
         // u.w: Unity's baked shadow radius (directional: tan of half the shadow angle). A random point on that sphere
@@ -389,7 +414,7 @@ void BakeTexel(uint2 id)
     {
         // An area light gets one random point per call: close to a big one that is very noisy, so it takes 16 per sample.
         int reps = _Lights[(int)Nw.w - 1].pos.w > 2 ? 16 : 1;
-        for (int k = 0; k < _Samples * reps; k++) { gMask = 0; dsum += Direct(P.xyz, N, true, false, (int)Nw.w - 1, (int)Nw.w, rng, wd) / reps; msum += gMask / reps; }
+        for (int k = 0; k < _Samples * reps; k++) { gMask = 0; dsum += Direct(P.xyz, N, true, false, (int)Nw.w - 1, rng, wd) / reps; msum += gMask / reps; }
         _DirAcc[id] = _DirAcc[id] + wd; // where the light came from on average: the probe puts it there, not at the light's centre
         _Accum[id] = acc + float4(0, 0, 0, _Samples);
         _Direct[id] = _Direct[id] + float4(dsum, 0);
@@ -422,7 +447,7 @@ void BakeTexel(uint2 id)
             float4 wdl = 0;
             float every = _Samples / (float)((_Samples + 3) / 4);
             gMask = 0;
-            dsum += Direct(pj, N, true, Nw.w > 0, 0, _LightCount, rng, wdl) * every;
+            dsum += Direct(pj, N, true, Nw.w > 0, -1, rng, wdl) * every;
             msum += gMask * every;
             wd += wdl * every;
         }
@@ -460,7 +485,7 @@ void BakeTexel(uint2 id)
             thr *= albedo;
             p = p + d * t + gn * eps;
             n = gn;
-            sum += thr * Direct(p, n, false, false, 0, _LightCount, rng, unusedDir);
+            sum += thr * Direct(p, n, false, false, -1, rng, unusedDir);
             if (b >= 1 && b + 1 < _Bounces) // Russian roulette: a dim path goes on less often, weighted up when it does
             {
                 float q = saturate(max(thr.r, max(thr.g, thr.b)));
