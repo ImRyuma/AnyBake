@@ -559,6 +559,58 @@ namespace AnyBake
             return px;
         }
 
+        static uint MixBits(uint h) { unchecked { h ^= h >> 16; h *= 0x7FEB352Du; h ^= h >> 15; h *= 0x846CA68Bu; h ^= h >> 16; return h; } } // as in AnyBakeMat.hlsl
+
+        // The path tracer's lights by place (layout: see _LightIds in AnyBakeCore.hlsl), so that a point only looks at the lights
+        // whose range reaches it. lights: 7 vectors each, as in Baker. Returns _LightGrid.
+        internal static Vector4 LightGrid(List<Vector4> lights, out int[] cells, out uint[] ids)
+        {
+            int count = lights.Count / 7;
+            // Small cells follow the ranges closely; bigger ones when that would take too many entries.
+            var ranges = Enumerable.Range(0, count).Where(i => lights[i * 7].w > 0).Select(i => lights[i * 7 + 1].w).OrderBy(r => r).ToArray();
+            float size = ranges.Length > 0 ? Mathf.Max(ranges[ranges.Length / 2] / 4, 1e-3f) : 1;
+            while (ranges.Where(r => r <= 16 * size).Sum(r => Math.Pow(2 * r / size + 1, 3)) > 4e6) size *= 1.5f;
+            // Directional and box lights, and those that reach a great many cells, are tested everywhere.
+            Func<int, bool> local = i => lights[i * 7].w > 0 && lights[i * 7 + 1].w <= 16 * size;
+            var far = Enumerable.Range(0, count).Where(i => !local(i)).ToList();
+            bool grid = count - far.Count >= 8; // a few lights are as quick to test directly
+            if (!grid) far = Enumerable.Range(0, count).ToList();
+            var all = new List<uint> { (uint)far.Count };
+            all.AddRange(far.Select(i => (uint)i));
+            var lists = new Dictionary<Vector3Int, List<uint>>();
+            for (int i = 0; grid && i < count; i++)
+            {
+                if (!local(i)) continue;
+                Vector3 p = lights[i * 7];
+                // A little wider than the range: the path tracer may round a point on a cell's edge into the next cell.
+                float reach = lights[i * 7 + 1].w + size * 0.01f + 1e-5f * Mathf.Max(Mathf.Abs(p.x), Mathf.Abs(p.y), Mathf.Abs(p.z));
+                Vector3Int lo = Vector3Int.FloorToInt((p - Vector3.one * reach) / size), hi = Vector3Int.FloorToInt((p + Vector3.one * reach) / size);
+                for (int z = lo.z; z <= hi.z; z++)
+                    for (int y = lo.y; y <= hi.y; y++)
+                        for (int x = lo.x; x <= hi.x; x++)
+                        {
+                            var c = new Vector3Int(x, y, z);
+                            Vector3 min = (Vector3)c * size;
+                            if ((Vector3.Max(min, Vector3.Min(p, min + Vector3.one * size)) - p).sqrMagnitude > reach * reach) continue;
+                            List<uint> list;
+                            if (!lists.TryGetValue(c, out list)) lists[c] = list = new List<uint>();
+                            list.Add((uint)i);
+                        }
+            }
+            int slots = Mathf.NextPowerOfTwo(lists.Count * 2 + 1);
+            cells = new int[slots * 4];
+            foreach (var kv in lists)
+            {
+                uint s;
+                unchecked { s = MixBits((uint)kv.Key.x * 73856093u ^ (uint)kv.Key.y * 19349663u ^ (uint)kv.Key.z * 83492791u) & (uint)(slots - 1); }
+                while (cells[s * 4 + 3] != 0) s = (s + 1) & (uint)(slots - 1);
+                cells[s * 4] = kv.Key.x; cells[s * 4 + 1] = kv.Key.y; cells[s * 4 + 2] = kv.Key.z; cells[s * 4 + 3] = all.Count;
+                all.Add((uint)kv.Value.Count); all.AddRange(kv.Value);
+            }
+            ids = all.ToArray();
+            return new Vector4(grid ? 1 / size : 0, slots - 1, 0, 0);
+        }
+
         static RenderTexture NewRT(int size)
         {
             var rt = new RenderTexture(size, size, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear)
@@ -1237,7 +1289,11 @@ namespace AnyBake
             if (emit.Count > 0) emit[emit.Count - 1] = new Vector2(emit[emit.Count - 1].x, 1);
             var emitBuf = new ComputeBuffer(Mathf.Max(1, emit.Count), 8);
             if (emit.Count > 0) emitBuf.SetData(emit);
+            int[] lightCells; uint[] lightIds;
+            var lightGrid = LightGrid(lightData, out lightCells, out lightIds);
             if (lightData.Count == 0) lightData.AddRange(new Vector4[7]); // buffers cannot be empty
+            var cellBuf = new ComputeBuffer(lightCells.Length / 4, 16); cellBuf.SetData(lightCells);
+            var idBuf = new ComputeBuffer(lightIds.Length, 4); idBuf.SetData(lightIds);
             var nodeBuf = rt ? null : new ComputeBuffer(nodes.Length, 32);
             var triBuf = new ComputeBuffer(triCount, 48);
             var uvBuf = new ComputeBuffer(triCount, 32);
@@ -1382,7 +1438,7 @@ namespace AnyBake
                 setTex("_Tex", texArray); setTex("_SkyCube", hdrpSky ? hdrpSky : cube);
                 setVec("_SkyTop", skyTop); setVec("_SkyMid", skyMid); setVec("_SkyBot", skyBot);
                 setInt("_UseSkyCube", skyCube || gradient || hdrpSky ? 1 : 0);
-                setInt("_LightCount", bakedLights.Count);
+                setBuf("_LightCells", cellBuf); setBuf("_LightIds", idBuf); setVec("_LightGrid", lightGrid);
                 setInt("_Bounces", s.bounces);
                 setInt("_Probe", 0);
                 setVec("_GI", new Vector4(Mathf.Max(0, s.indirectIntensity), 1 / Mathf.Max(1, s.albedoBoost), 0, 0));
@@ -1742,7 +1798,7 @@ namespace AnyBake
             {
                 EditorUtility.ClearProgressBar();
                 if (nodeBuf != null) nodeBuf.Release();
-                triBuf.Release(); uvBuf.Release(); matBuf.Release(); lightBuf.Release(); emitBuf.Release();
+                triBuf.Release(); uvBuf.Release(); matBuf.Release(); lightBuf.Release(); emitBuf.Release(); cellBuf.Release(); idBuf.Release();
                 texArray.Release(); cube.Release();
 #if UNITY_2021_2_OR_NEWER
                 if (accel != null) accel.Dispose();

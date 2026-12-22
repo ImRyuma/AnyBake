@@ -64,6 +64,33 @@ namespace AnyBake
                     }
                 }
 
+                // Light grid: far from the origin, every point finds each light whose range reaches it, directional ones always.
+                {
+                    var rnd = new System.Random(1); Func<float, float> r = m => (float)rnd.NextDouble() * m;
+                    var data = new System.Collections.Generic.List<Vector4>();
+                    for (int i = 0; i < 60; i++)
+                    {
+                        var v = new Vector4[7];
+                        v[0] = i == 5 ? new Vector4(0, 1, 0, 0) : new Vector4(3000 + r(40), r(6), -20 + r(40), i % 5 == 0 ? 3 : 1);
+                        v[1].w = i == 7 ? 500 : 0.5f + r(12); // light 7 reaches everything
+                        data.AddRange(v);
+                    }
+                    int[] cells; uint[] ids;
+                    var g = Baker.LightGrid(data, out cells, out ids);
+                    int missed = 0, listed = 0, tries = 2000;
+                    for (int k = 0; k < tries; k++)
+                    {
+                        var p = new Vector3(3000 + r(40), r(6), -20 + r(40));
+                        var c = Vector3Int.FloorToInt(p * g.x);
+                        var found = new System.Collections.Generic.HashSet<uint>(ids.Skip(1).Take((int)ids[0]));
+                        for (int s = 0; s < cells.Length; s += 4) // the hash is checked by the bakes below
+                            if (cells[s + 3] != 0 && cells[s] == c.x && cells[s + 1] == c.y && cells[s + 2] == c.z) found.UnionWith(ids.Skip(cells[s + 3] + 1).Take((int)ids[cells[s + 3]]));
+                        listed += found.Count;
+                        for (int i = 0; i < 60; i++) if ((data[i * 7].w == 0 || ((Vector3)data[i * 7] - p).magnitude <= data[i * 7 + 1].w) && !found.Contains((uint)i)) missed++;
+                    }
+                    Check(g.x > 0 && missed == 0 && listed < tries * 30, "the light grid finds every light in range (" + missed + " missed, " + listed / (float)tries + " of 60 looked at)");
+                }
+
                 // Emitters: a 1x1 glowing cube is found by nobody; the same cube with its UVs squeezed into a sliver is.
                 {
                     var glow = new Material(Shader.Find("Standard"));
@@ -428,6 +455,25 @@ namespace AnyBake
                         UnityEngine.Object.DestroyImmediate(skyMat);
                         s.bounces = keepBounces;
                         UnityEngine.Object.DestroyImmediate(glow); UnityEngine.Object.DestroyImmediate(glowMat);
+                    }
+
+                    // Many lights: the grid's lists must give what the lights give one by one. 16 lamps, far apart, each over its own spot.
+                    {
+                        var lamps = new System.Collections.Generic.List<Light>();
+                        for (int i = 0; i < 16; i++)
+                        {
+                            var l = NewLight("Lamp " + i); lamps.Add(l);
+                            l.type = LightType.Point; l.lightmapBakeType = LightmapBakeType.Baked; l.range = 1.2f; l.intensity = unit; l.color = Color.white; l.shadows = LightShadows.None;
+                            l.transform.position = new Vector3(-3.6f + i % 4 * 2.4f, 1, -3.6f + i / 4 * 2.4f);
+                        }
+                        s.bounces = 0; s.samples = 16;
+                        Func<float[]> spots = () => { var maps = Baker.Bake(s); return lamps.Select(l => at(maps, l.transform.position.x, l.transform.position.z)).ToArray(); };
+                        var all = spots();
+                        foreach (var l in lamps) l.enabled = lamps.IndexOf(l) < 4; // too few for the grid
+                        var few = spots();
+                        Check(all.Min() > 0.01f && Enumerable.Range(0, 4).All(i => Mathf.Abs(all[i] - few[i]) < 1e-3f) && few[9] < 0.001f,
+                            "lights found through the grid light as without it (" + all.Min() + " to " + all.Max() + ", alone " + few[0] + ")");
+                        foreach (var l in lamps) UnityEngine.Object.DestroyImmediate(l.gameObject);
                     }
 
                     // Point light: built-in pipeline legacy falloff, 1 / (1 + 25 (d / range)^2), straight below the light.
