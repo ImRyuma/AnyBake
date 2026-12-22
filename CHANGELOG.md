@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.1-beta.1 - 2026-12-22
 
 - Software ray tracing (GPUs without DXR, or an editor not on DX12) crashed the editor on large scenes: at lightmap chart edges
   a ray without direction visited every triangle, and the pass ran past the 2 s Windows allows. HordeVR (2.2M triangles)

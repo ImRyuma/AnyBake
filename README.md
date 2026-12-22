@@ -13,7 +13,7 @@ It runs on NVIDIA, AMD and Intel GPUs. No CUDA, no OptiX, no native plugin. Two 
 The backend is picked automatically and printed in the bake log. To get the hardware backend, set DX12 as the
 first graphics API in *Project Settings > Player > Other Settings* (or start the editor with `-force-d3d12`).
 
-Status: **beta** (0.4.0-beta.1). It bakes real scenes and matches Unity's own baker closely (see *Self-test* below), but
+Status: **beta** (0.4.1-beta.1). It bakes real scenes and matches Unity's own baker closely (see *Self-test* below), but
 expect rough edges: back up your scene before baking, and please report problems in the issues.
 
 ## Install
@@ -21,7 +21,7 @@ expect rough edges: back up your scene before baking, and please report problems
 Unity 2021.3 or newer (tested: 2021.3, 2022.3, 6000.0). In *Window > Package Manager > + > Add package from git URL*, enter:
 
 ```
-https://github.com/ImRyuma/AnyBake.git#v0.4.0-beta.1
+https://github.com/ImRyuma/AnyBake.git#v0.4.1-beta.1
 ```
 
 Or download `AnyBake-<version>.unitypackage` from the [releases](https://github.com/ImRyuma/AnyBake/releases) and
@@ -229,7 +229,7 @@ baked by each on 2026-12-22 on the same laptop (RTX 4070 Laptop 8 GB, Unity 2022
 | Baker | Time | Lightmaps |
 |---|---|---|
 | **AnyBake 0.4, hardware ray tracing** (256 samples, Open Image Denoise, seam fixing) | **35 s** | 3 |
-| AnyBake, software BVH, same settings (with the fix that follows 0.4.0, which crashes on this scene in that mode) | 57 s | 3 |
+| AnyBake 0.4.1, software BVH, same settings (earlier versions crash on this scene in that mode) | 57 s | 3 |
 | Unity Progressive GPU (256 indirect and 32 direct samples, Auto filtering) | 329 s | 4 |
 | Bakery 1.98 (its defaults: 16 GI samples, Open Image Denoise, seam fixing) | 634 s | 4 |
 
