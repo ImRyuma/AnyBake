@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.2-beta.1 - 2026-12-22
 
 - Light probes with Remove Ringing (on by default) follow Unity's bake more closely: only as much softening as each probe
   needs, instead of the most for all. Gap per axis 3.7% -> 1.1% on average, 25% -> 10% at worst.

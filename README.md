@@ -13,7 +13,7 @@ It runs on NVIDIA, AMD and Intel GPUs. No CUDA, no OptiX, no native plugin. Two 
 The backend is picked automatically and printed in the bake log. To get the hardware backend, set DX12 as the
 first graphics API in *Project Settings > Player > Other Settings* (or start the editor with `-force-d3d12`).
 
-Status: **beta** (0.4.1-beta.1). It bakes real scenes and matches Unity's own baker closely (see *Self-test* below), but
+Status: **beta** (0.4.2-beta.1). It bakes real scenes and matches Unity's own baker closely (see *Self-test* below), but
 expect rough edges: back up your scene before baking, and please report problems in the issues.
 
 ## Install
@@ -21,7 +21,7 @@ expect rough edges: back up your scene before baking, and please report problems
 Unity 2021.3 or newer (tested: 2021.3, 2022.3, 6000.0). In *Window > Package Manager > + > Add package from git URL*, enter:
 
 ```
-https://github.com/ImRyuma/AnyBake.git#v0.4.1-beta.1
+https://github.com/ImRyuma/AnyBake.git#v0.4.2-beta.1
 ```
 
 Or download `AnyBake-<version>.unitypackage` from the [releases](https://github.com/ImRyuma/AnyBake/releases) and
@@ -243,7 +243,8 @@ baked by each on 2026-12-22 on the same laptop (RTX 4070 Laptop 8 GB, Unity 2022
 | Unity Progressive GPU (256 indirect and 32 direct samples, Auto filtering) | 329 s | 4 |
 | Bakery 1.98 (its defaults: 16 GI samples, Open Image Denoise, seam fixing) | 634 s | 4 |
 
-AnyBake's time is the average of two bakes, the others are single bakes. Unity's is on DX11: on DX12 it ran out of video
+AnyBake's times are the average of two bakes, the others are single bakes. AnyBake 0.4.2 takes about 38 s in hardware (it also
+lights from the back of double sided glowing surfaces) and 50 s in software. Unity's is on DX11: on DX12 it ran out of video
 memory here. In an older test of this level it took 216 s on DX12. Bakery used the level's own Bakery lights.
 
 ![Six views of the level baked with Unity, Bakery and AnyBake](Docs~/compare.jpg)
