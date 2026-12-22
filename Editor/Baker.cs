@@ -618,7 +618,7 @@ namespace AnyBake
         {
             var rt = new RenderTexture(size, size, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear)
             { enableRandomWrite = true, filterMode = FilterMode.Point };
-            rt.Create();
+            if (!rt.Create()) { Object.DestroyImmediate(rt); throw new InvalidOperationException("Not enough video memory for " + size + "px lightmaps: use a smaller Lightmap Size."); }
             return rt;
         }
 
@@ -700,7 +700,19 @@ namespace AnyBake
                 filteringMode = LightingSettings.FilterMode.None, directionalityMode = LightmapsMode.NonDirectional,
                 mixedBakeMode = old ? old.mixedBakeMode : Lightmapping.lightingSettingsDefaults.mixedBakeMode }; // probe volumes read it
             try { ownBake = true; Lightmapping.lightingSettings = off; Lightmapping.Bake(); SessionState.SetBool(UnityBakedKey, false); }
-            finally { ownBake = false; Lightmapping.lightingSettings = old; Object.DestroyImmediate(off); }
+            finally
+            {
+                ownBake = false; Lightmapping.lightingSettings = old; Object.DestroyImmediate(off);
+                // Unity bound its placeholder lightmaps: put the last bake back, in case this one is canceled.
+                var stores = All<AnyBakeStorage>();
+                if (stores.Length > 0)
+                {
+                    foreach (var r in All<MeshRenderer>()) r.lightmapIndex = -1;
+                    foreach (var t in All<Terrain>()) t.lightmapIndex = -1;
+                    LightmapSettings.lightmaps = new LightmapData[0];
+                    foreach (var store in stores) store.Apply();
+                }
+            }
         }
 
         // UV0 bounds of each META material's triangles (uvs2: UV0 of the three corners, material index in the 4th's z).
@@ -792,6 +804,7 @@ namespace AnyBake
             AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate);
             var imp = (TextureImporter)AssetImporter.GetAtPath(path);
             string before = EditorJsonUtility.ToJson(imp);
+            imp.maxTextureSize = 8192; // Unity's default would halve 4096 px lightmaps
             set(imp);
             if (EditorJsonUtility.ToJson(imp) != before) imp.SaveAndReimport();
             return AssetDatabase.LoadAssetAtPath<Texture2D>(path);
@@ -811,22 +824,32 @@ namespace AnyBake
             return string.IsNullOrEmpty(scene.path) ? null : Path.GetDirectoryName(scene.path).Replace('\\', '/') + "/" + scene.name + "_AnyBake";
         }
 
+        static void CheckNotPlaying()
+        {
+            if (EditorApplication.isPlayingOrWillChangePlaymode) throw new InvalidOperationException("Leave Play mode first: what it changes in the scene is lost.");
+        }
+
+        static void Unbake(Light l)
+        {
+            l.bakingOutput = new LightBakingOutput { isBaked = false, lightmapBakeType = l.lightmapBakeType, mixedLightingMode = MixedLightingMode.IndirectOnly, occlusionMaskChannel = -1, probeOcclusionLightIndex = -1 };
+        }
+
         // Removes AnyBake's lightmaps from the active scene: the bindings, the storage object and the lightmap folder (to the
         // system trash, so it can be restored). Light probes keep their last values.
         public static void Clear()
         {
+            CheckNotPlaying();
             var scene = EditorSceneManager.GetActiveScene();
-            foreach (var store in All<AnyBakeStorage>())
+            foreach (var store in All<AnyBakeStorage>().Where(x => x.gameObject.scene == scene))
             {
                 foreach (var r in store.renderers) if (r) { r.lightmapIndex = -1; r.lightmapScaleOffset = new Vector4(1, 1, 0, 0); }
                 foreach (var t in store.terrains) if (t) { t.lightmapIndex = -1; t.lightmapScaleOffset = new Vector4(1, 1, 0, 0); }
                 Object.DestroyImmediate(store.gameObject);
             }
             LightmapSettings.lightmaps = new LightmapData[0];
-            foreach (var v in All<AnyBakeVolume>()) v.bakedTexture0 = v.bakedTexture1 = v.bakedTexture2 = null;
-            foreach (var l in All<Light>())
-                if (l.bakingOutput.isBaked)
-                    l.bakingOutput = new LightBakingOutput { isBaked = false, lightmapBakeType = l.lightmapBakeType, mixedLightingMode = MixedLightingMode.IndirectOnly, occlusionMaskChannel = -1, probeOcclusionLightIndex = -1 };
+            foreach (var store in All<AnyBakeStorage>()) store.Apply(); // the other open scenes keep theirs
+            foreach (var v in All<AnyBakeVolume>().Where(x => x.gameObject.scene == scene)) v.bakedTexture0 = v.bakedTexture1 = v.bakedTexture2 = null;
+            foreach (var l in All<Light>()) if (l.gameObject.scene == scene && l.bakingOutput.isBaked) Unbake(l);
             string dir = OutputFolder(scene);
             if (dir != null && AssetDatabase.IsValidFolder(dir)) AssetDatabase.MoveAssetToTrash(dir);
             LastSummary = null;
@@ -855,7 +878,16 @@ namespace AnyBake
         {
             bool probesOnly = probeRequest != null;
             var scene = EditorSceneManager.GetActiveScene();
+            CheckNotPlaying();
             if (string.IsNullOrEmpty(scene.path)) throw new InvalidOperationException("Save the scene before baking.");
+            if (!probesOnly)
+            {
+                if (Lightmapping.isRunning) throw new InvalidOperationException("Unity is baking this scene's lighting: wait for it or cancel it first.");
+                // Files kept read-only by version control: check them out now rather than fail when saving.
+                var files = Directory.Exists(OutputFolder(scene)) ? Directory.GetFiles(OutputFolder(scene)).Select(f => f.Replace('\\', '/')).ToArray() : new string[0];
+                var locked = new List<string>();
+                if (files.Length > 0 && !AssetDatabase.MakeEditable(files, "AnyBake", locked)) throw new InvalidOperationException("The last bake's files cannot be written:\n" + string.Join("\n", locked.Take(5)));
+            }
             SystemCheck.Require(s); // runs the hardware check once per GPU / graphics API / Unity version, throws if this computer cannot bake
             int ProbeDirs = Mathf.Clamp(s.probeDirections, 16, 4096), ProbeSamples = Mathf.Clamp(s.probeSamples, 1, 4096);
             int TexSize = Mathf.ClosestPowerOfTwo(Mathf.Clamp(s.materialTextureSize, 32, 2048));
@@ -997,6 +1029,7 @@ namespace AnyBake
                     foreach (var part in parts[tree.prototypeIndex]) sources.Add((t, part.mesh, place * part.m, part.mats, 0, false, true, part.flags, false));
                 }
             }
+            int shrunk = 0; float shrunkTo = float.MaxValue; Component shrunkMost = null;
             foreach (var src in sources)
             {
                 var mesh = src.mesh;
@@ -1047,17 +1080,26 @@ namespace AnyBake
                 Vector2 ext = Vector2.Max(uvMax - uvMin, Vector2.one * 1e-5f);
                 // Same convention as Unity and Bakery: the whole UV square of an object gets sqrt(area) * texelsPerUnit pixels.
                 float scale = Mathf.Sqrt(area) * s.texelsPerUnit * src.lmScale;
+                float wanted = scale;
                 scale = Mathf.Min(scale, (A - 4) / Mathf.Max(ext.x, ext.y)); // one object, with its border, cannot be larger than a lightmap
+                if (scale < wanted * 0.99f)
+                {
+                    shrunk++;
+                    if (scale / Mathf.Sqrt(area) < shrunkTo) { shrunkTo = scale / Mathf.Sqrt(area); shrunkMost = src.owner; }
+                }
                 List<Vector4> seams;
                 if (!s.fixSeams) seams = new List<Vector4>();
                 else if (!meshSeams.TryGetValue(mesh, out seams)) meshSeams[mesh] = seams = Seams(mesh, luv);
                 receivers.Add(new Receiver { owner = src.owner, unshadowed = src.unshadowed, l2w = l2w, mesh = mesh, scale = scale, uvMin = uvMin, seams = seams,
                     w = Mathf.Clamp(Mathf.CeilToInt(ext.x * scale), 2, A - 4), h = Mathf.Clamp(Mathf.CeilToInt(ext.y * scale), 2, A - 4) });
             }
+            if (shrunk > 0 && !probesOnly) Debug.LogWarning(string.Format("AnyBake: {0} object(s) are bigger than one lightmap and get less detail than asked (most: '{1}', {2:0.#} texels per unit). Raise Lightmap Size or split them.", shrunk, shrunkMost.name, shrunkTo), shrunkMost);
             // A scene lit by probes only still bakes them.
             var probeSetNow = LightmapSettings.lightProbes;
             bool anyProbes = apvBaked || (s.lightProbes && probeSetNow && probeSetNow.count > 0) || All<AnyBakeVolume>().Any(v => v.isActiveAndEnabled);
             if (receivers.Count == 0 && !probesOnly && !anyProbes) throw new InvalidOperationException("Nothing to bake: no active MeshRenderer or Terrain is marked Contribute GI.");
+
+            if (verts.Count == 0) { verts.AddRange(new Vector3[3]); triUVs.AddRange(new Vector4[2]); } // probes only, nothing static: buffers cannot be empty
 
             // Opaque triangles first; alpha-cutout, transparent and Cast Shadows Off ones last: the hardware path only runs its any-hit shader on the second group.
             int cutStart = 0;
@@ -1230,7 +1272,7 @@ namespace AnyBake
             LastDenoiser = "none";
             // Try the editor's Open Image Denoise on a tiny image first, so a missing library falls back before any work is done.
             string oidnError = null;
-            bool useOidn = s.denoise && s.oidn && Oidn.Denoise(new float[8 * 8 * 4], 8, 8, out oidnError);
+            bool useOidn = s.denoise && s.oidn && Oidn.Usable(out oidnError);
             if (oidnError != null) Debug.LogWarning("AnyBake: Open Image Denoise is not usable here (" + oidnError + "), using the built-in filter.");
             GameObject rtGo = null; Mesh rtMesh = null; Material hitMat = null, hitMatCut = null;
             int triCount = verts.Count / 3;
@@ -1327,7 +1369,8 @@ namespace AnyBake
             try
             {
                 triBuf.SetData(tris); uvBuf.SetData(uvs2); lightBuf.SetData(lightData.ToArray());
-                texArray.Create(); cube.Create();
+                if (!texArray.Create()) throw new InvalidOperationException(textures.Count + " material textures of " + TexSize + "px do not fit in video memory: lower Material Texture Size.");
+                cube.Create();
                 var metaRange = MetaRanges(metaMats, uvs2, matData);
                 for (int i = 0; i < textures.Count; i++)
                 {
@@ -1444,17 +1487,17 @@ namespace AnyBake
                 setBuf("_LightCells", cellBuf); setBuf("_LightIds", idBuf); setVec("_LightGrid", lightGrid);
                 setInt("_Bounces", s.bounces);
                 setInt("_Probe", 0);
-                setVec("_GI", new Vector4(Mathf.Max(0, s.indirectIntensity), 1 / Mathf.Max(1, s.albedoBoost), 0, 0));
+                setVec("_GI", new Vector4(Mathf.Max(0, s.indirectIntensity), 1 / Mathf.Max(1, s.albedoBoost), s.samples / Mathf.Ceil(s.samples / 4f), 0));
                 setVec("_AO", new Vector4(s.ambientOcclusion ? Mathf.Max(1e-4f, s.aoMaxDistance) : 0, 0, 0, 0));
 
                 // Runs `total` samples per texel in GPU passes of about 200 ms, timed as they go: Windows resets the GPU (and
                 // the editor crashes) when one pass runs over 2 s, and how long a sample takes depends on the scene.
                 // shortcut: at least one sample per texel per pass, upgrade to tiled dispatches if one sample ever takes seconds.
-                int perPass = 4;
+                int perPass = 1;
                 // Progress: one unit per lightmap, one for all light probes. Cancel throws, and the finally blocks free the GPU;
                 // AnyBake writes nothing before step 8 (only the one-time probe placement may already have run).
                 var probesToBake = LightmapSettings.lightProbes;
-                float units = (probesOnly ? 0 : atlasCount) + (probesOnly || probesToBake && probesToBake.count > 0 ? 1 : 0), unitsDone = 0;
+                float units = (probesOnly ? 0 : atlasCount) + (probesOnly || s.lightProbes && probesToBake && probesToBake.count > 0 ? 1 : 0), unitsDone = 0;
                 string label = "";
                 var traceClock = System.Diagnostics.Stopwatch.StartNew();
                 string loggedLabel = null;
@@ -1469,6 +1512,7 @@ namespace AnyBake
                 };
                 Action<RenderTexture, int, Action<float>> trace = (waitOn, total, at) =>
                 {
+                    perPass = 1; // the next target may cost far more per sample than the last one
                     for (int done = 0; done < total;)
                     {
                         int n = Mathf.Min(perPass, total - done);
@@ -1478,7 +1522,7 @@ namespace AnyBake
                         RenderTexture.active = waitOn; // reading a texel back waits for the GPU
                         sync.ReadPixels(new Rect(0, 0, 1, 1), 0, 0);
                         done += n;
-                        perPass = Mathf.Clamp((int)(200 * n / Math.Max(passClock.Elapsed.TotalMilliseconds, 1)), 1, 64);
+                        perPass = Mathf.Clamp((int)(200 * n / Math.Max(passClock.Elapsed.TotalMilliseconds, 1)), 1, Mathf.Min(64, n * 8));
                         at(done / (float)total);
                     }
                 };
@@ -1526,6 +1570,7 @@ namespace AnyBake
                             cs.Dispatch(k, groups, groups, 1);
                             var swap = src; src = dst; dst = swap;
                         };
+                        cs.SetTexture(cs.FindKernel("Resolve"), "_DirectIn", direct); cs.SetFloat("_Total", s.samples);
                         pass("Resolve");
                         if (s.denoise)
                         {
@@ -1540,7 +1585,8 @@ namespace AnyBake
                                 var pixels = cpu.GetRawTextureData<float>().ToArray();
                                 string error;
                                 oidnDone = Oidn.Denoise(pixels, A, A, out error);
-                                if (!oidnDone) throw new InvalidOperationException("Open Image Denoise failed: " + error);
+                                if (!oidnDone) { Debug.LogWarning("AnyBake: Open Image Denoise failed (" + error + "), using the built-in filter."); useOidn = false; }
+                                else
                                 {
                                     var pin = System.Runtime.InteropServices.GCHandle.Alloc(pixels, System.Runtime.InteropServices.GCHandleType.Pinned);
                                     cpu.LoadRawTextureData(pin.AddrOfPinnedObject(), pixels.Length * 4);
@@ -1814,6 +1860,24 @@ namespace AnyBake
             // 8. Save, import as lightmaps, bind to the scene.
             string outDir = OutputFolder(scene);
             Directory.CreateDirectory(outDir);
+            if (!AssetDatabase.IsValidFolder(outDir)) AssetDatabase.ImportAsset(outDir);
+            // Volumes first: they trace, so they can be canceled, and nothing of the last bake is replaced before that. Each keeps
+            // its own files, which materials may hold.
+            int volumeProbes = 0;
+            string denoiser = LastDenoiser;
+            var volumePaths = new Dictionary<AnyBakeVolume, string>();
+            var volumes = All<AnyBakeVolume>().Where(v => v.isActiveAndEnabled).OrderBy(v => v.name).ToArray();
+            foreach (var v in volumes)
+            {
+                string f = v.bakedTexture0 ? AssetDatabase.GetAssetPath(v.bakedTexture0) : "";
+                if (f.StartsWith(outDir + "/Volume-") && f.EndsWith("-0.asset") && !volumePaths.ContainsValue(f.Substring(0, f.Length - 8))) volumePaths[v] = f.Substring(0, f.Length - 8);
+            }
+            foreach (var v in volumes)
+            {
+                for (int n = 0; !volumePaths.ContainsKey(v); n++) if (!volumePaths.ContainsValue(outDir + "/Volume-" + n)) volumePaths[v] = outDir + "/Volume-" + n;
+                volumeProbes += BakeVolume(s, v, volumePaths[v]);
+            }
+            LastDenoiser = denoiser;
             // A smaller bake than the last one leaves its extra lightmaps and reflection probe textures behind: remove them
             // (in one go: one by one, 52 probe textures took 4 s). The others are overwritten, keeping their GUIDs.
             var reflection = All<ReflectionProbe>().Where(p => !Hdrp && p.isActiveAndEnabled && p.mode == ReflectionProbeMode.Baked).OrderBy(p => p.name).ToArray();
@@ -1862,30 +1926,45 @@ namespace AnyBake
                 dirMaps[i] = ImportTexture(path, imp => { imp.textureType = TextureImporterType.DirectionalLightmap; imp.wrapMode = TextureWrapMode.Clamp; });
             }
 
-            var store = All<AnyBakeStorage>().FirstOrDefault();
-            if (!store) store = new GameObject("AnyBake Storage").AddComponent<AnyBakeStorage>();
-            store.lightmaps = maps;
-            store.directions = dirMaps;
-            store.shadowMasks = masks;
-            var meshes = receivers.Where(r => r.owner is Renderer).ToList();
-            var terrains = receivers.Where(r => r.owner is Terrain).ToList();
-            // Contribute GI renderers left without a lightmap must not keep an index from an earlier bake: it would point at one of these lightmaps.
+            // One storage per open scene, since a scene cannot keep references to another's objects. They share the lightmaps.
             var bound = new HashSet<Component>(receivers.Select(r => r.owner));
+            // Renderers left without a lightmap must not keep an index from an earlier bake: it would point at one of these lightmaps.
             foreach (var src in sources) if (!bound.Contains(src.owner) && src.owner is Renderer) ((Renderer)src.owner).lightmapIndex = -1;
-            store.renderers = meshes.Select(r => (Renderer)r.owner).ToArray();
-            store.indices = meshes.Select(r => r.atlas).ToArray();
-            store.scaleOffsets = meshes.Select(r => r.st).ToArray();
-            store.terrains = terrains.Select(r => (Terrain)r.owner).ToArray();
-            store.terrainIndices = terrains.Select(r => r.atlas).ToArray();
-            store.terrainScaleOffsets = terrains.Select(r => r.st).ToArray();
-            store.settings = JsonUtility.ToJson(s);
+            foreach (var old in All<AnyBakeStorage>()) foreach (var r in old.renderers) if (r && !bound.Contains(r)) r.lightmapIndex = -1;
+            foreach (var l in All<Light>()) if (l.bakingOutput.isBaked && !bakedLights.Contains(l)) Unbake(l); // baked last time, realtime now
+            var bakedScenes = receivers.Select(r => r.owner.gameObject.scene).Concat(bakedLights.Select(l => l.gameObject.scene)).Concat(reflection.Select(p => p.gameObject.scene)).Concat(new[] { scene }).Distinct().ToArray();
+            var stores = new List<AnyBakeStorage>();
+            foreach (var old in All<AnyBakeStorage>()) if (!bakedScenes.Contains(old.gameObject.scene)) { EditorSceneManager.MarkSceneDirty(old.gameObject.scene); Object.DestroyImmediate(old.gameObject); }
             LightmapSettings.lightmaps = new LightmapData[0]; // the bake covers every loaded scene: drop the lightmaps of earlier bakes
-            store.Apply();
-            int volumeProbes = 0;
-            var volumes = All<AnyBakeVolume>().Where(v => v.isActiveAndEnabled).OrderBy(v => v.name).ToArray();
-            for (int i = 0; i < volumes.Length; i++) volumeProbes += BakeVolume(s, volumes[i], outDir + "/Volume-" + i);
-            // Tell Unity what is baked, so it is not also applied in realtime, and which shadowmask channel each light reads.
-            for (int i = 0; i < bakedLights.Count; i++) bakedLights[i].bakingOutput = outputs[i];
+            foreach (var sc in bakedScenes)
+            {
+                var store = All<AnyBakeStorage>().FirstOrDefault(x => x.gameObject.scene == sc);
+                if (!store)
+                {
+                    var go = new GameObject("AnyBake Storage");
+                    UnityEngine.SceneManagement.SceneManager.MoveGameObjectToScene(go, sc);
+                    store = go.AddComponent<AnyBakeStorage>();
+                }
+                store.lightmaps = maps;
+                store.directions = dirMaps;
+                store.shadowMasks = masks;
+                var meshes = receivers.Where(r => r.owner is Renderer && r.owner.gameObject.scene == sc).ToList();
+                var terrains = receivers.Where(r => r.owner is Terrain && r.owner.gameObject.scene == sc).ToList();
+                store.renderers = meshes.Select(r => (Renderer)r.owner).ToArray();
+                store.indices = meshes.Select(r => r.atlas).ToArray();
+                store.scaleOffsets = meshes.Select(r => r.st).ToArray();
+                store.terrains = terrains.Select(r => (Terrain)r.owner).ToArray();
+                store.terrainIndices = terrains.Select(r => r.atlas).ToArray();
+                store.terrainScaleOffsets = terrains.Select(r => r.st).ToArray();
+                // Tells Unity what is baked, so it is not also applied in realtime, and which shadowmask channel each light reads.
+                var own = Enumerable.Range(0, bakedLights.Count).Where(i => bakedLights[i].gameObject.scene == sc).ToArray();
+                store.lights = own.Select(i => bakedLights[i]).ToArray();
+                store.lightOutputs = own.Select(i => outputs[i]).Select(o => new Vector4((int)o.lightmapBakeType, (int)o.mixedLightingMode, o.occlusionMaskChannel, o.probeOcclusionLightIndex)).ToArray();
+                store.settings = JsonUtility.ToJson(s);
+                store.Apply();
+                stores.Add(store);
+                EditorSceneManager.MarkSceneDirty(sc);
+            }
             // Baked reflection probes, rendered with the new lightmaps (and baked lights no longer drawn in realtime), as
             // Unity's Generate Lighting does: shiny surfaces otherwise reflect whatever lighting the probes last saw.
             // HDRP's are baked by HDRP's own probe baking (Lightmapping.BakeReflectionProbe is not HDRP's way) and keep their texture themselves.
@@ -1896,12 +1975,13 @@ namespace AnyBake
                 string path = outDir + "/ReflectionProbe-" + i + ".exr";
                 if (Lightmapping.BakeReflectionProbe(reflection[i], path)) reflectionTex[i] = AssetDatabase.LoadAssetAtPath<Texture>(path);
             }
-            store.lights = bakedLights.ToArray();
-            store.lightOutputs = outputs.Select(o => new Vector4((int)o.lightmapBakeType, (int)o.mixedLightingMode, o.occlusionMaskChannel, o.probeOcclusionLightIndex)).ToArray();
-            store.reflectionProbes = reflection;
-            store.reflectionTextures = reflectionTex;
-            store.Apply();
-            EditorSceneManager.MarkSceneDirty(scene);
+            foreach (var store in stores)
+            {
+                var own = Enumerable.Range(0, reflection.Length).Where(i => reflection[i].gameObject.scene == store.gameObject.scene).ToArray();
+                store.reflectionProbes = own.Select(i => reflection[i]).ToArray();
+                store.reflectionTextures = own.Select(i => reflectionTex[i]).ToArray();
+                store.Apply();
+            }
 
             LastSummary = string.Format("{0} lightmap(s) of {1}px, {2} light probes in {3:0.0}s ({4}, denoiser: {5})",
                 atlasCount, A, probeCount + volumeProbes, clock.Elapsed.TotalSeconds, LastBackend, LastDenoiser);

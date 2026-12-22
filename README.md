@@ -181,8 +181,8 @@ Each one is marked with a `shortcut:` comment in the code.
   falls short).
 - One atlas rectangle per renderer (the bounding box of its lightmap UVs, packed tightly but never rotated), no per-chart repacking.
 - Directional lightmaps fall back to plain lighting on texels where differently oriented faces touch (small objects).
-- Scenes baked separately can be loaded additively; baking several open scenes at once puts them in one bake whose
-  storage lives in one scene.
+- Scenes baked separately can be loaded additively. Baking several open scenes at once gives them shared lightmaps, in
+  the active scene's folder, and one AnyBake Storage each.
 - Assumes a Linear color space project.
 - Hardware ray tracing is DX12 only (no Vulkan RT / Metal yet) and needs Unity 2021.2+.
 

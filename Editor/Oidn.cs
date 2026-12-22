@@ -19,6 +19,14 @@ namespace AnyBake
         [DllImport(Lib)] static extern void oidnExecuteFilter(IntPtr filter);
         [DllImport(Lib)] static extern void oidnReleaseFilter(IntPtr filter);
 
+        // Whether the library loads and runs here (an all black image would not reach it).
+        public static bool Usable(out string error)
+        {
+            var grey = new float[8 * 8 * 4];
+            for (int i = 0; i < grey.Length; i++) grey[i] = 0.5f;
+            return Denoise(grey, 8, 8, out error);
+        }
+
         // Denoises the RGB of an RGBA float image in place with the lightmap filter. False (with a reason) if OIDN is not usable.
         public static bool Denoise(float[] rgba, int width, int height, out string error)
         {

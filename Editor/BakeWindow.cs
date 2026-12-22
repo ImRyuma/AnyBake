@@ -67,7 +67,9 @@ namespace AnyBake
         // What the scene holds, found again when it changes.
         List<ModelImporter> noUv; // models without lightmap UVs
         List<Renderer> tinyEmitters; // emissive objects whose glow Unity's bake would drop
-        int noUvOther, lightmapped = -1, bakedLights;
+        int noUvOther, lightmapped = -1, contributors, bakedLights;
+        Light[] realtime = new Light[0];
+        [SerializeField] string settingsFrom; // the scene the settings were loaded for: a script reload keeps the user's edits
         bool hasStorage;
 
         void OnEnable()
@@ -76,7 +78,7 @@ namespace AnyBake
             mode = (Mode)EditorPrefs.GetInt("AnyBake.Mode", 0);
             EditorApplication.hierarchyChanged += Rescan;
             EditorSceneManager.activeSceneChangedInEditMode += SceneChanged;
-            LoadSceneSettings();
+            if (settingsFrom != EditorSceneManager.GetActiveScene().path) LoadSceneSettings();
         }
         void OnDisable()
         {
@@ -90,21 +92,24 @@ namespace AnyBake
         // A baked scene keeps the settings it was baked with: reopen with them.
         void LoadSceneSettings()
         {
-            foreach (var store in Baker.All<AnyBakeStorage>())
-                if (!string.IsNullOrEmpty(store.settings)) { JsonUtility.FromJsonOverwrite(store.settings, settings); return; }
+            var scene = EditorSceneManager.GetActiveScene();
+            settingsFrom = scene.path;
+            foreach (var store in Baker.All<AnyBakeStorage>().OrderBy(x => x.gameObject.scene == scene ? 0 : 1))
+                if (!string.IsNullOrEmpty(store.settings)) { settings = new BakeSettings(); JsonUtility.FromJsonOverwrite(store.settings, settings); return; }
         }
 
         void Scan()
         {
             noUv = Baker.ModelsWithoutLightmapUVs(out noUvOther);
             tinyEmitters = Baker.TinyEmitters(settings.texelsPerUnit);
-            lightmapped = 0; bakedLights = 0;
+            lightmapped = contributors = bakedLights = 0;
             foreach (var r in Baker.All<MeshRenderer>())
-                if (r.enabled && r.gameObject.activeInHierarchy && r.receiveGI == ReceiveGI.Lightmaps && GameObjectUtility.AreStaticEditorFlagsSet(r.gameObject, StaticEditorFlags.ContributeGI)) lightmapped++;
+                if (r.enabled && r.gameObject.activeInHierarchy && GameObjectUtility.AreStaticEditorFlagsSet(r.gameObject, StaticEditorFlags.ContributeGI)) { contributors++; if (r.receiveGI == ReceiveGI.Lightmaps) lightmapped++; }
             foreach (var t in Baker.All<Terrain>())
-                if (t.enabled && t.gameObject.activeInHierarchy && t.terrainData && GameObjectUtility.AreStaticEditorFlagsSet(t.gameObject, StaticEditorFlags.ContributeGI)) lightmapped++;
+                if (t.enabled && t.gameObject.activeInHierarchy && t.terrainData && GameObjectUtility.AreStaticEditorFlagsSet(t.gameObject, StaticEditorFlags.ContributeGI)) { contributors++; lightmapped++; }
             foreach (var l in Baker.All<Light>())
                 if (l.isActiveAndEnabled && l.lightmapBakeType != LightmapBakeType.Realtime) bakedLights++;
+            realtime = Baker.All<Light>().Where(l => l.isActiveAndEnabled && l.lightmapBakeType == LightmapBakeType.Realtime).ToArray();
             hasStorage = Baker.All<AnyBakeStorage>().Length > 0;
         }
 
@@ -120,13 +125,18 @@ namespace AnyBake
                 EditorGUILayout.HelpBox("Save the scene first: lightmaps are stored next to it.", MessageType.Warning);
                 if (GUILayout.Button("Save Scene")) { EditorSceneManager.SaveScene(scene); Rescan(); GUIUtility.ExitGUI(); }
             }
-            if (lightmapped == 0)
+            if (contributors == 0)
                 EditorGUILayout.HelpBox("Nothing to bake: mark the objects that should get lightmaps as Static (Contribute GI), with Receive Global Illumination set to Lightmaps.", MessageType.Warning);
             bool sky = RenderSettings.ambientMode == AmbientMode.Skybox ? RenderSettings.skybox != null
                 : RenderSettings.ambientMode == AmbientMode.Trilight ? RenderSettings.ambientSkyColor.maxColorComponent > 0 || RenderSettings.ambientEquatorColor.maxColorComponent > 0 || RenderSettings.ambientGroundColor.maxColorComponent > 0
                 : RenderSettings.ambientLight.maxColorComponent > 0;
             if (lightmapped > 0 && bakedLights == 0 && !sky)
                 EditorGUILayout.HelpBox("No light to bake: set lights to Baked or Mixed (Realtime lights are not baked). Emissive materials still bake if their Global Illumination is set to Baked.", MessageType.Info);
+            else if (contributors > 0 && bakedLights == 0 && realtime.Length > 0)
+            {
+                EditorGUILayout.HelpBox(realtime.Length + " light(s) are Realtime and will not be baked: set their Mode to Baked or Mixed.", MessageType.Info);
+                if (GUILayout.Button("Select Them")) Selection.objects = realtime.Where(l => l).Select(l => (UnityEngine.Object)l.gameObject).ToArray();
+            }
             LightingSettings ls;
             if (Lightmapping.TryGetLightingSettings(out ls) && ls.autoGenerate)
             {
@@ -256,7 +266,9 @@ namespace AnyBake
                 string memory = SystemCheck.MemoryProblem(settings);
                 if (memory != null) { EditorGUILayout.Space(4); EditorGUILayout.HelpBox(memory, MessageType.Warning); }
                 EditorGUILayout.Space(10);
-                bool canBake = memory == null && lightmapped != 0 && (!SystemCheck.Done || SystemCheck.Passed); // not checked yet: Bake runs the check first
+                if (EditorApplication.isPlayingOrWillChangePlaymode) EditorGUILayout.HelpBox("Leave Play mode to bake.", MessageType.Info);
+                bool idle = !EditorApplication.isPlayingOrWillChangePlaymode && !Lightmapping.isRunning;
+                bool canBake = idle && contributors != 0 && (!SystemCheck.Done || SystemCheck.Passed); // not checked yet: Bake runs the check first
                 using (new EditorGUILayout.HorizontalScope())
                 {
                     using (new EditorGUI.DisabledScope(!canBake))
@@ -277,7 +289,7 @@ namespace AnyBake
                         Rescan();
                         GUIUtility.ExitGUI(); // the bake took long and changed the scene: start a fresh frame
                     }
-                    using (new EditorGUI.DisabledScope(!hasStorage))
+                    using (new EditorGUI.DisabledScope(!hasStorage || !idle))
                     if (GUILayout.Button(new GUIContent("Clear", "Removes AnyBake's lightmaps from this scene. The lightmap folder goes to the system trash."), GUILayout.Height(32), GUILayout.Width(70))
                         && EditorUtility.DisplayDialog("AnyBake", "Remove the baked lightmaps from this scene? The lightmap folder goes to the system trash.", "Clear", "Cancel"))
                     {

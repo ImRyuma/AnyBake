@@ -19,12 +19,14 @@ float _Total;     // samples per texel
 [numthreads(8, 8, 1)]
 void Bake(uint3 id : SV_DispatchThreadID) { BakeTexel(id.xy); }
 
-// (sum, count) -> (mean, coverage)
+// (sum, count) -> (mean, coverage). Texels Combine drops (inside geometry, black) are left out here already: the denoiser would
+// spread their darkness to the texels next to them.
 [numthreads(8, 8, 1)]
 void Resolve(uint3 id : SV_DispatchThreadID)
 {
     float4 c = _Src[id.xy];
-    _Dst[id.xy] = c.a > 0 ? float4(c.rgb / c.a, 1) : float4(0, 0, 0, 0);
+    bool valid = c.a > 0 && _DirectIn[id.xy].a <= 0.5 * _Total;
+    _Dst[id.xy] = valid ? float4(c.rgb / c.a, 1) : float4(0, 0, 0, 0);
 }
 
 // Edge-avoiding a-trous filter on bounced light (direct light stays sharp): only texels on the same surface (close position, same normal) are averaged. Run with _Step = 1, 2, 4.
@@ -67,7 +69,7 @@ void Combine(uint3 id : SV_DispatchThreadID)
     // Texels that mostly see back faces sit inside or behind geometry: drop them, Dilate fills them from valid neighbors.
     bool valid = _Pos[id.xy].w != 0 && d.a <= 0.5 * _Total;
     // Ambient occlusion: the open share of the surroundings, raised to each contribution (Unity's exponents).
-    float open = _AOApply.x > 0 ? saturate(1 - _OccIn[id.xy].r / _Total) : 1;
+    float open = _AOApply.x > 0 ? max(1 - _OccIn[id.xy].r / _Total, 1e-6) : 1; // never 0: pow(0, 0) is not a number on some GPUs
     float3 lit = c.rgb * pow(open, _AOApply.y) + d.rgb / _Total * pow(open, _AOApply.z);
     _Dst[id.xy] = valid ? float4(lit, 1) : float4(0, 0, 0, 0);
 }

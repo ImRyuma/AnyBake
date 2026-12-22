@@ -31,7 +31,17 @@ namespace AnyBake
         public static readonly List<AnyBakeVolume> active = new List<AnyBakeVolume>();
 
         void OnEnable() { active.Add(this); Apply(); }
-        void OnDisable() { active.Remove(this); }
+        void OnDisable()
+        {
+            active.Remove(this);
+            foreach (var r in AnyBakeVolumeReceiver.active) r.Bind();
+            if (!isGlobal || !bakedTexture0) return;
+            // Another global volume takes over, else none is bound any more.
+            var other = active.FindLast(v => v.isGlobal && v.bakedTexture0);
+            if (other) { other.Apply(); return; }
+            foreach (var name in new[] { "_Volume0", "_Volume1", "_Volume2" }) Shader.SetGlobalTexture(name, null);
+            Shader.SetGlobalVector("_GlobalVolumeInvSize", Vector4.zero);
+        }
 
         // Binds a renderer to this local volume, keeping the other values of its property block.
         public void Bind(Renderer r)
@@ -68,7 +78,12 @@ namespace AnyBake
             var all = FindObjectsOfType<Renderer>();
 #endif
             foreach (var r in all)
-                if (b.Contains(r.bounds.center)) Bind(r);
+            {
+                // An object with a receiver binds itself: it must know what it had before to leave the volume again.
+                var receiver = r.GetComponentInParent<AnyBakeVolumeReceiver>();
+                if (b.Contains(r.bounds.center) && !(receiver && receiver.enabled)) Bind(r);
+            }
+            foreach (var r in AnyBakeVolumeReceiver.active) r.Bind(true);
         }
 
         void OnDrawGizmosSelected()
