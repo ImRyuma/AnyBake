@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Faster end of the bake: seams are solved on one thread per color channel, lightmaps are encoded in parallel. HordeVR
+  (3 lightmaps of 2048 px): seams 4.3 s -> 1.3 s, encoding 2.9 s -> 1.3 s, same image.
 - Faster with many lights: every point only looks at the lights whose range reaches it, through a grid of light lists.
   Same image. HordeVR (265 lights): tracing the lightmaps 33.6 s -> 8.6 s, the light probes 3.9 s -> 0.8 s.
 - Renderers and terrains with Cast Shadows Off no longer shadow lights, and renderers with Receive Shadows off take

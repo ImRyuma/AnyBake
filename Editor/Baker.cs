@@ -344,18 +344,20 @@ namespace AnyBake
             }
             if (rowVar.Count == 0) return;
 
-            // Conjugate gradient on (S'S + Keep I) x = Keep x0, S the seam samples; one channel at a time.
+            // Conjugate gradient on (S'S + Keep I) x = Keep x0, S the seam samples; one thread per channel.
             int nv = texels.Count, nr = rowVar.Count / 8;
-            var x = new float[nv]; var x0 = new float[nv]; var res = new float[nv]; var dir = new float[nv]; var mdir = new float[nv];
-            var row = new float[nr];
-            Action<float[], float[]> apply = (src, dst) => // dst = (S'S + Keep I) src
+            int[] vars = rowVar.ToArray(); float[] weights = rowW.ToArray(); // lists are several times slower to index
+            var solved = new float[3][];
+            System.Threading.Tasks.Parallel.For(0, 3, c =>
             {
-                for (int k = 0; k < nr; k++) { float v = 0; for (int q = 0; q < 8; q++) v += rowW[k * 8 + q] * src[rowVar[k * 8 + q]]; row[k] = v; }
-                for (int v = 0; v < nv; v++) dst[v] = Keep * src[v];
-                for (int k = 0; k < nr; k++) for (int q = 0; q < 8; q++) dst[rowVar[k * 8 + q]] += rowW[k * 8 + q] * row[k];
-            };
-            for (int c = 0; c < 3; c++)
-            {
+                var x = new float[nv]; var x0 = new float[nv]; var res = new float[nv]; var dir = new float[nv]; var mdir = new float[nv];
+                var row = new float[nr];
+                Action<float[], float[]> apply = (src, dst) => // dst = (S'S + Keep I) src
+                {
+                    for (int k = 0; k < nr; k++) { float v = 0; for (int q = k * 8; q < k * 8 + 8; q++) v += weights[q] * src[vars[q]]; row[k] = v; }
+                    for (int v = 0; v < nv; v++) dst[v] = Keep * src[v];
+                    for (int k = 0; k < nr; k++) for (int q = k * 8; q < k * 8 + 8; q++) dst[vars[q]] += weights[q] * row[k];
+                };
                 for (int v = 0; v < nv; v++) x[v] = x0[v] = px[texels[v]][c];
                 apply(x, mdir);
                 double rr = 0;
@@ -370,8 +372,9 @@ namespace AnyBake
                     float beta = (float)(rr2 / rr); rr = rr2;
                     for (int v = 0; v < nv; v++) dir[v] = res[v] + beta * dir[v];
                 }
-                for (int v = 0; v < nv; v++) { var col = px[texels[v]]; col[c] = Mathf.Max(0, x[v]); px[texels[v]] = col; }
-            }
+                solved[c] = x;
+            });
+            for (int v = 0; v < nv; v++) for (int c = 0; c < 3; c++) px[texels[v]][c] = Mathf.Max(0, solved[c][v]);
         }
 
         // Unity 2023.1 renamed the scene searches; the old names are deprecated in Unity 6.
@@ -1829,13 +1832,16 @@ namespace AnyBake
             var maps = new Texture2D[atlasCount];
             var dirMaps = new Texture2D[s.directional ? atlasCount : 0];
             var masks = new Texture2D[useMask ? atlasCount : 0];
+            var exr = new byte[atlasCount][];
+            System.Threading.Tasks.Parallel.For(0, atlasCount, i => exr[i] = ImageConversion.EncodeArrayToEXR(rawPx[i], UnityEngine.Experimental.Rendering.GraphicsFormat.R32G32B32A32_SFloat, (uint)A, (uint)A, 0, Texture2D.EXRFlags.CompressZIP));
             for (int i = 0; i < atlasCount; i++)
             {
                 string path = outDir + "/Lightmap-" + i + ".exr";
                 raw[i] = new Texture2D(A, A, TextureFormat.RGBAFloat, false, true);
                 raw[i].SetPixels(rawPx[i]);
                 rawPx[i] = null;
-                File.WriteAllBytes(path, raw[i].EncodeToEXR(Texture2D.EXRFlags.CompressZIP));
+                File.WriteAllBytes(path, exr[i]);
+                exr[i] = null;
                 maps[i] = ImportTexture(path, imp =>
                 {
                     imp.textureType = TextureImporterType.Lightmap;
