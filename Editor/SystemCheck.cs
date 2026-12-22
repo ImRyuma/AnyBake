@@ -215,7 +215,7 @@ namespace AnyBake
                 setTex("_Tex", tex); setTex("_SkyCube", cube); setTex("_Pos", pos); setTex("_Nrm", nrm);
                 setTex("_Accum", accum); setTex("_Direct", direct); setTex("_DirAcc", dirAcc); setTex("_Mask", mask); setTex("_Occ", mask); // _Occ: not written with _AO.x = 0
                 setVec("_SkyTop", Vector4.zero); setVec("_SkyMid", Vector4.zero); setVec("_SkyBot", Vector4.zero); setVec("_GI", new Vector4(1, 1, 4, 0)); setVec("_AO", Vector4.zero);
-                setInt("_UseSkyCube", 0); setInt("_Bounces", 0); setInt("_Probe", 0); setInt("_Samples", 4);
+                setInt("_OriginX", 0); setInt("_OriginY", 0); setInt("_UseSkyCube", 0); setInt("_Bounces", 0); setInt("_Probe", 0); setInt("_Samples", 4);
                 dispatch();
 
                 var read = points();

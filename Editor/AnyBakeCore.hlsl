@@ -43,6 +43,7 @@ static uint gGroup;                  // LOD group of the lower LOD the current r
 static float4 gMask;                 // Direct() adds the visibility of shadowmask lights here
 TextureCube<float4> _SkyCube;
 int _Samples, _Bounces;
+int _OriginX, _OriginY; // first texel of the tile this pass covers
 int _Probe; // above 0: texels are light probe samples, see BakeTexel; the number of directions a probe looks in
 float4 _SkyTop, _SkyMid, _SkyBot; // gradient sky; _SkyTop.a = the skybox's Intensity Multiplier
 int _UseSkyCube;
@@ -475,6 +476,7 @@ float3 Emitted(float3 p, float3 n, inout uint rng, out float3 L)
 
 void BakeTexel(uint2 id)
 {
+    id += uint2(_OriginX, _OriginY);
     float4 P = _Pos[id];
     float4 Nw = _Nrm[id];
     float3 N = Nw.xyz;
