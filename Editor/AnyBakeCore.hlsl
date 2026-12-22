@@ -9,7 +9,7 @@ struct Tri { float4 v0, e1, e2; };
 // u, v: local x, y over the half size, u.w, v.w: minus the origin's coordinate on each, flags.y: the origin along dir, dir.w: range).
 // dir: forward + cos(outer) for spots, forward + area for rectangles and discs. flags.x: 1 = bake direct light (2: Subtractive), flags.y: cos(inner).
 // u, v: rectangle half-extent axes (disc: radius axes). Other lights: u.w = shadow softness. ind: color for bounced light (Indirect Multiplier),
-// ind.w: shadowmask channel of a mixed light (-1: none).
+// ind.w: shadowmask channel of a mixed light (-1: none). flags.z: 1 = casts shadows, + 2 x (number of its cookie, from 1).
 struct Light { float4 pos, color, dir, flags, u, v, ind; };
 
 #ifdef ANYBAKE_RT
@@ -20,6 +20,12 @@ StructuredBuffer<Node> _Nodes;
 #endif
 StructuredBuffer<Tri> _Tris;
 StructuredBuffer<Light> _Lights;
+// Light cookies. x, y: the light's local axes, scaled so that they give -1..1 across the cookie (directional and box lights: of the
+// position, w: offset; spots and pyramids: of the direction over its part along the axis; point lights: of the direction).
+// tex.x: first slice in _CookieTex (point lights: of 6 cube faces), tex.y: 1 = the cookie repeats, tex.z: 1 = it has an alpha channel.
+struct CookieAxes { float4 x, y, tex; };
+StructuredBuffer<CookieAxes> _Cookies;
+Texture2DArray<float4> _CookieTex;
 // Lights by place. _LightIds holds lists: a length, then that many light numbers. The list at 0 is tested everywhere; a hash
 // table of cubic cells (xyz: cell, w: where its list starts, 0: empty slot) gives the lights whose range reaches each cell.
 StructuredBuffer<int4> _LightCells;
@@ -264,6 +270,38 @@ uint LightList(float3 p)
     return 0;
 }
 
+// The part of light l its cookie lets through towards p, which sees the light in direction L, dist away. As in Unity's bake: the
+// cookie's alpha, or its color when it has no alpha channel.
+float3 Cookie(Light l, float3 p, float3 L, float dist)
+{
+    CookieAxes k = _Cookies[(uint)l.flags.z / 2 - 1];
+    float2 q;
+    float slice = k.tex.x;
+    if (l.pos.w > 2) // area lights: the cookie is on the emitter, as seen from in front of it
+    {
+        float3 v = p + L * dist - l.pos.xyz;
+        q = float2(-dot(v, l.u.xyz) / dot(l.u.xyz, l.u.xyz), dot(v, l.v.xyz) / dot(l.v.xyz, l.v.xyz));
+    }
+    else if (l.pos.w == 1)
+    {
+        float3 d = float3(dot(-L, k.x.xyz), dot(-L, k.y.xyz), dot(-L, l.dir.xyz)), a = abs(d); // Unity's cube face layout
+        if (a.x >= a.y && a.x >= a.z) { slice += d.x > 0 ? 0 : 1; q = float2(d.x > 0 ? -d.z : d.z, -d.y) / a.x; }
+        else if (a.y >= a.z) { slice += d.y > 0 ? 2 : 3; q = float2(d.x, d.y > 0 ? d.z : -d.z) / a.y; }
+        else { slice += d.z > 0 ? 4 : 5; q = float2(d.z > 0 ? d.x : -d.x, -d.y) / a.z; }
+    }
+    else if (l.pos.w > 0) q = float2(dot(-L, k.x.xyz), dot(-L, k.y.xyz)) / max(dot(-L, l.dir.xyz), 1e-6);
+    else q = float2(dot(p, k.x.xyz) + k.x.w, dot(p, k.y.xyz) + k.y.w);
+    if (k.tex.y == 0)
+    {
+        if (l.pos.w == 0 && any(abs(q) > 1)) return 1; // as in Unity's bake, the sun is whole outside a cookie that does not repeat
+        float w, h, n;
+        _CookieTex.GetDimensions(w, h, n);
+        q = clamp(q, 1 / w - 1, 1 - 1 / w); // the sampler repeats: stay half a pixel inside
+    }
+    float4 c = _CookieTex.SampleLevel(sampler_linear_repeat, float3(q * 0.5 + 0.5, slice), 0);
+    return k.tex.z > 0 ? c.a : c.rgb;
+}
+
 // one: the only light to take, -1 for all of them.
 // unshadowed: a texel of a renderer with Receive Shadows off. As in Unity's bake, only its own direct light ignores shadows,
 // not the light it bounces.
@@ -285,6 +323,7 @@ float3 Direct(float3 p, float3 n, bool first, bool unshadowed, int one, inout ui
         // stands in for the light, which gives soft shadow edges.
         float3 L = l.pos.xyz, c = first ? l.color.rgb : l.ind.rgb;
         float dist = MISS;
+        uint fz = (uint)l.flags.z;
         if (l.pos.w > 2)
         {
             // As in Unity's bake: no falloff to the range, a hard cut where the centre is farther than color.w (range + half diagonal).
@@ -341,6 +380,12 @@ float3 Direct(float3 p, float3 n, bool first, bool unshadowed, int one, inout ui
                     float cl = dot(-L, l.dir.xyz);
                     if (cl <= 0 || abs(dot(-L, l.u.xyz)) > cl || abs(dot(-L, l.v.xyz)) > cl) continue;
                 }
+                else if (l.flags.w > 0 && fz > 1) // built-in pipeline: a cookie takes the place of the cone, its whole square is lit
+                {
+                    CookieAxes k = _Cookies[fz / 2 - 1];
+                    float cl = dot(-L, l.dir.xyz);
+                    if (cl <= 0 || abs(dot(-L, k.x.xyz)) > cl || abs(dot(-L, k.y.xyz)) > cl) continue;
+                }
                 else if (l.flags.w > 0)
                 {
                     // Built-in pipeline: a curve over the angle from the axis as a fraction of the half angle, the same for any
@@ -368,18 +413,19 @@ float3 Direct(float3 p, float3 n, bool first, bool unshadowed, int one, inout ui
         else if (l.u.w > 0) L = normalize(L + l.u.w * Sphere(rng));
         float ndl = dot(n, L);
         if (ndl <= 0) continue;
+        [branch] if (fz > 1 && !maskOnly) c *= Cookie(l, p, L, dist);
         if (!first)
         {
             float rw = Lum(c) * ndl;
             if (rw <= 0) continue;
             rW += rw;
-            if (Rnd(rng) * rW < rw) { rC = c * ndl / rw; rL = L; rT = l.pos.w > 2 ? dist * 0.999 : dist; rS = l.flags.z; }
+            if (Rnd(rng) * rW < rw) { rC = c * ndl / rw; rL = L; rT = l.pos.w > 2 ? dist * 0.999 : dist; rS = fz & 1; }
             continue;
         }
         if (!any(c != 0)) continue; // outside a spot's cone: no light, and no shadowmask, as in Unity's bake
         float t = l.pos.w > 2 ? dist * 0.999 : dist; // a lamp's own mesh may lie in the area light's plane
         float2 unused;
-        if (l.flags.z == 0 || unshadowed || Hit(p, L, t, LIGHT_RAY, unused) < 0) // flags.z: light casts shadows
+        if ((fz & 1) == 0 || unshadowed || Hit(p, L, t, LIGHT_RAY, unused) < 0) // flags.z: light casts shadows
         {
             if (maskOnly) { gMask += float4(l.ind.w == 0, l.ind.w == 1, l.ind.w == 2, l.ind.w == 3); continue; } // no dynamic index: FXC cannot unroll it
             // A probe takes the light itself, not its cosine to the axis: it is placed by direction later. Surfaces its rays

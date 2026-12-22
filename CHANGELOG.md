@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Light cookies are baked: directional, spot, point and area lights, with the size and texture the render pipeline gives
+  Unity's bake. They follow the project's "Enable baked cookies support" editor setting. They were ignored.
 - Less noise at the same speed: the first bounce of a texel, its ambient occlusion rays and each probe direction use an
   evenly spread sequence (Owen-scrambled Sobol) instead of random numbers. At 256
   samples, the error of bounced light drops 19% in a room and 49% outdoors. Probe rays cover the whole sphere: small
