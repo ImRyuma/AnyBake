@@ -37,7 +37,8 @@ Or put the source folder in your project's `Packages/` folder, or add it with *A
    backend, about 0.1 s). A failed check blocks baking and says why; a hardware ray tracing test that fails only
    switches to software ray tracing. The check runs again by itself when the GPU, graphics API or Unity version
    changes; **Re-run** runs it on demand (after a driver update, say).
-4. Press **Bake**. A progress bar shows the lightmap being baked and the time left; **Cancel** stops the bake;
+4. Press **Bake**. The scene is saved at the end (AnyBake asks first if it had unsaved changes). A progress bar shows the
+   lightmap being baked and the time left; **Cancel** stops the bake;
    AnyBake writes nothing until the very end, so the previous lightmaps stay. **Clear** removes the baked lighting
    from the scene (the lightmap folder goes to the system trash).
 
@@ -52,8 +53,8 @@ The window has three modes, picked at the top (the choice is remembered):
   probe sampling and the size material textures are sampled at, and a reset to defaults.
 
 Above the settings the window lists what the scene holds and what would spoil the bake, each with its fix: an unsaved
-scene (**Save Scene**), nothing marked to bake, no light to bake, lights left in Realtime mode, Unity's Auto Generate lighting being on (it would
-replace AnyBake's lightmaps: **Turn Off Auto Generate**), and models without lightmap UVs (**Generate Lightmap UVs**).
+scene (**Save Scene**), nothing marked to bake, no light to bake, lights left in Realtime mode, Unity's Auto Generate lighting being on, or Bake On
+Scene Load in Unity 6 (they would replace AnyBake's lightmaps: a button turns them off), and models without lightmap UVs (**Generate Lightmap UVs**).
 
 Lightmaps are written next to the scene in `<SceneName>_AnyBake/` (**Show Lightmaps** finds them). An `AnyBake Storage`
 object is added to the scene; it re-applies the lightmaps on load and keeps the settings they were baked with, which the

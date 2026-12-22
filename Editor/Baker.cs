@@ -678,6 +678,20 @@ namespace AnyBake
             return new Vector4(grid ? 1 / size : 0, slots - 1, 0, 0);
         }
 
+        // Whether Unity 6 will bake the active scene when it opens, which drops AnyBake's lightmaps: only its own lighting data in the
+        // project stops it (without any, lightingDataAsset still returns something).
+        internal static bool BakesOnLoad
+        {
+            get
+            {
+#if UNITY_6000_0_OR_NEWER
+                return Lightmapping.bakeOnSceneLoad == Lightmapping.BakeOnSceneLoadMode.IfMissingLightingData && !AssetDatabase.GetAssetPath(Lightmapping.lightingDataAsset).StartsWith("Assets/");
+#else
+                return false;
+#endif
+            }
+        }
+
         // The brightest lightmap value the platform's Lightmap Encoding keeps in a Linear project: 2 (Low, dLDR) or 5 (Normal,
         // RGBM) before the gamma of 2.2, no limit for High. The setting has no public API.
         internal static float EncodingLimit(BuildTarget target)
@@ -977,7 +991,7 @@ namespace AnyBake
             finally { direct = probeDirect; validity = probeValidity; probeRequest = null; probeResult = probeDirect = null; probeValidity = null; }
         }
 
-        public static Texture2D[] Bake(BakeSettings s)
+        public static Texture2D[] Bake(BakeSettings s, bool keepRaw = true)
         {
             bool probesOnly = probeRequest != null;
             var scene = EditorSceneManager.GetActiveScene();
@@ -2111,7 +2125,7 @@ namespace AnyBake
             }
             var failed = new List<string>();
             if (stale.Count > 0) AssetDatabase.DeleteAssets(stale.ToArray(), failed);
-            var raw = new Texture2D[atlasCount];
+            var raw = new Texture2D[keepRaw ? atlasCount : 0];
             var maps = new Texture2D[atlasCount];
             var dirMaps = new Texture2D[s.directional ? atlasCount : 0];
             var masks = new Texture2D[useMask ? atlasCount : 0];
@@ -2126,8 +2140,11 @@ namespace AnyBake
             for (int i = 0; i < atlasCount; i++)
             {
                 string path = outDir + "/Lightmap-" + i + ".exr";
-                raw[i] = new Texture2D(A, A, TextureFormat.RGBAFloat, false, true);
-                raw[i].SetPixels(rawPx[i]);
+                if (keepRaw)
+                {
+                    raw[i] = new Texture2D(A, A, TextureFormat.RGBAFloat, false, true);
+                    raw[i].SetPixels(rawPx[i]);
+                }
                 rawPx[i] = null;
                 File.WriteAllBytes(path, exr[i]);
                 exr[i] = null;
@@ -2208,6 +2225,7 @@ namespace AnyBake
                 store.Apply();
             }
 
+            if (BakesOnLoad) Debug.LogWarning("AnyBake: Unity is set to bake this scene when it opens and will drop these lightmaps. Turn it off in the AnyBake window, or set Lightmapping.bakeOnSceneLoad to Never.");
             LastSummary = string.Format("{0} lightmap(s) of {1}px, {2} light probes in {3:0.0}s ({4}, denoiser: {5})",
                 atlasCount, A, probeCount + volumeProbes, clock.Elapsed.TotalSeconds, LastBackend, LastDenoiser);
             Debug.Log(string.Format("AnyBake: {0} triangles ({11} alpha cutout), {1} renderers, {2} lightmap(s) of {3}px, {10} light probes ({12} inside geometry, filled from neighbours), {4} samples, {5} bounces in {6:0.00}s on {7} ({8}, denoiser: {9})",
