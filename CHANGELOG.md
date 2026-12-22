@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Renderers and terrains with Cast Shadows Off no longer shadow lights, and renderers with Receive Shadows off take
+  no shadows from them, in lightmaps and shadowmasks, as in Unity's bake. Both settings were ignored.
+- Submeshes past the end of a renderer's material list (or any, with an empty list) are not drawn, so they no longer
+  block light; in Unity 6 the same goes for empty material slots. They took the last material and blocked it.
+- Holes of glowing alpha-cutout materials no longer glow, and transparent ones glow by their alpha. Next to a
+  half-cut panel the floor got 0.33 instead of Unity's 0.096; now 0.094.
+- The skybox's Intensity Multiplier scales the sky's gamma-space color, as in Unity's bake: at 2 the sky lights 4.5
+  times more, not 2. Scenes with a multiplier other than 1 bake brighter or darker than before.
+- Scenes without a Lighting Settings asset use Unity's default Lighting Mode (Shadowmask), not Baked Indirect.
 - HDRP (Unity 6): pyramid and box spot lights are baked. They were skipped. Pyramid within 0.5% of Unity's bake on a
   floor; box identical inside its rectangle.
 - HDRP: baked reflection and planar probes are rendered after the lightmaps too, through HDRP's own probe baking.

@@ -13,7 +13,7 @@ Shader "Hidden/AnyBake/UVRaster"
             #include "UnityCG.cginc"
 
             float4 _ST;
-            float _UseUV0;
+            float _UseUV0, _Unshadowed;
 
             struct v2f { float4 pos : SV_POSITION; float3 wp : TEXCOORD0; float3 wn : TEXCOORD1; };
             struct fo { float4 p : SV_Target0; float4 n : SV_Target1; };
@@ -35,7 +35,7 @@ Shader "Hidden/AnyBake/UVRaster"
             {
                 fo o;
                 o.p = float4(i.wp, 1); // w = coverage
-                o.n = float4(i.wn, 0);
+                o.n = float4(i.wn, _Unshadowed); // w: 1 with Receive Shadows off
                 return o;
             }
             ENDCG
