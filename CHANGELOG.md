@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- Cancel is safe at every step: volumes are traced before anything of the last bake is replaced, Cancel during Adaptive
+  Probe Volumes stops the bake, and the last lightmaps come back if Unity's probe placement had already run.
+- Several open scenes: each gets its own AnyBake Storage, since a scene cannot keep references to another's objects
+  (bindings were lost on save), and Clear only touches the active one.
+- A GPU pass could run for seconds, and Windows reset the GPU, when a nearly empty lightmap was followed by a full one:
+  each lightmap now starts with a short pass. The result no longer depends on how fast the GPU is.
+- Contact shadows far from the origin: rays started up to 30 cm off the surface at 3 km, now 1.2 cm.
+- Texels inside walls no longer darken the floor next to them through the denoiser. Rays that hit the back of a Double
+  Sided GI material no longer make a texel or probe count as buried.
+- Ambient occlusion: fully enclosed texels could bake as invalid numbers. Area lights lying in their lamp mesh's plane
+  were partly blocked by it. Light probes behind glass got all or nothing of a hard-shadow light.
+- 4096 px lightmaps were imported at 2048. Open Image Denoise is really tested before use: if it is missing, the built-in
+  filter takes over instead of failing.
+- A light changed from Baked to Realtime stayed dark after a re-bake. Unloading one copy of a scene took away the
+  lightmaps of the other.
+- AnyBake Volumes: objects that started inside a local volume never let go of it; disabling a volume now unbinds it. Each
+  volume keeps its own files when others are added or renamed.
+- Bake and Clear refuse to run in Play mode. The window keeps edited settings across script reloads, bakes scenes lit
+  by probes only, points out Realtime lights, and warns about low video memory instead of refusing. Objects bigger than
+  one lightmap, and files locked by version control, are reported.
 - Faster end of the bake: seams are solved on one thread per color channel, lightmaps are encoded in parallel. HordeVR
   (3 lightmaps of 2048 px): seams 4.3 s -> 1.3 s, encoding 2.9 s -> 1.3 s, same image.
 - Faster with many lights: every point only looks at the lights whose range reaches it, through a grid of light lists.

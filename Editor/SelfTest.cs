@@ -237,6 +237,18 @@ namespace AnyBake
                             group.probePositions = placed;
                         }
                     }
+                    // Baked last time, Realtime now: a re-bake must let the light shine again. Two storages can share lightmaps.
+                    if (!hw)
+                    {
+                        light.lightmapBakeType = LightmapBakeType.Realtime;
+                        Baker.Bake(s);
+                        Check(!light.bakingOutput.isBaked, "a light made Realtime since the last bake is no longer marked baked");
+                        light.lightmapBakeType = LightmapBakeType.Baked;
+                        Baker.Bake(s);
+                        var twin = UnityEngine.Object.Instantiate(UnityEngine.Object.FindObjectOfType<AnyBakeStorage>());
+                        UnityEngine.Object.DestroyImmediate(twin.gameObject);
+                        Check(LightmapSettings.lightmaps.Length == 1 && LightmapSettings.lightmaps[0].lightmapColor, "unloading a copy of a scene leaves the lightmaps the other copy uses");
+                    }
                     // Soft shadows: a 20 degree shadow angle must blur the edge of the cube's shadow (hard, this spot is fully lit).
                     light.shadowAngle = 20; s.samples = 256;
                     float edge = at(Baker.Bake(s), 2.4f, 2);
@@ -554,9 +566,15 @@ namespace AnyBake
                     var noisyMaps = Baker.Bake(s);
                     float noisy = rough(noisyMaps, directOnly), energy = total(noisyMaps, directOnly, false), energyFar = total(noisyMaps, directOnly, true);
                     // Unbiased: few samples must give the same total bounced light as many samples, only noisier.
-                    s.samples = 1024;
-                    float reference = total(Baker.Bake(s), directOnly, false);
-                    Check(Mathf.Abs(energy / reference - 1) < 0.03f, "16 samples carry the same bounced light as 1024 (x" + energy / reference + ")");
+                    // (16 samples of this small light are off by 2.5% by chance alone, 128 by under 1%.)
+                    Func<int, float> bounced = n =>
+                    {
+                        s.samples = n; s.bounces = 2; var with2 = Baker.Bake(s);
+                        s.bounces = 0; float sum = total(with2, Baker.Bake(s), false); // against its own direct light, which has noise too
+                        s.bounces = 2; return sum;
+                    };
+                    float some = bounced(128), reference = bounced(1024);
+                    Check(Mathf.Abs(some / reference - 1) < 0.03f, "128 samples carry the same bounced light as 1024 (x" + some / reference + ")");
                     s.samples = 16;
                     s.denoise = true;
                     foreach (bool oidn in new[] { false, true })
@@ -589,6 +607,21 @@ namespace AnyBake
                 var stored = new BakeSettings();
                 JsonUtility.FromJsonOverwrite(Baker.All<AnyBakeStorage>()[0].settings, stored);
                 Check(stored.samples == 16 && stored.texelsPerUnit == 10 && stored.denoise, "bake settings are saved with the scene");
+                // Two open scenes baked at once: each keeps its own objects in its own storage.
+                {
+                    var second = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                    var patch = new GameObject("Patch", typeof(MeshFilter), typeof(MeshRenderer));
+                    UnityEngine.SceneManagement.SceneManager.MoveGameObjectToScene(patch, second);
+                    patch.GetComponent<MeshFilter>().sharedMesh = mesh; patch.GetComponent<MeshRenderer>().sharedMaterial = white; patch.transform.position = new Vector3(0, 0, 40);
+                    GameObjectUtility.SetStaticEditorFlags(patch, StaticEditorFlags.ContributeGI);
+                    EditorSceneManager.SaveScene(second, "Assets/AnyBakeTest/Second.unity");
+                    EditorSceneManager.SetActiveScene(scene);
+                    Baker.Bake(new BakeSettings { texelsPerUnit = 4, atlasSize = 256, samples = 1, bounces = 0 });
+                    var kept = Baker.All<AnyBakeStorage>();
+                    bool apart = kept.Length == 2 && kept.All(k => k.renderers.All(r => r.gameObject.scene == k.gameObject.scene)) && kept.Sum(k => k.renderers.Length) >= 4;
+                    EditorSceneManager.CloseScene(second, true);
+                    Check(apart && LightmapSettings.lightmaps.Length > 0 && LightmapSettings.lightmaps[floorR.lightmapIndex].lightmapColor, "two scenes baked together each store their own objects, and share the lightmaps");
+                }
                 Baker.Clear();
                 Check(Baker.All<AnyBakeStorage>().Length == 0 && floorR.lightmapIndex == -1 && LightmapSettings.lightmaps.Length == 0
                     && !light.bakingOutput.isBaked && !AssetDatabase.IsValidFolder(Baker.OutputFolder(scene)), "Clear removes the baked lighting");
@@ -736,6 +769,15 @@ namespace AnyBake
                     bool inside = mb.GetTexture("_Volume0") == vol.bakedTexture0 && mb.GetVector("_VolumeMin") == (Vector4)vol.bounds.min && mb.GetFloat("_OtherScript") == 7;
                     mover.transform.position = new Vector3(30, 1, 30); receiver.Bind(); mb.Clear(); mr.GetPropertyBlock(mb);
                     Check(inside && !mb.GetTexture("_Volume0") && mb.GetFloat("_OtherScript") == 7, "moving object binds to a local volume inside it and lets go outside, keeping other values");
+                    // One that is inside when the volume binds its renderers must let go too, and so must one whose volume goes away.
+                    Func<bool> held = () => { mb.Clear(); mr.GetPropertyBlock(mb); return mb.GetTexture("_Volume0"); };
+                    receiver.enabled = false; mover.transform.position = new Vector3(0, 1, 0); receiver.enabled = true; vol.Apply();
+                    bool started = held();
+                    mover.transform.position = new Vector3(30, 1, 30); receiver.Bind();
+                    bool left = !held();
+                    mover.transform.position = new Vector3(0, 1, 0); receiver.Bind(); bool again = held();
+                    vol.enabled = false; bool freed = !held(); vol.enabled = true;
+                    Check(started && left && again && freed, "an object that starts inside a local volume lets go of it, also when the volume is disabled (" + started + ", " + left + ", " + again + ", " + freed + ")");
                     UnityEngine.Object.DestroyImmediate(mover);
                     Baker.Clear();
                     Check(!vol.bakedTexture0, "Clear removes the volume's textures");

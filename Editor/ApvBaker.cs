@@ -24,6 +24,7 @@ namespace AnyBake
         NativeArray<float> valid;
         NativeArray<Vector4> occ;
         bool done;
+        Exception error;
 
         ApvBaker(BakeSettings s) { settings = s; }
 
@@ -68,7 +69,7 @@ namespace AnyBake
             }
             catch (Exception e)
             {
-                Debug.LogException(e);
+                error = e; // Unity's bake would swallow it: BakeIfUsed throws it again
                 return false;
             }
         }
@@ -136,6 +137,7 @@ namespace AnyBake
             AdaptiveProbeVolumes.SetLightingBakerOverride(baker);
             try { Baker.CheapUnityBake(); }
             finally { AdaptiveProbeVolumes.SetLightingBakerOverride(previous); }
+            if (baker.error != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(baker.error).Throw();
             return baker.done;
         }
     }

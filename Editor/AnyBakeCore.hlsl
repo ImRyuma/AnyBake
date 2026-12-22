@@ -39,7 +39,7 @@ int _Samples, _Bounces;
 int _Probe; // 1: texels are light probe samples, see BakeTexel
 float4 _SkyTop, _SkyMid, _SkyBot; // gradient sky; _SkyTop.a = the skybox's Intensity Multiplier
 int _UseSkyCube;
-float4 _GI; // x: indirect intensity, y: 1 / albedo boost (Unity's Lighting settings of the same names)
+float4 _GI; // x: indirect intensity, y: 1 / albedo boost (Unity's Lighting settings of the same names), z: samples per direct light sample
 
 #define MISS 1e30
 
@@ -50,6 +50,17 @@ uint Pcg(inout uint s)
     return (w >> 22u) ^ w;
 }
 float Rnd(inout uint s) { return Pcg(s) * (1.0 / 4294967296.0); }
+
+// Each sample of a texel has a sequence of its own, unrelated to its neighbors', so the result does not depend on how the
+// samples are split into GPU passes.
+uint Seed(uint2 id, uint i)
+{
+    uint a = id.x + id.y * 8192u;
+    return Pcg(a) ^ (Pcg(i) * 2654435769u);
+}
+
+// Rays start this far off a surface: about 30 times what a float can tell apart at p.
+float Eps(float3 p) { return max(1e-4, 4e-6 * max(abs(p.x), max(abs(p.y), abs(p.z)))); }
 
 float3 Sphere(inout uint s) // random point on the unit sphere
 {
@@ -342,10 +353,10 @@ float3 Direct(float3 p, float3 n, bool first, bool unshadowed, int one, inout ui
             float rw = Lum(c) * ndl;
             if (rw <= 0) continue;
             rW += rw;
-            if (Rnd(rng) * rW < rw) { rC = c * ndl / rw; rL = L; rT = dist; rS = l.flags.z; }
+            if (Rnd(rng) * rW < rw) { rC = c * ndl / rw; rL = L; rT = l.pos.w > 2 ? dist * 0.999 : dist; rS = l.flags.z; }
             continue;
         }
-        float t = dist;
+        float t = l.pos.w > 2 ? dist * 0.999 : dist; // a lamp's own mesh may lie in the area light's plane
         float2 unused;
         if (l.flags.z == 0 || unshadowed || Hit(p, L, t, LIGHT_RAY, unused) < 0) // flags.z: light casts shadows
         {
@@ -401,10 +412,8 @@ void BakeTexel(uint2 id)
     if (P.w == 0 || dot(N, N) < 0.25) return;
     N = normalize(N);
     float4 acc = _Accum[id];
-    // Seed from the samples already accumulated: every pass gets a new sequence without a per-dispatch uniform.
-    uint pix = id.x + id.y * 8192u, done = (uint)acc.a;
-    uint rng = Pcg(pix) ^ (Pcg(done) * 2654435769u); // hashed, so neighbor texels and passes get unrelated sequences
-    float eps = 1e-4 * max(1, max(abs(P.x), max(abs(P.y), abs(P.z))));
+    uint done = (uint)acc.a, rng; // samples already accumulated
+    float eps = Eps(P.xyz);
     float3 p0 = P.xyz + N * eps;
     float3 sum = 0, dsum = 0;
     float4 wd = 0, unusedDir = 0, msum = 0;
@@ -414,7 +423,14 @@ void BakeTexel(uint2 id)
     {
         // An area light gets one random point per call: close to a big one that is very noisy, so it takes 16 per sample.
         int reps = _Lights[(int)Nw.w - 1].pos.w > 2 ? 16 : 1;
-        for (int k = 0; k < _Samples * reps; k++) { gMask = 0; dsum += Direct(P.xyz, N, true, false, (int)Nw.w - 1, rng, wd) / reps; msum += gMask / reps; }
+        for (int k = 0; k < _Samples * reps; k++)
+        {
+            if (k % reps == 0) rng = Seed(id, done + k / reps);
+            gMask = 0;
+            // From a slightly different point each time: a transparent surface picks the rays it lets through by where they hit it.
+            dsum += Direct(P.xyz + Sphere(rng) * eps, N, true, false, (int)Nw.w - 1, rng, wd) / reps;
+            msum += gMask / reps;
+        }
         _DirAcc[id] = _DirAcc[id] + wd; // where the light came from on average: the probe puts it there, not at the light's centre
         _Accum[id] = acc + float4(0, 0, 0, _Samples);
         _Direct[id] = _Direct[id] + float4(dsum, 0);
@@ -425,6 +441,7 @@ void BakeTexel(uint2 id)
     float occ = 0;
     for (int s = 0; s < _Samples; s++)
     {
+        rng = Seed(id, done + s);
         float3 p = p0, n = N, thr = 1;
         if (!_Probe && _AO.x > 0) // a ray of its own, cosine weighted like Unity's: blocked if anything is closer than the max distance
         {
@@ -434,7 +451,7 @@ void BakeTexel(uint2 id)
         }
         // Direct light is taken at a random spot inside the texel, so shadow edges are anti-aliased. It has far less
         // noise than bounced light, so every 4th sample is enough (weighted to stand for all of them).
-        if (!_Probe && s % 4 == 0)
+        if (!_Probe && (done + s) % 4 == 0)
         {
             float3 pj = p0 + TexelStep(id, int2(1, 0), Rnd(rng) - 0.5, P.xyz, N) + TexelStep(id, int2(0, 1), Rnd(rng) - 0.5, P.xyz, N);
             // A spot under a wall standing on this texel would be in the wall's shadow: keep the open side's light instead.
@@ -445,7 +462,7 @@ void BakeTexel(uint2 id)
             int ph = pl > 1e-6 ? Hit(p0, pv / pl, pt, false, pb) : -1;
             if (ph >= 0 && dot(cross(_Tris[ph].e1.xyz, _Tris[ph].e2.xyz), pv) < 0) pj = p0;
             float4 wdl = 0;
-            float every = _Samples / (float)((_Samples + 3) / 4);
+            float every = _GI.z;
             gMask = 0;
             dsum += Direct(pj, N, true, Nw.w > 0, -1, rng, wdl) * every;
             msum += gMask * every;
@@ -473,8 +490,11 @@ void BakeTexel(uint2 id)
             if (dot(gn, d) > 0)
             {
                 gn = -gn;
-                if (b == 0) back++;
-                if (!((uint)m.emission.w & 1)) break; // as in Unity's bake: a back face absorbs, unless its material has Double Sided GI
+                if (!((uint)m.emission.w & 1)) // as in Unity's bake: a back face absorbs, unless its material has Double Sided GI
+                {
+                    if (b == 0) back++;
+                    break;
+                }
             }
             else // emissive surfaces light their front side only, as in Unity's bake
             {
@@ -483,7 +503,8 @@ void BakeTexel(uint2 id)
                 sum += thr * emission * (_Probe && b == 0 || tu.uv2m.w == 0 ? 1 : pb / (pb + pl));
             }
             thr *= albedo;
-            p = p + d * t + gn * eps;
+            p += d * t;
+            p += gn * Eps(p);
             n = gn;
             sum += thr * Direct(p, n, false, false, -1, rng, unusedDir);
             if (b >= 1 && b + 1 < _Bounces) // Russian roulette: a dim path goes on less often, weighted up when it does
@@ -499,7 +520,7 @@ void BakeTexel(uint2 id)
             float t = MISS;
             float2 bary;
             int h = Hit(p, N, t, false, bary);
-            if (h >= 0 && dot(cross(_Tris[h].e1.xyz, _Tris[h].e2.xyz), N) > 0) back++;
+            if (h >= 0 && dot(cross(_Tris[h].e1.xyz, _Tris[h].e2.xyz), N) > 0 && !((uint)_Mats[(int)_TriUVs[h].uv2m.z].emission.w & 1)) back++;
         }
         wd += float4(d0, 1) * Lum(sum - before); // bounced light arrives along the first ray
     }

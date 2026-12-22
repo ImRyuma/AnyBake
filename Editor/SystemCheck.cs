@@ -50,7 +50,7 @@ namespace AnyBake
             long need = (long)s.atlasSize * s.atlasSize * 16 * 9 / (1024 * 1024) + 512;
             int have = SystemInfo.graphicsMemorySize;
             if (have > 0 && have < need)
-                return string.Format("{0} MB of video memory is not enough for {1}px lightmaps (about {2} MB needed). Use a smaller Lightmap Size.", have, s.atlasSize, need);
+                return string.Format("{0} MB of video memory may not be enough for {1}px lightmaps (about {2} MB needed).{3}", have, s.atlasSize, need, s.atlasSize > 256 ? " If the bake fails, use a smaller Lightmap Size." : "");
             return null;
         }
 
@@ -70,7 +70,7 @@ namespace AnyBake
             if (warning != null) Debug.LogWarning("AnyBake: " + warning);
             var fails = Items.Where(i => i.level == Level.Fail).Select(i => i.text).ToList();
             string memory = MemoryProblem(s);
-            if (memory != null) fails.Add(memory);
+            if (memory != null) Debug.LogWarning("AnyBake: " + memory); // some GPUs report only a small dedicated part of what they can use
             if (fails.Count > 0) throw new InvalidOperationException("AnyBake cannot bake on this computer:\n- " + string.Join("\n- ", fails.ToArray()));
         }
 
@@ -99,7 +99,7 @@ namespace AnyBake
             add(ram >= 8192 ? Level.Ok : Level.Warn, "Memory: " + ram + " MB" + (ram >= 8192 ? "" : ". Finished lightmaps wait in memory (64 MB per 2048px lightmap)."));
 
             string oidnError;
-            if (Oidn.Denoise(new float[8 * 8 * 4], 8, 8, out oidnError)) add(Level.Ok, "Open Image Denoise works");
+            if (Oidn.Usable(out oidnError)) add(Level.Ok, "Open Image Denoise works");
             else add(Level.Warn, "Open Image Denoise is not usable (" + oidnError + "): the built-in filter is used instead.");
 
             bool rtOk = false;
@@ -213,7 +213,7 @@ namespace AnyBake
                 setBuf("_LightIds", idBuf); setBuf("_LightCells", buffer(1, 16)); setVec("_LightGrid", Vector4.zero);
                 setTex("_Tex", tex); setTex("_SkyCube", cube); setTex("_Pos", pos); setTex("_Nrm", nrm);
                 setTex("_Accum", accum); setTex("_Direct", direct); setTex("_DirAcc", dirAcc); setTex("_Mask", mask); setTex("_Occ", mask); // _Occ: not written with _AO.x = 0
-                setVec("_SkyTop", Vector4.zero); setVec("_SkyMid", Vector4.zero); setVec("_SkyBot", Vector4.zero); setVec("_GI", new Vector4(1, 1, 0, 0)); setVec("_AO", Vector4.zero);
+                setVec("_SkyTop", Vector4.zero); setVec("_SkyMid", Vector4.zero); setVec("_SkyBot", Vector4.zero); setVec("_GI", new Vector4(1, 1, 4, 0)); setVec("_AO", Vector4.zero);
                 setInt("_UseSkyCube", 0); setInt("_Bounces", 0); setInt("_Probe", 0); setInt("_Samples", 4);
                 dispatch();
 

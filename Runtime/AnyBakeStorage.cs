@@ -28,6 +28,7 @@ namespace AnyBake
         [HideInInspector] public string settings; // the bake settings used, as JSON, so the AnyBake window reopens with them
 
         [System.NonSerialized] Texture2D[] applied; // the lightmaps this storage put in LightmapSettings
+        static readonly List<AnyBakeStorage> live = new List<AnyBakeStorage>(); // storages with applied lightmaps; two may share them
 
         void OnEnable() { Apply(); }
         void OnDisable() { Release(); }
@@ -40,9 +41,11 @@ namespace AnyBake
             // A build that strips this component (VRChat) disables it after the scene loaded: its lightmaps must stay for the build to save.
             if (UnityEditor.BuildPipeline.isBuildingPlayer) return;
 #endif
+            live.Remove(this);
             var all = new List<LightmapData>(LightmapSettings.lightmaps);
             for (int i = 0; i < all.Count; i++)
-                if (all[i] != null && all[i].lightmapColor && System.Array.IndexOf(applied, all[i].lightmapColor) >= 0) all[i] = new LightmapData();
+                if (all[i] != null && all[i].lightmapColor && System.Array.IndexOf(applied, all[i].lightmapColor) >= 0
+                    && !live.Exists(o => o && System.Array.IndexOf(o.applied, all[i].lightmapColor) >= 0)) all[i] = new LightmapData();
             while (all.Count > 0 && Empty(all[all.Count - 1])) all.RemoveAt(all.Count - 1);
             LightmapSettings.lightmaps = all.ToArray();
             applied = null;
@@ -70,6 +73,7 @@ namespace AnyBake
             LightmapSettings.lightmapsMode = anyDir ? LightmapsMode.CombinedDirectional : LightmapsMode.NonDirectional;
             LightmapSettings.lightmaps = all.ToArray();
             applied = (Texture2D[])lightmaps.Clone();
+            live.Add(this);
             for (int i = 0; i < renderers.Length; i++)
             {
                 if (!renderers[i]) continue;
