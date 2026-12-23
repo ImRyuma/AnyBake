@@ -475,8 +475,8 @@ namespace AnyBake
                     dirMap.LoadImage(File.ReadAllBytes("Assets/AnyBakeTest/Test_AnyBake/Lightmap-0_dir.png"));
                     dc = dirMap.GetPixelBilinear((-3 / 10f + 0.5f) * so.x + so.z, (-2 / 10f + 0.5f) * so.y + so.w);
                     baked = new Vector3(dc.r, dc.g, dc.b) * 2 - Vector3.one;
-                    float l0 = at(sh, -3, -2), flat = l0 * (baked.y * 0.5f + 0.5f) / dc.a;
-                    Check(Mathf.Abs(l0 - 0.25f) < 0.01f && (baked - toSun).magnitude < 0.03f && Mathf.Abs(flat - 0.62f) < 0.03f, "MonoSH holds the sun's average light and direction (" + l0 + ", " + baked + ", as Unity reads it " + flat + ")");
+                    float l0 = at(sh, -3, -2), readByUnity = l0 * (baked.y * 0.5f + 0.5f) / dc.a;
+                    Check(Mathf.Abs(l0 - 0.25f) < 0.01f && (baked - toSun).magnitude < 0.03f && Mathf.Abs(readByUnity - 0.62f) < 0.03f, "MonoSH holds the sun's average light and direction (" + l0 + ", " + baked + ", as Unity reads it " + readByUnity + ")");
                     // The floor takes the 45 degree sun with its cosine (0.71), so does what it bounces up to the probe: about 0.6
                     // (0.85 when the cosine at the floor was left out).
                     if (legacyProbes) Check(probeWith > 0.5f && probeWith < 0.7f && probe(Vector3.down) < 0.15f, "light probe gets the floor's bounced light from below (" + probe(Vector3.down) + " -> " + probeWith + ")");
