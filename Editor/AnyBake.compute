@@ -83,10 +83,14 @@ void Dilate(uint3 id : SV_DispatchThreadID)
     if (c.a > 0) { _Dst[id.xy] = c; return; }
     float4 s = 0;
     float count = 0;
+    int w, h;
+    _Src.GetDimensions(w, h);
     for (int y = -1; y <= 1; y++)
         for (int x = -1; x <= 1; x++)
         {
-            float4 n = _Src[uint2(int2(id.xy) + int2(x, y))];
+            int2 q = int2(id.xy) + int2(x, y);
+            if (any(q < 0) || q.x >= w || q.y >= h) continue; // only DirectX promises 0 for a read outside
+            float4 n = _Src[q];
             if (n.a > 0) { s += n; count++; } // alpha is averaged too: direction maps keep data there
         }
     _Dst[id.xy] = count > 0 ? s / count : float4(0, 0, 0, 0);
@@ -122,10 +126,13 @@ void DirEncode(uint3 id : SV_DispatchThreadID)
     }
     // Unity's decoding is only right when the pixel's surface has the normal this texel was encoded with. Where texels
     // of differently oriented faces touch (objects with less than a texel per chart), store "no direction": plain lightmap.
+    int w, h;
+    _Src.GetDimensions(w, h);
     for (int y = -1; y <= 1; y++)
         for (int x = -1; x <= 1; x++)
         {
             int2 q = int2(id.xy) + int2(x, y);
+            if (any(q < 0) || q.x >= w || q.y >= h) continue;
             float3 m = _Nrm[q].xyz;
             if (_Src[q].a != 0 && dot(m, m) > 1e-6 && dot(normalize(m), n) < 0.9) d = 0;
         }
