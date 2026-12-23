@@ -478,7 +478,7 @@ namespace AnyBake
 #endif
         }
 
-#if UNITY_2021_2_OR_NEWER
+#if UNITY_2022_1_OR_NEWER
         // Empty acceleration structure, filled by hand. Unity 6 renamed its settings type.
         internal static RayTracingAccelerationStructure NewAccel()
         {
@@ -2042,7 +2042,7 @@ namespace AnyBake
 
             // 4. Backend: hardware ray tracing when available, else a software BVH. Then GPU buffers.
             bool rt = false;
-#if UNITY_2021_2_OR_NEWER
+#if UNITY_2022_1_OR_NEWER
             // shortcut: hardware path needs the 2021.2+ ray tracing API, upgrade if DXR on 2019/2020 matters.
             var rts = AssetDatabase.LoadAssetAtPath<RayTracingShader>(RtPath);
             var hitShader = Shader.Find("Hidden/AnyBake/Hit");
@@ -2113,7 +2113,7 @@ namespace AnyBake
                 emit[k] = new Vector2(i, emit[k].y / emitTotal);
             }
             if (emit.Count > 0) emit[emit.Count - 1] = new Vector2(emit[emit.Count - 1].x, 1);
-#if UNITY_2021_2_OR_NEWER
+#if UNITY_2022_1_OR_NEWER
             if (triCount * 48L > SystemInfo.maxGraphicsBufferSize)
                 throw new InvalidOperationException(string.Format("This scene has {0:0.0} million triangles, and this graphics card takes at most {1:0.0} million at once: mark fewer or simpler objects Contribute GI.", triCount / 1e6, SystemInfo.maxGraphicsBufferSize / 48e6));
 #endif
@@ -2246,7 +2246,7 @@ namespace AnyBake
                 Action<string, Texture> setTex = null; Action<string, Vector4> setVec = null; Action<int> dispatch = null; // the edge of the tile to cover, in texels
                 if (rt)
                 {
-#if UNITY_2021_2_OR_NEWER
+#if UNITY_2022_1_OR_NEWER
                     // One mesh holding the whole scene, so PrimitiveIndex() is the index into _Tris / _Mats.
                     rtMesh = new Mesh { indexFormat = IndexFormat.UInt32 };
                     rtMesh.SetVertices(verts);
@@ -2698,7 +2698,7 @@ namespace AnyBake
                 if (skyBuf != null) skyBuf.Release();
                 triBuf.Release(); uvBuf.Release(); matBuf.Release(); lightBuf.Release(); emitBuf.Release(); cellBuf.Release(); idBuf.Release(); cookieBuf.Release();
                 texArray.Release(); cube.Release(); cookieArray.Release();
-#if UNITY_2021_2_OR_NEWER
+#if UNITY_2022_1_OR_NEWER
                 if (accel != null) accel.Dispose();
 #endif
                 foreach (var o in new Object[] { rasterMat, rtGo, rtMesh, hitMat, hitMatCut, texArray, cube, cookieArray, sync, readback }.Concat(temp)) if (o) Object.DestroyImmediate(o);

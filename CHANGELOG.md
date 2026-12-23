@@ -3,6 +3,8 @@
 ## Unreleased
 
 - **VRC Light Volumes** (3.0 or newer) are lit by the bake: set *Baking Mode* to *Custom Lightmapper* on the Light Volume Manager.
+- **Unity 2021.3: Direct3D 12 is no longer supported**, and hardware ray tracing with it. A bug in that Unity version could close the editor
+  during a bake; AnyBake now refuses and says how to switch to Direct3D 11. Unity 2022.3 and Unity 6 are not affected.
 - In their Progressive mode, a bake that had to place light probes first overwrote baked VRC Light Volumes with a rough light. They are left alone now.
 
 ## 0.5.0-beta.1 - 2026-12-23
