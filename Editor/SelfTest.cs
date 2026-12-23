@@ -240,7 +240,7 @@ namespace AnyBake
                     Func<Texture2D[], float, float, float> at = (maps, x, z) =>
                         maps[floorR.lightmapIndex].GetPixelBilinear((x / 10 + 0.5f) * so.x + so.z, (z / 10 + 0.5f) * so.y + so.w).r;
                     Check(Mathf.Abs(at(raw, -3, -2) - 1) < 0.01f, "open floor gets full sun (" + at(raw, -3, -2) + ")");
-                    Check(at(raw, 3, 2) < 0.01f, "floor under the cube is in shadow (" + at(raw, 3, 2) + ")");
+                    Check(at(raw, 3, 1.6f) > 0.99f, "texels under the cube are dropped, also with 0 bounces (" + at(raw, 3, 1.6f) + ")");
                     Check(at(raw, 3, -2) > 0.99f && at(raw, -3, 2) > 0.99f, "lightmap is not mirrored");
                     // With Adaptive Probe Volumes on (Unity 6 pipelines), Unity places no legacy light probes: their checks are skipped.
                     bool legacyProbes = LightmapSettings.lightProbes && LightmapSettings.lightProbes.count > 0;
@@ -457,6 +457,7 @@ namespace AnyBake
                     float probeWith = probe(Vector3.down);
                     s.bounces = 0;
                     var raw3 = Baker.Bake(s);
+                    Check(at(raw3, 3, 3) < 0.01f, "floor behind the cube is in shadow (" + at(raw3, 3, 3) + ")");
                     // Directional: the direction map must point at the sun (45 degrees) and Unity must be put in directional mode.
                     s.directional = true;
                     Baker.Bake(s);
