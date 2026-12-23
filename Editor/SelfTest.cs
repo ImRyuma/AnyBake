@@ -510,6 +510,35 @@ namespace AnyBake
                     float with = at(raw2, 3, 1.2f), without = at(raw3, 3, 1.2f);
                     Check(with > without + 0.01f && with < 4, "bounce adds light near the cube (" + without + " -> " + with + ")");
 
+                    // Exact answers, with no other baker to trust. A closed glowing box whose walls reflect half the light: each bounce adds half of the
+                    // last one's light, 1 + 1/2 + 1/4... = 2. And two lamps give the sum of what each gives alone.
+                    if (!Baker.Hdrp)
+                    {
+                        var room = GameObject.CreatePrimitive(PrimitiveType.Cube); room.transform.position = new Vector3(90, 3, 0); room.transform.localScale = Vector3.one * 3;
+                        var inside = UnityEngine.Object.Instantiate(room.GetComponent<MeshFilter>().sharedMesh);
+                        inside.triangles = inside.triangles.Reverse().ToArray(); inside.normals = inside.normals.Select(n => -n).ToArray();
+                        room.GetComponent<MeshFilter>().sharedMesh = inside; GameObjectUtility.SetStaticEditorFlags(room, StaticEditorFlags.ContributeGI);
+                        var roomMat = new Material(white) { color = new Color(0.5f / 0.96f, 0.5f / 0.96f, 0.5f / 0.96f).gamma };
+                        roomMat.SetFloat("_Metallic", 0); roomMat.SetFloat("_Glossiness", 1); roomMat.SetFloat("_Smoothness", 1); // its bounce color is then 0.96 x the color
+                        roomMat.EnableKeyword("_EMISSION"); roomMat.SetColor("_EmissionColor", Color.white); roomMat.globalIlluminationFlags = MaterialGlobalIlluminationFlags.BakedEmissive;
+                        var roomR = room.GetComponent<MeshRenderer>(); roomR.sharedMaterial = roomMat;
+                        var bs = new BakeSettings { texelsPerUnit = 4, atlasSize = 256, samples = 256, denoise = false, fixSeams = false, hardwareRT = hw };
+                        Func<int, float> glow = b =>
+                        {
+                            bs.bounces = b;
+                            var maps = Baker.Bake(bs); var ro = roomR.lightmapScaleOffset;
+                            return Enumerable.Range(0, 400).Average(i => maps[roomR.lightmapIndex].GetPixelBilinear((i % 20 + 0.5f) / 20 * ro.x + ro.z, (i / 20 + 0.5f) / 20 * ro.y + ro.w).r);
+                        };
+                        float once = glow(1), twice = glow(2), many = glow(16);
+                        Check(Mathf.Abs(once - 1) < 0.01f && Mathf.Abs(twice - 1.5f) < 0.015f && Mathf.Abs(many - 2) < 0.02f, "a closed glowing box keeps exactly its light (" + once + ", " + twice + ", " + many + " for 1, 1.5, 2)");
+                        roomR.sharedMaterial = new Material(roomMat); roomR.sharedMaterial.DisableKeyword("_EMISSION"); roomR.sharedMaterial.SetColor("_EmissionColor", Color.black); roomR.sharedMaterial.globalIlluminationFlags = MaterialGlobalIlluminationFlags.EmissiveIsBlack;
+                        Func<Vector3, LightType, Light> lampAt = (p, t) => { var l = NewLight("Exact"); l.type = t; l.lightmapBakeType = LightmapBakeType.Baked; l.shadows = LightShadows.Hard; l.range = 8; l.intensity = unit; l.color = Color.white; l.spotAngle = 80; l.transform.position = room.transform.position + p; return l; };
+                        Light one = lampAt(new Vector3(-0.8f, 0.5f, 0.3f), LightType.Point), two = lampAt(new Vector3(0.7f, -0.2f, -1), LightType.Spot);
+                        two.enabled = false; float first = glow(4); two.enabled = true; one.enabled = false; float other = glow(4); one.enabled = true; float both = glow(4);
+                        Check(first > 0.05f && other > 0.05f && Mathf.Abs(both - first - other) < 0.01f * both, "two lamps give the sum of each alone (" + first + " + " + other + " = " + both + ")");
+                        UnityEngine.Object.DestroyImmediate(one.gameObject); UnityEngine.Object.DestroyImmediate(two.gameObject); UnityEngine.Object.DestroyImmediate(room);
+                    }
+
                     // As in Unity's bake: a wide sun is as bright as a sharp one on open ground, a rounded glass object takes as much direct
                     // light as a solid one, and a rounded glowing object does not light itself.
                     {

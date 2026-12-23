@@ -243,6 +243,18 @@ Each one is marked with a `shortcut:` comment in the code.
 - Assumes a Linear color space project.
 - Hardware ray tracing is DX12 only (no Vulkan RT / Metal yet) and needs Unity 2021.2+.
 
+## What "correct" means here
+
+Matching Unity's bake shows that AnyBake is compatible, not that it is right: Unity's and Bakery's bakes have errors of their own. So three
+things are checked apart:
+
+- **Exact answers.** Light on a floor under a lamp, light through a pane, a closed glowing box (the self-test gets the
+  exact sum of all bounces within 1%), two lamps against each alone.
+- **Compatibility.** Scenes set up for Unity's bake should keep their look. Some of what AnyBake copies from Unity is not
+  physical: the sun's soft shadows are as wide as if Baked Shadow Angle were a radius, a light's size only softens shadows (it shines as if
+  from its centre), rectangle lights have no falloff to their range, and the built-in pipeline's falloff is not inverse square.
+- **Where Unity is off,** AnyBake keeps the exact value: small glowing objects, and rectangle lights seen by light probes.
+
 ## Self-test
 
 ```

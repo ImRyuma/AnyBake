@@ -48,6 +48,8 @@ int _OriginX, _OriginY; // first texel of the tile this pass covers
 int _Probe; // above 0: texels are light probe samples, see BakeTexel; the number of directions a probe looks in
 float4 _SkyTop, _SkyMid, _SkyBot; // gradient sky; _SkyTop.a = the skybox's Intensity Multiplier
 int _UseSkyCube;
+StructuredBuffer<float> _SkyCdf; // running sum of the chance to aim at each texel of the sky cube (its light), face after face
+int _SkyRes;                     // texels along the side of a face, 0: the sky is even enough to be found by bounce rays alone
 float4 _GI; // x: indirect intensity, y: 1 / albedo boost (Unity's Lighting settings of the same names), z: samples per direct light sample, w: 1 = MonoSH
 
 #define MISS 1e30
@@ -505,6 +507,49 @@ float3 Emitted(float3 p, float3 n, bool first, inout uint rng, out float3 L)
     return m.emission.rgb * _Tex.SampleLevel(sampler_linear_repeat, float3(MatUV(tu, m, b), m.slices.y), 0).rgb * (first ? TexelCos(cosN) : cosN) / 3.14159265 / (pl + pb);
 }
 
+// The direction of a point (u, v in -1..1, v down) of a sky cube face, and back.
+float3 FaceDir(int f, float2 q)
+{
+    return f == 0 ? float3(1, -q.y, -q.x) : f == 1 ? float3(-1, -q.y, q.x) : f == 2 ? float3(q.x, 1, q.y) : f == 3 ? float3(q.x, -1, -q.y) : f == 4 ? float3(q.x, -q.y, 1) : float3(-q.x, -q.y, -1);
+}
+int FaceOf(float3 d, out float2 q)
+{
+    float3 a = abs(d);
+    if (a.x >= a.y && a.x >= a.z) { q = float2(d.x > 0 ? -d.z : d.z, -d.y) / a.x; return d.x > 0 ? 0 : 1; }
+    if (a.y >= a.z) { q = float2(d.x, d.y > 0 ? d.z : -d.z) / a.y; return d.y > 0 ? 2 : 3; }
+    q = float2(d.z > 0 ? d.x : -d.x, -d.y) / a.z; return d.z > 0 ? 4 : 5;
+}
+
+// Density over directions of aiming at the sky towards d (0 without aiming).
+float SkyPdf(float3 d)
+{
+    if (_SkyRes == 0) return 0;
+    float2 q;
+    int f = FaceOf(d, q);
+    int2 t = clamp(int2((q * 0.5 + 0.5) * _SkyRes), 0, _SkyRes - 1);
+    int i = (f * _SkyRes + t.y) * _SkyRes + t.x;
+    float r2 = 1 + dot(q, q);
+    return (_SkyCdf[i] - (i > 0 ? _SkyCdf[i - 1] : 0)) * _SkyRes * _SkyRes * 0.25 * r2 * sqrt(r2);
+}
+
+// Light from the bright parts of the sky, aimed at directly: a sun in a sky picture is too small to be found by chance. Weighed against the
+// bounce ray that could go the same way, as Emitted.
+float3 SkyLight(float3 p, float3 n, bool first, inout uint rng, out float3 L)
+{
+    L = 0;
+    if (_SkyRes == 0) return 0;
+    float r = Rnd(rng);
+    int lo = 0, hi = 6 * _SkyRes * _SkyRes - 1;
+    while (lo < hi) { int mid = (lo + hi) / 2; if (_SkyCdf[mid] < r) lo = mid + 1; else hi = mid; }
+    int face = lo / (_SkyRes * _SkyRes), k = lo % (_SkyRes * _SkyRes);
+    float2 at = float2(k % _SkyRes + Rnd(rng), k / _SkyRes + Rnd(rng)) / _SkyRes * 2 - 1;
+    L = normalize(FaceDir(face, at));
+    float cosN = dot(n, L), t = MISS;
+    float2 unused;
+    if (cosN <= 0 || Hit(p, L, t, true, unused) >= 0) return 0;
+    return Sky(L) * (first ? TexelCos(cosN) : cosN) / 3.14159265 / (SkyPdf(L) + (first ? FirstPdf(cosN) : cosN / 3.14159265));
+}
+
 void BakeTexel(uint2 id)
 {
     id += uint2(_OriginX, _OriginY);
@@ -583,6 +628,9 @@ void BakeTexel(uint2 id)
             float3 e = Emitted(p, n, true, rng, eL);
             sum += e;
             wd += float4(eL, 1) * Lum(e) * _GI.x;
+            e = SkyLight(p, n, true, rng, eL);
+            sum += e;
+            wd += float4(eL, 1) * Lum(e) * _GI.x;
         }
         float3 before = sum;
         for (int b = 0; b < _Bounces; b++)
@@ -602,7 +650,12 @@ void BakeTexel(uint2 id)
             float t = MISS;
             float2 bary;
             int h = Hit(p, d, t, false, bary);
-            if (h < 0) { sum += thr * Sky(d); break; }
+            if (h < 0)
+            {
+                float ps = b == 0 ? FirstPdf(dot(n, d)) : dot(n, d) / 3.14159265;
+                sum += thr * Sky(d) * (_Probe && b == 0 ? 1 : ps / (ps + SkyPdf(d))); // weighed against SkyLight, where that was done
+                break;
+            }
             Tri tr = _Tris[h];
             if (b == 0 && !_Probe && InPlane(p, tr)) break;
             TriUV tu = _TriUVs[h];
@@ -639,7 +692,7 @@ void BakeTexel(uint2 id)
                 if (Rnd(rng) >= q) break;
                 thr /= q;
             }
-            if (b + 1 < _Bounces) sum += thr * Emitted(p, n, false, rng, eL); // only where a next bounce ray could also find it
+            if (b + 1 < _Bounces) sum += thr * (Emitted(p, n, false, rng, eL) + SkyLight(p, n, false, rng, eL)); // only where a next bounce ray could also find them
         }
         if (_Bounces == 0) // no bounce still needs the first ray: it tells whether the probe or texel sits inside geometry
         {
