@@ -897,6 +897,16 @@ namespace AnyBake
                     AnyBakeStorage.Show("Day"); Baker.Bake(bs);
                     Check(Baker.Stores().Length == 1 && Baker.States(scene).Length == 1 && !Baker.States(scene)[0].gameObject.activeSelf, "a bake while a state is shown goes to the scene, not to the state");
 
+                    // Overlapping lightmap UVs are told: here the two halves of a mesh lie on each other.
+                    var folded = new GameObject("Folded", typeof(MeshFilter), typeof(MeshRenderer)); folded.transform.position = new Vector3(0, 0, 75);
+                    folded.GetComponent<MeshFilter>().sharedMesh = new Mesh { vertices = new[] { new Vector3(0, 0, 0), new Vector3(0, 0, 2), new Vector3(2, 0, 2), new Vector3(3, 0, 0), new Vector3(3, 0, 2), new Vector3(5, 0, 2) }, triangles = new[] { 0, 1, 2, 3, 4, 5 },
+                        normals = Enumerable.Repeat(Vector3.up, 6).ToArray(), uv = new Vector2[6], uv2 = new[] { Vector2.zero, Vector2.up, Vector2.one, Vector2.zero, Vector2.up, Vector2.one } };
+                    folded.GetComponent<MeshRenderer>().sharedMaterial = white; GameObjectUtility.SetStaticEditorFlags(folded, StaticEditorFlags.ContributeGI);
+                    Baker.Bake(bs);
+                    Check(Baker.LastOverlaps.Length == 1 && Baker.LastOverlaps[0].name == "Folded", "overlapping lightmap UVs are found (" + string.Join(", ", Baker.LastOverlaps.Select(o => o.name)) + ")");
+                    UnityEngine.Object.DestroyImmediate(folded);
+                    Baker.Bake(bs);
+
                     Baker.SaveToPrefab(kit);
                     bool own = !kit.GetComponent<AnyBakeStorage>().enabled && LightmapSettings.lightmaps.Length == 1;
                     var copy = (GameObject)UnityEngine.Object.Instantiate(AssetDatabase.LoadAssetAtPath<GameObject>("Assets/AnyBakeTest/Kit.prefab")); var copyR = copy.GetComponentInChildren<MeshRenderer>();

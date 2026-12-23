@@ -16,6 +16,8 @@
 - The self-test checks a closed glowing box against its exact light (within 0.2%), and two lamps against each alone.
 - Unity 6, hardware ray tracing: the first pass of the first bake after opening the editor took cutout and transparent surfaces for
   solid ones, which darkened what is behind them (6% in a 64 sample bake).
+- Objects whose lightmap UVs overlap, a common cause of blotches, are found during the bake and selected from the window.
+- Light probes near large area lights spread their light a little more exactly (up to 8% for a light that fills half the view).
 - The system check also tests a cutout and a bounce, which it could pass while they were broken, and its results can be copied for a
   bug report. A scene with more triangles than the graphics card takes gets a clear message.
 - **MonoSH lightmaps** (Advanced mode, *Directional*): sharper relief from normal maps, and highlights from baked light, in the format of

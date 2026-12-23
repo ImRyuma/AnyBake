@@ -122,6 +122,8 @@ global one), the way Bakery's shaders do:
   Bakery volumes (common in VRChat worlds) light by them per pixel; your own shaders can read them too (see below).
   Voxels buried in geometry take their open neighbours' light. A global volume lights everything; a local one, the
   renderers inside it, and moving objects that carry an **AnyBake Volume Receiver** (as Bakery's volume trigger).
+- Lightmap UVs that overlap, a common cause of dark blotches, are found during the bake: the log names the worst objects and the window
+  selects them.
 - Memory: the last lightmap shrinks to the smallest size its objects fit in, and the bake log says how much the lightmaps take,
   how full they are and which objects use most of them.
 - Builds: the AnyBake Storage component applies the lightmaps and tells Unity which lights are baked when the scene

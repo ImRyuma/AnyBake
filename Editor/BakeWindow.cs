@@ -181,6 +181,12 @@ namespace AnyBake
                     tinyEmitters.Count), MessageType.Info);
                 if (GUILayout.Button("Select Them (" + tinyEmitters.Count + ")")) Selection.objects = tinyEmitters.Select(r => (UnityEngine.Object)r.gameObject).ToArray();
             }
+            var overlaps = Baker.LastOverlaps.Where(o => o).ToArray();
+            if (overlaps.Length > 0)
+            {
+                EditorGUILayout.HelpBox(overlaps.Length + " object(s) of the last bake have overlapping lightmap UVs: light and shadows of one part show on another. Turn on Generate Lightmap UVs on their models, or unwrap them again.", MessageType.Warning);
+                if (GUILayout.Button("Select Them (" + overlaps.Length + ")")) Selection.objects = overlaps.Select(o => (UnityEngine.Object)o.gameObject).ToArray();
+            }
             string project = SystemCheck.ProjectWarning();
             if (project != null) EditorGUILayout.HelpBox(project, MessageType.Warning);
         }
