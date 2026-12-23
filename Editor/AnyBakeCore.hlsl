@@ -658,7 +658,7 @@ void BakeTexel(uint2 id)
             int h = Hit(p, d, t, false, bary);
             if (h < 0)
             {
-                float ps = b == 0 ? FirstPdf(dot(n, d)) : dot(n, d) / 3.14159265;
+                float ps = max(b == 0 ? FirstPdf(dot(n, d)) : dot(n, d) / 3.14159265, 1e-6); // never 0 / 0
                 sum += thr * Sky(d) * (_Probe && b == 0 ? 1 : ps / (ps + SkyPdf(d))); // weighed against SkyLight, where that was done
                 break;
             }
