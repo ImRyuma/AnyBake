@@ -43,9 +43,9 @@ static uint gGroup;                  // LOD group of the lower LOD the current r
 static float4 gMask;                 // Direct() adds the visibility of shadowmask lights here
 TextureCube<float4> _SkyCube;
 int _Samples, _Bounces;
-// A texel is inside geometry, and dropped, when more than this share of its rays hit the back of surfaces and no lamp reaches it. Not when
-// only most do: under a ceiling made of one face, seen from behind, light is as real as anywhere.
-#define BURIED 0.98
+// A texel is taken for one inside or behind geometry, and filled from its neighbors, when more than this share of its rays hit the back
+// of surfaces and no lamp reaches it. Under a ceiling made of one face, seen from behind, lamps are as real as anywhere.
+#define BURIED 0.5
 int _OriginX, _OriginY; // first texel of the tile this pass covers
 int _Probe; // above 0: texels are light probe samples, see BakeTexel; the number of directions a probe looks in
 float4 _SkyTop, _SkyMid, _SkyBot; // gradient sky; _SkyTop.a = the skybox's Intensity Multiplier
@@ -476,7 +476,7 @@ float3 Direct(float3 p, float3 n, bool first, bool unshadowed, int one, inout ui
 }
 
 // Whether a texel at p lies in a triangle's plane, and so gets no light from it. Rounded objects need the test: the smooth normal
-// of a texel leans off its flat facet, and some of its first rays start below that facet. They are lost, as in Unity's bake.
+// of a texel leans off its flat facet, and some of its first rays start below that facet.
 bool InPlane(float3 p, Tri tr) { float3 g = cross(tr.e1.xyz, tr.e2.xyz); return abs(dot(p - tr.v0.xyz, g)) <= 2 * Eps(p) * length(g); }
 
 // Light from glowing surfaces, aimed at directly: one emissive triangle picked by its power, a point evenly over it.
@@ -663,14 +663,27 @@ void BakeTexel(uint2 id)
                 break;
             }
             Tri tr = _Tris[h];
-            if (b == 0 && !_Probe && InPlane(p, tr)) break;
+            float3 g = normalize(cross(tr.e1.xyz, tr.e2.xyz));
+            // Seen from the front only: the back of a panel right before the texel tells that the texel is hidden (see BURIED).
+            if (b == 0 && !_Probe && dot(g, d) < 0 && InPlane(p, tr))
+            {
+                // Below its own facet: sent to the same angle above it instead, so that no light is lost.
+                d -= 2 * dot(d, g) * g;
+                d0 = d;
+                t = MISS;
+                h = Hit(p, d, t, false, bary);
+                if (h < 0) { sum += thr * Sky(d); break; }
+                tr = _Tris[h];
+                g = normalize(cross(tr.e1.xyz, tr.e2.xyz));
+                if (dot(g, d) < 0 && InPlane(p, tr)) break;
+            }
             TriUV tu = _TriUVs[h];
             Mat m = _Mats[(int)tu.uv2m.z];
             float2 uv = MatUV(tu, m, bary);
             // shortcut: fixed 256px texture slices, upgrade with per-material resolution.
             float3 albedo = pow(saturate(m.albedo.rgb * _Tex.SampleLevel(sampler_linear_repeat, float3(uv, m.slices.x), 0).rgb + m.slices.w), _GI.y);
             float3 emission = m.emission.rgb * _Tex.SampleLevel(sampler_linear_repeat, float3(uv, m.slices.y), 0).rgb;
-            float3 gn = normalize(cross(tr.e1.xyz, tr.e2.xyz));
+            float3 gn = g;
             if (dot(gn, d) > 0)
             {
                 gn = -gn;

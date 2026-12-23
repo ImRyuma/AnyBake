@@ -26,7 +26,7 @@
   - Soft shadows: the sun's are twice as wide as before (Unity takes the shadow angle as a radius), and every light's edge has Unity's
     profile. Shadow Radius and Shadow Angle only soften shadows; they no longer dim the light (12% under a point light 2 m up with a 1 m radius).
   - Rounded transparent objects take all of their direct light: they lost up to 25%.
-  - Rounded glowing objects no longer light themselves.
+  - Rounded glowing objects no longer light themselves, and rounded objects under an open sky get all of its light (up to 7% was lost on some texels).
   - More materials than submeshes: the last one's color, the first one's opacity and the last glow count. Only the first did.
 - **Clear** keeps the lightmap folder when other scenes use it (baked together with this one, or copied from it): it went to the trash
   under them. Baking such a scene alone asks first, since it replaces the others' lightmaps.
