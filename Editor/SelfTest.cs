@@ -504,6 +504,22 @@ namespace AnyBake
                     float with = at(raw2, 3, 1.2f), without = at(raw3, 3, 1.2f);
                     Check(with > without + 0.01f && with < 4, "bounce adds light near the cube (" + without + " -> " + with + ")");
 
+                    // Three kilometers from the origin, a panel 2 cm in front of a surface hides what is behind it, and no darkness leaks out past its edge.
+                    if (!Baker.Hdrp)
+                    {
+                        var behind = new GameObject("Under", typeof(MeshFilter), typeof(MeshRenderer)); behind.GetComponent<MeshFilter>().sharedMesh = mesh; behind.transform.position = new Vector3(3200, 0, 0); behind.transform.localScale = Vector3.one * 0.4f;
+                        var cover = UnityEngine.Object.Instantiate(behind); cover.transform.position = new Vector3(3199, 0.02f, 0); cover.transform.localScale = new Vector3(0.2f, 1, 0.4f);
+                        foreach (var g in new[] { behind, cover }) { g.GetComponent<MeshRenderer>().sharedMaterial = white; GameObjectUtility.SetStaticEditorFlags(g, StaticEditorFlags.ContributeGI); }
+                        var mode = RenderSettings.ambientMode; var ambient = RenderSettings.ambientLight; RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat; RenderSettings.ambientLight = Color.white; light.enabled = false;
+                        var maps = Baker.Bake(new BakeSettings { texelsPerUnit = 10, atlasSize = 256, samples = 256, bounces = 2, denoise = false, hardwareRT = hw });
+                        var ur = behind.GetComponent<MeshRenderer>(); var uo = ur.lightmapScaleOffset;
+                        // GetPixelBilinear is half a texel (5 cm) off: this reads 2 cm past the edge.
+                        float beside = Enumerable.Range(0, 20).Average(i => maps[ur.lightmapIndex].GetPixelBilinear((0.5f - 0.03f / 4) * uo.x + uo.z, (0.3f + i * 0.02f) * uo.y + uo.w).r);
+                        light.enabled = true; RenderSettings.ambientMode = mode; RenderSettings.ambientLight = ambient;
+                        Check(beside > 0.95f, "no darkness leaks out from behind a panel, far from the origin (" + beside + ")");
+                        UnityEngine.Object.DestroyImmediate(behind); UnityEngine.Object.DestroyImmediate(cover);
+                    }
+
                     // As in Unity's bake: a wide sun is as bright as a sharp one on open ground, a rounded glass object takes as much direct
                     // light as a solid one, and a rounded glowing object does not light itself.
                     {
