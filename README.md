@@ -94,6 +94,19 @@ bakes and saves scenes one after the other, each with the settings it was last b
 Settings baked before). The exit code is 1 when one failed. It needs a graphics card: do not pass `-nographics`. From editor scripts:
 `Baker.Bake(settings, false)`, `BakeSelected`, `BakeLightProbes`, `BakeReflectionProbes`, `KeepState`, `SaveToPrefab`, `Clear`, and the event `Baker.Baked`.
 
+### Highlights from baked light
+
+Baked light normally makes nothing shine. With *Directional* set to **MonoSH**, `Packages/com.imryuma.anybake/Runtime/AnyBakeMonoSH.hlsl` gives
+your shaders a highlight where most of a surface's baked light comes from:
+
+- Shader Graph (URP): a **Custom Function** node, Type *File*, Source this file, Name `AnyBakeMonoSH`, inputs `LightmapUV` (Vector2, UV1),
+  `NormalWS` and `ViewDirWS` (Vector3, world space), `Smoothness` (Float), outputs `Diffuse` and `Specular` (Vector3). In a Lit graph,
+  add `Specular` x 0.04 (metals: x the base color) to Emission.
+- Hand-written shader, any pipeline: `#include` it and call `AnyBakeMonoSH` with the lightmap's color and the direction map's.
+
+A baked sun shines as URP's own realtime one does (same peak at smoothness 0.3 and 0.6, URP 14 and 17); very smooth surfaces are held back.
+One highlight per point, so several lamps blend into one.
+
 ### Probe volumes in your own shaders
 
 `Packages/com.imryuma.anybake/Runtime/AnyBakeVolume.hlsl` reads the volume an object is in (its local volume, else the
@@ -202,7 +215,7 @@ global one), the way Bakery's shaders do:
 
 Each one is marked with a `shortcut:` comment in the code.
 
-- MonoSH is the only spherical harmonics lightmap format (no color directions, no RNM), and there is no baked specular. Light cookies: as Unity's bake, their alpha, or their color without an alpha
+- MonoSH is the only spherical harmonics lightmap format (no color directions, no RNM), and baked highlights need a shader that reads it (see above). Light cookies: as Unity's bake, their alpha, or their color without an alpha
   channel; the sun's is not baked in HDRP 17.
 - Light probes: Unity has no API to create a scene's probe set, so the first bake of a scene without one runs Unity's own
   bake once at its cheapest settings to place the probes (10 - 35 s on the level below), and again whenever probes were
