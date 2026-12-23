@@ -9,6 +9,11 @@
 - **Scenes baked in a row**, also from the command line, with an exit code; an event when a bake is done.
 - The last lightmap shrinks to the smallest size its objects fit in: down to a quarter of its memory, or less. The bake log says how much
   memory the lightmaps take and which objects use the most.
+- **Skies with a small bright sun** (HDR pictures) are aimed at: 12 to 30 times less noise at the same samples and time.
+- Under a roof or ceiling made of one face, seen from behind, the ground baked black. It keeps its light now (0.850 in the middle of a
+  test room, as the exact light; Unity's bake gives 0.079 there as soon as light bounces).
+- Hardware ray tracing: light bounced off triangles several kilometers wide lost 4 to 15% (a sea, a ground plane).
+- The self-test checks a closed glowing box against its exact light (within 0.2%), and two lamps against each alone.
 - Unity 6, hardware ray tracing: the first pass of the first bake after opening the editor took cutout and transparent surfaces for
   solid ones, which darkened what is behind them (6% in a 64 sample bake).
 - The system check also tests a cutout and a bounce, which it could pass while they were broken, and its results can be copied for a
@@ -21,7 +26,7 @@
   - Soft shadows: the sun's are twice as wide as before (Unity takes the shadow angle as a radius), and every light's edge has Unity's
     profile. Shadow Radius and Shadow Angle only soften shadows; they no longer dim the light (12% under a point light 2 m up with a 1 m radius).
   - Rounded transparent objects take all of their direct light: they lost up to 25%.
-  - Rounded glowing objects no longer light themselves.
+  - Rounded glowing objects no longer light themselves, and rounded objects under an open sky get all of its light (up to 7% was lost on some texels).
   - More materials than submeshes: the last one's color, the first one's opacity and the last glow count. Only the first did.
 - **Clear** keeps the lightmap folder when other scenes use it (baked together with this one, or copied from it): it went to the trash
   under them. Baking such a scene alone asks first, since it replaces the others' lightmaps.

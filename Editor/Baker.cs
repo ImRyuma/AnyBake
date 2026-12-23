@@ -766,6 +766,43 @@ namespace AnyBake
             return free.Count;
         }
 
+        // For each texel of the sky cube, face after face, the running sum of its share of the sky's light; null for an even sky,
+        // where aiming at the bright parts would only cost a ray more.
+        internal static float[] SkyChances(RenderTexture cube)
+        {
+            int n = cube.width;
+            var flat = new RenderTexture(n, n, 0, cube.format, RenderTextureReadWrite.Linear);
+            var read = new Texture2D(n, n, TextureFormat.RGBAFloat, false, true);
+            var prev = RenderTexture.active;
+            flat.Create();
+            var cdf = new float[6 * n * n];
+            double sum = 0, area = 0; float brightest = 0;
+            for (int f = 0; f < 6; f++)
+            {
+                Graphics.CopyTexture(cube, f, 0, flat, 0, 0);
+                RenderTexture.active = flat;
+                read.ReadPixels(new Rect(0, 0, n, n), 0, 0);
+                var lum = read.GetPixels().Select(c => 0.2126f * c.r + 0.7152f * c.g + 0.0722f * c.b).Select(v => v > 0 && !float.IsInfinity(v) ? v : 0).ToArray(); // in the order FaceDir numbers them
+                for (int y = 0; y < n; y++)
+                    for (int x = 0; x < n; x++)
+                    {
+                        float u = (x + 0.5f) / n * 2 - 1, v = (y + 0.5f) / n * 2 - 1, r2 = 1 + u * u + v * v, solid = 1 / (r2 * Mathf.Sqrt(r2));
+                        // The brightest of the texels around: filtering spreads a small sun over its neighbors.
+                        float light = 0;
+                        for (int j = Mathf.Max(0, y - 1); j <= Mathf.Min(n - 1, y + 1); j++) for (int i = Mathf.Max(0, x - 1); i <= Mathf.Min(n - 1, x + 1); i++) light = Mathf.Max(light, lum[j * n + i]);
+                        brightest = Mathf.Max(brightest, light);
+                        area += solid; sum += light * solid;
+                        cdf[(f * n + y) * n + x] = (float)sum;
+                    }
+            }
+            RenderTexture.active = prev;
+            flat.Release(); Object.DestroyImmediate(flat); Object.DestroyImmediate(read);
+            if (!(sum > 0) || brightest < 20 * sum / area) return null;
+            for (int i = 0; i < cdf.Length; i++) cdf[i] = (float)(cdf[i] / sum);
+            cdf[cdf.Length - 1] = 1;
+            return cdf;
+        }
+
         static RenderTexture NewRT(int size)
         {
             var rt = new RenderTexture(size, size, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear)
@@ -1924,6 +1961,7 @@ namespace AnyBake
             var cube = new RenderTexture(skyCube ? 128 : gradient ? 32 : 4, skyCube ? 128 : gradient ? 32 : 4, 0, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear)
             { dimension = TextureDimension.Cube };
             var lightBuf = new ComputeBuffer(lightData.Count / 7, 112);
+            float[] skyCdf = null; ComputeBuffer skyBuf = null;
             var rasterMat = new Material(rasterShader);
             // Finished lightmaps wait in main memory: kept as textures, a scene with many lightmaps fills the GPU's memory.
             var rawPx = new Color[atlasCount][];
@@ -1979,6 +2017,7 @@ namespace AnyBake
                     cam.enabled = false; cam.clearFlags = CameraClearFlags.Skybox; cam.cullingMask = 0; cam.allowHDR = true;
                     cam.RenderToCubemap(cube);
                     Object.DestroyImmediate(camGo);
+                    skyCdf = SkyChances(cube);
                 }
                 else if (gradient)
                 {
@@ -2070,9 +2109,12 @@ namespace AnyBake
                 setTex("_Tex", texArray); setTex("_SkyCube", hdrpSky ? hdrpSky : cube);
                 setVec("_SkyTop", skyTop); setVec("_SkyMid", skyMid); setVec("_SkyBot", skyBot);
                 setInt("_UseSkyCube", (skyCube || gradient || hdrpSky) && !(probesOnly && probeNoSky) ? 1 : 0);
+                skyBuf = new ComputeBuffer(skyCdf != null ? skyCdf.Length : 1, 4);
+                if (skyCdf != null) skyBuf.SetData(skyCdf);
+                setBuf("_SkyCdf", skyBuf); setInt("_SkyRes", skyCdf != null && !(probesOnly && probeNoSky) ? cube.width : 0);
                 setBuf("_Cookies", cookieBuf); setTex("_CookieTex", cookieArray);
                 setBuf("_LightCells", cellBuf); setBuf("_LightIds", idBuf); setVec("_LightGrid", lightGrid);
-                setInt("_Bounces", s.bounces); setInt("_Planned", s.samples);
+                setInt("_Bounces", s.bounces);
                 setInt("_Probe", 0);
                 setVec("_GI", new Vector4(Mathf.Max(0, s.indirectIntensity), 1 / Mathf.Max(1, s.albedoBoost), s.samples / Mathf.Ceil(s.samples / 4f), s.directional && s.monoSH ? 1 : 0));
                 setVec("_AO", new Vector4(s.ambientOcclusion ? Mathf.Max(1e-4f, s.aoMaxDistance) : 0, 0, 0, 0));
@@ -2461,6 +2503,7 @@ namespace AnyBake
                 EditorUtility.ClearProgressBar();
                 if (!traced) foreach (var t in volumeTex.SelectMany(t => t)) Object.DestroyImmediate(t);
                 if (nodeBuf != null) nodeBuf.Release();
+                if (skyBuf != null) skyBuf.Release();
                 triBuf.Release(); uvBuf.Release(); matBuf.Release(); lightBuf.Release(); emitBuf.Release(); cellBuf.Release(); idBuf.Release(); cookieBuf.Release();
                 texArray.Release(); cube.Release(); cookieArray.Release();
 #if UNITY_2021_2_OR_NEWER

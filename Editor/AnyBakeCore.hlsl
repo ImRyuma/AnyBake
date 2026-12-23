@@ -43,11 +43,15 @@ static uint gGroup;                  // LOD group of the lower LOD the current r
 static float4 gMask;                 // Direct() adds the visibility of shadowmask lights here
 TextureCube<float4> _SkyCube;
 int _Samples, _Bounces;
-int _Planned; // samples each texel gets in all
+// A texel is taken for one inside or behind geometry, and filled from its neighbors, when more than this share of its rays hit the back
+// of surfaces and no lamp reaches it. Under a ceiling made of one face, seen from behind, lamps are as real as anywhere.
+#define BURIED 0.5
 int _OriginX, _OriginY; // first texel of the tile this pass covers
 int _Probe; // above 0: texels are light probe samples, see BakeTexel; the number of directions a probe looks in
 float4 _SkyTop, _SkyMid, _SkyBot; // gradient sky; _SkyTop.a = the skybox's Intensity Multiplier
 int _UseSkyCube;
+StructuredBuffer<float> _SkyCdf; // running sum of the chance to aim at each texel of the sky cube (its light), face after face
+int _SkyRes;                     // texels along the side of a face, 0: the sky is even enough to be found by bounce rays alone
 float4 _GI; // x: indirect intensity, y: 1 / albedo boost (Unity's Lighting settings of the same names), z: samples per direct light sample, w: 1 = MonoSH
 
 #define MISS 1e30
@@ -505,6 +509,49 @@ float3 Emitted(float3 p, float3 n, bool first, inout uint rng, out float3 L)
     return m.emission.rgb * _Tex.SampleLevel(sampler_linear_repeat, float3(MatUV(tu, m, b), m.slices.y), 0).rgb * (first ? TexelCos(cosN) : cosN) / 3.14159265 / (pl + pb);
 }
 
+// The direction of a point (u, v in -1..1, v down) of a sky cube face, and back.
+float3 FaceDir(int f, float2 q)
+{
+    return f == 0 ? float3(1, -q.y, -q.x) : f == 1 ? float3(-1, -q.y, q.x) : f == 2 ? float3(q.x, 1, q.y) : f == 3 ? float3(q.x, -1, -q.y) : f == 4 ? float3(q.x, -q.y, 1) : float3(-q.x, -q.y, -1);
+}
+int FaceOf(float3 d, out float2 q)
+{
+    float3 a = abs(d);
+    if (a.x >= a.y && a.x >= a.z) { q = float2(d.x > 0 ? -d.z : d.z, -d.y) / a.x; return d.x > 0 ? 0 : 1; }
+    if (a.y >= a.z) { q = float2(d.x, d.y > 0 ? d.z : -d.z) / a.y; return d.y > 0 ? 2 : 3; }
+    q = float2(d.z > 0 ? d.x : -d.x, -d.y) / a.z; return d.z > 0 ? 4 : 5;
+}
+
+// Density over directions of aiming at the sky towards d (0 without aiming).
+float SkyPdf(float3 d)
+{
+    if (_SkyRes == 0) return 0;
+    float2 q;
+    int f = FaceOf(d, q);
+    int2 t = clamp(int2((q * 0.5 + 0.5) * _SkyRes), 0, _SkyRes - 1);
+    int i = (f * _SkyRes + t.y) * _SkyRes + t.x;
+    float r2 = 1 + dot(q, q);
+    return (_SkyCdf[i] - (i > 0 ? _SkyCdf[i - 1] : 0)) * _SkyRes * _SkyRes * 0.25 * r2 * sqrt(r2);
+}
+
+// Light from the bright parts of the sky, aimed at directly: a sun in a sky picture is too small to be found by chance. Weighed against the
+// bounce ray that could go the same way, as Emitted.
+float3 SkyLight(float3 p, float3 n, bool first, inout uint rng, out float3 L)
+{
+    L = 0;
+    if (_SkyRes == 0) return 0;
+    float r = Rnd(rng);
+    int lo = 0, hi = 6 * _SkyRes * _SkyRes - 1;
+    while (lo < hi) { int mid = (lo + hi) / 2; if (_SkyCdf[mid] < r) lo = mid + 1; else hi = mid; }
+    uint side = (uint)_SkyRes, face = (uint)lo / (side * side), k = (uint)lo % (side * side);
+    float2 at = float2(k % side + Rnd(rng), k / side + Rnd(rng)) / _SkyRes * 2 - 1;
+    L = normalize(FaceDir((int)face, at));
+    float cosN = dot(n, L), t = MISS;
+    float2 unused;
+    if (cosN <= 0 || Hit(p, L, t, true, unused) >= 0) return 0;
+    return Sky(L) * (first ? TexelCos(cosN) : cosN) / 3.14159265 / (SkyPdf(L) + (first ? FirstPdf(cosN) : cosN / 3.14159265));
+}
+
 void BakeTexel(uint2 id)
 {
     id += uint2(_OriginX, _OriginY);
@@ -512,8 +559,6 @@ void BakeTexel(uint2 id)
     float4 Nw = _Nrm[id];
     float3 N = Nw.xyz;
     if (P.w == 0 || dot(N, N) < 1e-6) return;
-    // Already sure to be dropped (see Combine): most of all its samples hit back faces.
-    if (!_Probe && _Direct[id].a > 0.5 * _Planned) return;
     N = normalize(N);
     float4 acc = _Accum[id];
     uint done = (uint)acc.a, rng; // samples already accumulated
@@ -542,6 +587,12 @@ void BakeTexel(uint2 id)
         return;
     }
     float back = 0; // first-bounce rays that hit the back of a surface: the texel is inside or behind geometry
+    if (!_Probe && done == 0 && _Samples > 0) // once
+    {
+        rng = Seed(id, 0xFFFFFFu);
+        gMask = 0;
+        if (any(Direct(p0, N, true, false, -1, rng, unusedDir) > 0) || any(gMask > 0)) back = -1e6; // a lamp reaches it: not inside anything
+    }
     float occ = 0;
     uint seed = MixBits(id.x + id.y * 8192u + 1);
     uint own = _Probe ? 0 : (uint)Nw.w >> 1; // LOD group of this texel
@@ -583,6 +634,9 @@ void BakeTexel(uint2 id)
             float3 e = Emitted(p, n, true, rng, eL);
             sum += e;
             wd += float4(eL, 1) * Lum(e) * _GI.x;
+            e = SkyLight(p, n, true, rng, eL);
+            sum += e;
+            wd += float4(eL, 1) * Lum(e) * _GI.x;
         }
         float3 before = sum;
         for (int b = 0; b < _Bounces; b++)
@@ -602,10 +656,15 @@ void BakeTexel(uint2 id)
             float t = MISS;
             float2 bary;
             int h = Hit(p, d, t, false, bary);
-            if (h < 0) { sum += thr * Sky(d); break; }
+            if (h < 0)
+            {
+                float ps = max(b == 0 ? FirstPdf(dot(n, d)) : dot(n, d) / 3.14159265, 1e-6); // never 0 / 0
+                sum += thr * Sky(d) * (_Probe && b == 0 ? 1 : ps / (ps + SkyPdf(d))); // weighed against SkyLight, where that was done
+                break;
+            }
             Tri tr = _Tris[h];
             float3 g = normalize(cross(tr.e1.xyz, tr.e2.xyz));
-            // Seen from the front only: the back of a panel right before the texel tells that the texel is hidden (see Combine).
+            // Seen from the front only: the back of a panel right before the texel tells that the texel is hidden (see BURIED).
             if (b == 0 && !_Probe && dot(g, d) < 0 && InPlane(p, tr))
             {
                 // Below its own facet: sent to the same angle above it instead, so that no light is lost.
@@ -643,7 +702,7 @@ void BakeTexel(uint2 id)
             thr *= albedo;
             gGroup = 0;
             p += d * t;
-            p += gn * Eps(p);
+            p += gn * max(Eps(p), 1e-6 * max(length(tr.e1.xyz), length(tr.e2.xyz))); // a hit on a triangle kilometers wide is that much less exact
             n = gn;
             sum += thr * Direct(p, n, false, false, -1, rng, unusedDir);
             if (b >= 1 && b + 1 < _Bounces) // Russian roulette: a dim path goes on less often, weighted up when it does
@@ -652,7 +711,7 @@ void BakeTexel(uint2 id)
                 if (Rnd(rng) >= q) break;
                 thr /= q;
             }
-            if (b + 1 < _Bounces) sum += thr * Emitted(p, n, false, rng, eL); // only where a next bounce ray could also find it
+            if (b + 1 < _Bounces) sum += thr * (Emitted(p, n, false, rng, eL) + SkyLight(p, n, false, rng, eL)); // only where a next bounce ray could also find them
         }
         if (_Bounces == 0) // no bounce still needs the first ray: it tells whether the probe or texel sits inside geometry
         {
@@ -667,7 +726,7 @@ void BakeTexel(uint2 id)
     }
     if (!_Probe) { _DirAcc[id] = _DirAcc[id] + wd; _Mask[id] = _Mask[id] + msum; }
     // alpha: samples of the texel, 0 where it is mostly inside geometry, so the AO filter does not spread its darkness
-    if (!_Probe && _AO.x > 0) _Occ[id] = _Occ[id] + float4(occ, 0, 0, back * 2 <= _Samples ? _Samples : 0);
+    if (!_Probe && _AO.x > 0) _Occ[id] = _Occ[id] + float4(occ, 0, 0, back <= BURIED * _Samples ? _Samples : 0);
     _Accum[id] = acc + float4(sum * _GI.x, _Samples);
     _Direct[id] = _Direct[id] + float4(dsum, back);
 }

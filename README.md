@@ -243,6 +243,29 @@ Each one is marked with a `shortcut:` comment in the code.
 - Assumes a Linear color space project.
 - Hardware ray tracing is DX12 only (no Vulkan RT / Metal yet) and needs Unity 2021.2+.
 
+## What "correct" means here
+
+Matching Unity's bake shows that AnyBake is compatible, not that it is right: Unity's and Bakery's bakes have errors of their own. So three
+things are checked apart:
+
+- **Exact answers.** Lamps, sun shadow edges, glowing shapes and skies whose light has a formula: over 17 of them AnyBake is off by 0.4% on
+  average and 2.1% at worst, Unity's bake by 0.4% and 3.1% (built-in pipeline, 2022.3). A closed glowing box gets the exact sum of all its
+  bounces within 0.2% (in the self-test), and two lamps the sum of each alone.
+- **Relations that must hold** whatever the right values are: all light doubled, the scene turned, moved by 1.2 km, made 100 times smaller or
+  larger, its objects in another order. In 4 random scenes no object changes by more than 0.3%, and by 0.7% between the two backends.
+- **An independent referee.** Blender's Cycles measured the light at 4320 points of 8 random scenes (72 objects; glowing and
+  transparent materials, sun, rectangle and disc lights, sky, 1 to 4 bounces):
+
+  | against Cycles | objects off by more than 3% and 0.006 | average error of a point | all light |
+  |---|---|---|---|
+  | AnyBake | 10 of 72 | 0.009 | +0.01% |
+  | Unity Progressive GPU, no filtering | 25 of 72 | 0.019 | +0.13% |
+
+- **Compatibility.** Scenes set up for Unity's bake should keep their look. Some of what AnyBake copies from Unity is not
+  physical: the sun's soft shadows are as wide as if Baked Shadow Angle were a radius, a light's size only softens shadows (it shines as if
+  from its centre), rectangle lights have no falloff to their range, and the built-in pipeline's falloff is not inverse square.
+- **Where Unity is off,** AnyBake keeps the exact value: small glowing objects, and rectangle lights seen by light probes.
+
 ## Self-test
 
 ```
@@ -290,7 +313,7 @@ baked by each on 2026-12-22 on the same laptop (RTX 4070 Laptop 8 GB, Unity 2022
 | Bakery 1.98 (its defaults: 16 GI samples, Open Image Denoise, seam fixing) | 634 s | 4 |
 
 AnyBake's times are the average of two bakes, the others are single bakes. AnyBake 0.4.2 takes about 38 s in hardware (it also
-lights from the back of double sided glowing surfaces) and 50 s in software. Unity's is on DX11: on DX12 it ran out of video
+lights from the back of double sided glowing surfaces) and 50 s in software; the next version about 40 s in hardware. Unity's is on DX11: on DX12 it ran out of video
 memory here. In an older test of this level it took 216 s on DX12. Bakery used the level's own Bakery lights.
 
 ![Six views of the level baked with Unity, Bakery and AnyBake](Docs~/compare.jpg)
