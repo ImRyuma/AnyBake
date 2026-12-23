@@ -15,6 +15,7 @@ RWTexture2D<float4> _Dst;
 int _Step;
 float _TexelSize; // world size of one lightmap texel
 float _Total;     // samples per texel
+int _MonoSH;
 
 [numthreads(8, 8, 1)]
 void Bake(uint3 id : SV_DispatchThreadID) { BakeTexel(id.xy); }
@@ -102,6 +103,8 @@ void DirResolve(uint3 id : SV_DispatchThreadID)
 
 // Unity's format: rgb = dominant direction * 0.5 + 0.5, a = half-Lambert of that direction with the surface normal
 // (Unity shades with half-Lambert of the per-pixel normal divided by a, so a flat surface keeps the lightmap's color).
+// MonoSH (Bakery's format): rgb = L1 / (2 L0) * 0.5 + 0.5, L0 the lightmap's color. Alpha is ours: Unity's decoding of the same two
+// textures then gives a flat surface what MonoSH shaders give it (Geomerics' L1), so other shaders look right too.
 [numthreads(8, 8, 1)]
 void DirEncode(uint3 id : SV_DispatchThreadID)
 {
@@ -110,6 +113,13 @@ void DirEncode(uint3 id : SV_DispatchThreadID)
     if (c.a == 0 || dot(n, n) < 1e-6) { _Dst[id.xy] = 0; return; }
     float3 d = c.xyz / max(1, length(c.xyz));
     n = normalize(n);
+    if (_MonoSH)
+    {
+        float r = min(length(d), 0.999), x = dot(n, d), a = (1 - r) / (1 + r); // r, a, p, q as in AnyBakeVolumeL1
+        float p = 1 + 2 * r, q = saturate(x / max(r, 1e-6) * 0.5 + 0.5);
+        _Dst[id.xy] = float4(d * 0.5 + 0.5, saturate(0.5 * (1 + x) / (a + (1 - a) * (p + 1) * pow(max(q, 1e-6), p))));
+        return;
+    }
     // Unity's decoding is only right when the pixel's surface has the normal this texel was encoded with. Where texels
     // of differently oriented faces touch (objects with less than a texel per chart), store "no direction": plain lightmap.
     for (int y = -1; y <= 1; y++)

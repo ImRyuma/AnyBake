@@ -27,6 +27,7 @@ namespace AnyBake
         static readonly string[] Details = { "Low", "Medium", "High", "Very High", "Custom" };
         static readonly float[] PresetTexels = { 5, 10, 20, 40 };
         static readonly string[] CompressionNames = { "None", "Low Quality", "Normal Quality", "High Quality" };
+        static readonly string[] DirectionalNames = { "None", "Dominant Direction", "MonoSH" };
         static readonly LightmapCompression[] Compressions = { LightmapCompression.None, LightmapCompression.LowQuality, LightmapCompression.NormalQuality, LightmapCompression.HighQuality };
 
         static GUIStyle titleStyle, sub, bakeButton;
@@ -210,7 +211,10 @@ namespace AnyBake
             settings.atlasSize = EditorGUILayout.IntPopup(new GUIContent("Lightmap Size", "Size of each lightmap texture."), settings.atlasSize, Array.ConvertAll(SizeNames, n => new GUIContent(n)), Sizes);
             int c = Mathf.Max(0, Array.IndexOf(Compressions, settings.compression));
             settings.compression = Compressions[EditorGUILayout.Popup(new GUIContent("Compression", "Texture compression of the lightmaps. None keeps full quality but takes far more memory."), c, CompressionNames)];
-            settings.directional = EditorGUILayout.Toggle(new GUIContent("Directional", "Also bakes the dominant light direction so normal maps show in baked light. One more texture per lightmap."), settings.directional);
+            int dir = EditorGUILayout.Popup(new GUIContent("Directional", "Shows normal maps in baked light, with one more texture per lightmap. Dominant Direction: Unity's format, for any shader. MonoSH: sharper relief and shine, " +
+                "in Bakery's format, for shaders with a MonoSH option (Bakery, Mochie, VRChat Standard Lite): turn it on in the materials. Other shaders still show it, a little less exact."),
+                !settings.directional ? 0 : settings.monoSH ? 2 : 1, DirectionalNames);
+            settings.directional = dir > 0; settings.monoSH = dir == 2;
             settings.lightProbes = EditorGUILayout.Toggle(new GUIContent("Light Probes", "Also bakes the scene's light probes, which light moving and non-lightmapped objects."), settings.lightProbes);
             settings.denoise = EditorGUILayout.Toggle(new GUIContent("Denoise", "Edge-aware filter on bounced light. Direct light is never blurred."), settings.denoise);
             settings.fixSeams = EditorGUILayout.Toggle(new GUIContent("Fix Seams", "Matches lightmap texels on both sides of UV seams, so smooth surfaces show no line there."), settings.fixSeams);
