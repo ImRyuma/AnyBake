@@ -258,7 +258,7 @@ things are checked apart:
 
   | against Cycles | objects off by more than 3% and 0.006 | average error of a point | all light |
   |---|---|---|---|
-  | AnyBake | 10 of 72 | 0.009 | -0.00% |
+  | AnyBake | 10 of 72 | 0.009 | +0.01% |
   | Unity Progressive GPU, no filtering | 25 of 72 | 0.019 | +0.13% |
 
 - **Compatibility.** Scenes set up for Unity's bake should keep their look. Some of what AnyBake copies from Unity is not
@@ -313,7 +313,7 @@ baked by each on 2026-12-22 on the same laptop (RTX 4070 Laptop 8 GB, Unity 2022
 | Bakery 1.98 (its defaults: 16 GI samples, Open Image Denoise, seam fixing) | 634 s | 4 |
 
 AnyBake's times are the average of two bakes, the others are single bakes. AnyBake 0.4.2 takes about 38 s in hardware (it also
-lights from the back of double sided glowing surfaces) and 50 s in software. Unity's is on DX11: on DX12 it ran out of video
+lights from the back of double sided glowing surfaces) and 50 s in software; the next version about 40 s in hardware. Unity's is on DX11: on DX12 it ran out of video
 memory here. In an older test of this level it took 216 s on DX12. Bakery used the level's own Bakery lights.
 
 ![Six views of the level baked with Unity, Bakery and AnyBake](Docs~/compare.jpg)

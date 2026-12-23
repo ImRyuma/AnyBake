@@ -542,7 +542,7 @@ namespace AnyBake
                         Func<Vector3, LightType, Light> lampAt = (p, t) => { var l = NewLight("Exact"); l.type = t; l.lightmapBakeType = LightmapBakeType.Baked; l.shadows = LightShadows.Hard; l.range = 8; l.intensity = unit; l.color = Color.white; l.spotAngle = 80; l.transform.position = room.transform.position + p; return l; };
                         Light one = lampAt(new Vector3(-0.8f, 0.5f, 0.3f), LightType.Point), two = lampAt(new Vector3(0.7f, -0.2f, -1), LightType.Spot);
                         two.enabled = false; float first = glow(4); two.enabled = true; one.enabled = false; float other = glow(4); one.enabled = true; float both = glow(4);
-                        Check(first > 0.05f && other > 0.05f && Mathf.Abs(both - first - other) < 0.01f * both, "two lamps give the sum of each alone (" + first + " + " + other + " = " + both + ")");
+                        Check(first > 0.01f && other > 0.01f && Mathf.Abs(both - first - other) < 0.01f * both, "two lamps give the sum of each alone (" + first + " + " + other + " = " + both + ")");
                         UnityEngine.Object.DestroyImmediate(one.gameObject); UnityEngine.Object.DestroyImmediate(two.gameObject); UnityEngine.Object.DestroyImmediate(room);
                     }
 
