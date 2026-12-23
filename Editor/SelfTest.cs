@@ -55,14 +55,22 @@ namespace AnyBake
                     Func<LightType, Vector3, Vector3, Light> aimed = (t, p, e) => { var l = mixed(t, p); l.transform.eulerAngles = e; l.spotAngle = 30; return l; };
                     Vector3 down = new Vector3(90, 0, 0), toX = new Vector3(0, 90, 0), toMinusX = new Vector3(0, -90, 0);
                     foreach (var c in new[] { (LightType.Spot, down, down, 4f, true), (LightType.Spot, toX, toMinusX, 4f, false),
-                        (LightType.Rectangle, toMinusX, toX, 2f, false), (LightType.Rectangle, down, down, 20f, true) })
+                        (LightType.Rectangle, toMinusX, toX, 2f, false), (LightType.Rectangle, down, down, 20f, true), (LightType.Rectangle, down, down, 13.5f, true) })
                     {
                         if (c.Item1 == LightType.Rectangle && UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline && !Baker.Hdrp) continue; // URP bakes area lights fully
                         ls = new System.Collections.Generic.List<Light> { aimed(c.Item1, new Vector3(-c.Item4 / 2, 3, 0), c.Item2), aimed(c.Item1, new Vector3(c.Item4 / 2, 3, 0), c.Item3) };
+                        if (c.Item1 == LightType.Rectangle) foreach (var l in ls) l.areaSize = Vector2.one * 2; // reach 5 + 1.41 each
                         ch = Baker.ShadowmaskChannels(ls, MixedLightingMode.Shadowmask);
                         Check((ch[ls[1]] == ch[ls[0]]) == c.Item5, "shadowmask channels follow Unity's light bounds (" + c.Item1 + " " + c.Item4 + " m: " + ch[ls[0]] + ", " + ch[ls[1]] + ")");
                         foreach (var l in ls) UnityEngine.Object.DestroyImmediate(l.gameObject);
                     }
+                }
+
+                // An object flattened to nothing along an axis keeps valid normals (they baked as NaN), others get the usual ones.
+                {
+                    Vector3 flat = Baker.NormalMatrix(Matrix4x4.TRS(Vector3.one, Quaternion.Euler(90, 0, 0), new Vector3(4, 4, 0))).MultiplyVector(Vector3.back).normalized;
+                    var skewed = Matrix4x4.TRS(Vector3.one, Quaternion.Euler(20, 30, 0), new Vector3(1, 2, -3));
+                    Check((flat - Vector3.up).magnitude < 1e-4f && (Baker.NormalMatrix(skewed).GetColumn(1) - skewed.inverse.transpose.GetColumn(1)).magnitude < 1e-5f, "a flattened object keeps its normals (" + flat + ")");
                 }
 
                 // Triangle tree: 4096 clusters of triangles that shrink towards a corner used to make it deeper than the path tracer's stack.
@@ -232,7 +240,7 @@ namespace AnyBake
                     Func<Texture2D[], float, float, float> at = (maps, x, z) =>
                         maps[floorR.lightmapIndex].GetPixelBilinear((x / 10 + 0.5f) * so.x + so.z, (z / 10 + 0.5f) * so.y + so.w).r;
                     Check(Mathf.Abs(at(raw, -3, -2) - 1) < 0.01f, "open floor gets full sun (" + at(raw, -3, -2) + ")");
-                    Check(at(raw, 3, 2) < 0.01f, "floor under the cube is in shadow (" + at(raw, 3, 2) + ")");
+                    Check(at(raw, 3, 1.6f) > 0.99f, "texels under the cube are dropped, also with 0 bounces (" + at(raw, 3, 1.6f) + ")");
                     Check(at(raw, 3, -2) > 0.99f && at(raw, -3, 2) > 0.99f, "lightmap is not mirrored");
                     // With Adaptive Probe Volumes on (Unity 6 pipelines), Unity places no legacy light probes: their checks are skipped.
                     bool legacyProbes = LightmapSettings.lightProbes && LightmapSettings.lightProbes.count > 0;
@@ -449,6 +457,7 @@ namespace AnyBake
                     float probeWith = probe(Vector3.down);
                     s.bounces = 0;
                     var raw3 = Baker.Bake(s);
+                    Check(at(raw3, 3, 3) < 0.01f, "floor behind the cube is in shadow (" + at(raw3, 3, 3) + ")");
                     // Directional: the direction map must point at the sun (45 degrees) and Unity must be put in directional mode.
                     s.directional = true;
                     Baker.Bake(s);
@@ -748,9 +757,15 @@ namespace AnyBake
                     EditorSceneManager.SetActiveScene(scene);
                     Baker.Bake(new BakeSettings { texelsPerUnit = 4, atlasSize = 256, samples = 1, bounces = 0 });
                     var kept = Baker.All<AnyBakeStorage>();
+                    EditorSceneManager.SaveScene(second);
                     bool apart = kept.Length == 2 && kept.All(k => k.renderers.All(r => r.gameObject.scene == k.gameObject.scene)) && kept.Sum(k => k.renderers.Length) >= 4;
                     EditorSceneManager.CloseScene(second, true);
                     Check(apart && LightmapSettings.lightmaps.Length > 0 && LightmapSettings.lightmaps[floorR.lightmapIndex].lightmapColor, "two scenes baked together each store their own objects, and share the lightmaps");
+                    // The closed one still uses them: Clear must not throw them away.
+                    Baker.Clear();
+                    Check(AssetDatabase.IsValidFolder(Baker.OutputFolder(scene)), "Clear keeps lightmaps that another scene uses");
+                    AssetDatabase.DeleteAsset("Assets/AnyBakeTest/Second.unity");
+                    Baker.Bake(new BakeSettings { texelsPerUnit = 4, atlasSize = 256, samples = 1, bounces = 0 });
                 }
                 Baker.Clear();
                 Check(Baker.All<AnyBakeStorage>().Length == 0 && floorR.lightmapIndex == -1 && LightmapSettings.lightmaps.Length == 0
@@ -798,7 +813,7 @@ namespace AnyBake
                     td.treePrototypes = new[] { new TreePrototype { prefab = treePrefab } };
                     td.SetTreeInstances(new[] { new TreeInstance { prototypeIndex = 0, position = new Vector3(0.25f, 0, 0.25f), widthScale = 2, heightScale = 2,
                         color = Color.white, lightmapColor = Color.white } }, false);
-                    cube.GetComponent<MeshRenderer>().scaleInLightmap = 0;
+                    cube.GetComponent<MeshRenderer>().scaleInLightmap = 0; cube.transform.position += Vector3.up * 0.5f; // off the floor: texels under it would be dropped
                     // A hole in the middle of the terrain (cells 14-17 of 32: 8.75-11.25 m) over a slab 1 m below: the sun reaches the
                     // slab through the hole only.
                     var solid = new bool[32, 32];
@@ -827,7 +842,7 @@ namespace AnyBake
                     Baker.Clear();
                     Check(terrain.lightmapIndex == -1, "Clear unbinds the terrain");
                     UnityEngine.Object.DestroyImmediate(terrainGo);
-                    cube.GetComponent<MeshRenderer>().scaleInLightmap = 1;
+                    cube.GetComponent<MeshRenderer>().scaleInLightmap = 1; cube.transform.position -= Vector3.up * 0.5f;
                 }
 
                 // Volume: voxels read as Bakery's shaders read them (non-linear L1) give the sun from above exactly; a voxel
@@ -908,7 +923,18 @@ namespace AnyBake
                     mover.transform.position = new Vector3(0, 1, 0); receiver.Bind(); bool again = held();
                     vol.enabled = false; bool freed = !held(); vol.enabled = true;
                     Check(started && left && again && freed, "an object that starts inside a local volume lets go of it, also when the volume is disabled (" + started + ", " + left + ", " + again + ", " + freed + ")");
+                    receiver.Bind(); again = held(); mover.SetActive(false); freed = !held();
+                    Check(again && freed, "an object deactivated inside a local volume lets go of it (" + again + ", " + freed + ")");
                     UnityEngine.Object.DestroyImmediate(mover);
+                    // Static renderers let go of a disabled volume, whose textures a new volume must not take.
+                    var still = GameObject.CreatePrimitive(PrimitiveType.Sphere); still.transform.position = new Vector3(0, 1, 0);
+                    mr = still.GetComponent<MeshRenderer>(); vol.Apply(); again = held(); vol.enabled = false; freed = !held();
+                    Check(again && freed, "a local volume lets go of static objects when it is disabled (" + again + ", " + freed + ")");
+                    UnityEngine.Object.DestroyImmediate(still);
+                    var other = new GameObject("Other Volume").AddComponent<AnyBakeVolume>(); other.size = Vector3.one * 2;
+                    Baker.Bake(new BakeSettings { texelsPerUnit = 4, atlasSize = 256, samples = 1, bounces = 0 });
+                    Check(other.bakedTexture0 && other.bakedTexture0 != vol.bakedTexture0 && vol.bakedTexture0.width == 20, "a new volume leaves a disabled one's textures alone");
+                    UnityEngine.Object.DestroyImmediate(other.gameObject);
                     Baker.Clear();
                     Check(!vol.bakedTexture0, "Clear removes the volume's textures");
                     UnityEngine.Object.DestroyImmediate(vol.gameObject);

@@ -30,10 +30,21 @@ namespace AnyBake
 
         public static readonly List<AnyBakeVolume> active = new List<AnyBakeVolume>();
 
+        // Renderers this local volume lights, each with its property block from before.
+        // shortcut: what other scripts change in a block meanwhile is lost when the volume goes, upgrade if that matters.
+        readonly List<KeyValuePair<Renderer, MaterialPropertyBlock>> bound = new List<KeyValuePair<Renderer, MaterialPropertyBlock>>();
+
+        void Unbind()
+        {
+            foreach (var e in bound) if (e.Key) e.Key.SetPropertyBlock(e.Value.isEmpty ? null : e.Value);
+            bound.Clear();
+        }
+
         void OnEnable() { active.Add(this); Apply(); }
         void OnDisable()
         {
             active.Remove(this);
+            Unbind();
             foreach (var r in AnyBakeVolumeReceiver.active) r.Bind();
             if (!isGlobal || !bakedTexture0) return;
             // Another global volume takes over, else none is bound any more.
@@ -60,6 +71,7 @@ namespace AnyBake
 
         public void Apply()
         {
+            Unbind();
             if (!bakedTexture0) return;
             var b = bounds;
             if (isGlobal)
@@ -81,7 +93,11 @@ namespace AnyBake
             {
                 // An object with a receiver binds itself: it must know what it had before to leave the volume again.
                 var receiver = r.GetComponentInParent<AnyBakeVolumeReceiver>();
-                if (b.Contains(r.bounds.center) && !(receiver && receiver.enabled)) Bind(r);
+                if (!b.Contains(r.bounds.center) || receiver && receiver.enabled) continue;
+                var before = new MaterialPropertyBlock();
+                r.GetPropertyBlock(before);
+                bound.Add(new KeyValuePair<Renderer, MaterialPropertyBlock>(r, before));
+                Bind(r);
             }
             foreach (var r in AnyBakeVolumeReceiver.active) r.Bind(true);
         }

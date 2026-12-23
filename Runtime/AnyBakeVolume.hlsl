@@ -1,8 +1,9 @@
 // Reads AnyBake Volumes (and Bakery Volumes: same layout and names) in your own shaders.
 //   Hand-written shader:  #include "Packages/com.imryuma.anybake/Runtime/AnyBakeVolume.hlsl"
 //                         float3 irradiance = AnyBakeVolumeIrradiance(positionWS, normalWS);  // multiply by albedo
+//                         (HDRP's positions are relative to the camera: pass GetAbsolutePositionWS(positionWS))
 //   Shader Graph:         Custom Function node, Type File, this file, Name AnyBakeVolume,
-//                         inputs PositionWS (Vector3), NormalWS (Vector3), output Irradiance (Vector3).
+//                         inputs PositionWS (Vector3, a Position node set to Absolute World), NormalWS (Vector3), output Irradiance (Vector3).
 // A renderer bound to a local volume reads it; everything else reads the global volume. Linear color space.
 #ifndef ANYBAKE_VOLUME_INCLUDED
 #define ANYBAKE_VOLUME_INCLUDED

@@ -47,7 +47,7 @@ namespace AnyBake
         public static string LastDenoiser { get; private set; }
         public static string LastSummary { get; private set; } // one line for the bake window
 
-        class Receiver { public Component owner; public int texelFlags; public Matrix4x4 l2w; public Mesh mesh; public int w, h, atlas; public float scale; public Vector2 uvMin; public Vector4 st; public List<Vector4> seams; }
+        class Receiver { public Component owner; public int texelFlags; public Matrix4x4 l2w, n2w; public Mesh mesh; public int w, h, atlas; public float scale; public Vector2 uvMin; public Vector4 st; public List<Vector4> seams; }
 
 
         static string AlbedoMap(Material m) { return m.HasProperty("_BaseMap") ? "_BaseMap" : m.HasProperty("_MainTex") ? "_MainTex" : null; }
@@ -154,6 +154,14 @@ namespace AnyBake
             for (int i = 0; i < normals.Length; i++) if (normals[i].sqrMagnitude > 1e-12f) found[i] = normals[i];
             copy.normals = found;
             return copy;
+        }
+
+        // Matrix for normals (right under a non-uniform scale). An axis scaled to 0 counts as 1: no inverse exists otherwise.
+        internal static Matrix4x4 NormalMatrix(Matrix4x4 m)
+        {
+            for (int i = 0; i < 3; i++)
+                if (m.GetColumn(i).sqrMagnitude < 1e-20f) { m.SetColumn(i, Vector3.Cross(m.GetColumn((i + 1) % 3), m.GetColumn((i + 2) % 3)).normalized); break; }
+            return m.inverse.transpose;
         }
 
         // Triangle corners of a submesh (-1: of all of them), quads split in two; none for lines and points.
@@ -378,7 +386,7 @@ namespace AnyBake
                     // On objects with less than a texel per chart, a texel under the seam often belongs to another face:
                     // then this spot of the seam is left alone. Texels with no surface (grown by dilation) are fine.
                     var m = new Vector3(nd[idx[k] * 4], nd[idx[k] * 4 + 1], nd[idx[k] * 4 + 2]);
-                    if (w[k] > 0.01f && m.sqrMagnitude > 0.25f && Vector3.Dot(m.normalized, normal) < 0.7f) return false;
+                    if (w[k] > 0.01f && m.sqrMagnitude > 1e-6f && Vector3.Dot(m.normalized, normal) < 0.7f) return false;
                 }
                 return true;
             };
@@ -386,11 +394,10 @@ namespace AnyBake
             foreach (var r in receivers)
             {
                 if (r.atlas != atlas) continue;
-                var n2w = r.l2w.inverse.transpose; // normals under a non-uniform scale
                 for (int i = 0; i < r.seams.Count; i += 3)
                 {
                     Vector4 ea = r.seams[i], eb = r.seams[i + 1];
-                    Vector3 normal = n2w.MultiplyVector(r.seams[i + 2]).normalized;
+                    Vector3 normal = r.n2w.MultiplyVector(r.seams[i + 2]).normalized;
                     Vector2 a0 = new Vector2(ea.x * r.st.x + r.st.z, ea.y * r.st.y + r.st.w) * A, a1 = new Vector2(ea.z * r.st.x + r.st.z, ea.w * r.st.y + r.st.w) * A;
                     Vector2 b0 = new Vector2(eb.x * r.st.x + r.st.z, eb.y * r.st.y + r.st.w) * A, b1 = new Vector2(eb.z * r.st.x + r.st.z, eb.w * r.st.y + r.st.w) * A;
                     int n = Mathf.Max(1, Mathf.CeilToInt(2 * Mathf.Max((a1 - a0).magnitude, (b1 - b0).magnitude))); // two samples per texel
@@ -577,10 +584,15 @@ namespace AnyBake
             return channel;
         }
 
-        // How far a light reaches: its range, plus half the size of an area light (where Unity's bake stops it).
+        // How far a light reaches: its range, plus half the size of an area light (where Unity's bake stops it), which Light.range
+        // already holds before Unity 6.
         static float Reach(Light l)
         {
+#if UNITY_6000_0_OR_NEWER
             return l.range + (l.type == LightType.Disc ? l.areaSize.x * 0.5f : l.type == LightType.Rectangle ? l.areaSize.magnitude * 0.5f : 0);
+#else
+            return l.range;
+#endif
         }
 
         // The box a light reaches: a spot's cone (capped by its range sphere), else the box of its reach.
@@ -973,6 +985,20 @@ namespace AnyBake
             return string.IsNullOrEmpty(scene.path) ? null : Path.GetDirectoryName(scene.path).Replace('\\', '/') + "/" + scene.name + "_AnyBake";
         }
 
+        // Scenes other than those given that use files of a lightmap folder: baked together with its scene, or copied from it.
+        internal static string[] OtherUsers(string dir, params UnityEngine.SceneManagement.Scene[] but)
+        {
+            var skip = new HashSet<string>(but.Select(x => x.path));
+            var open = All<AnyBakeStorage>().Where(x => x.lightmaps.Any(t => AssetDatabase.GetAssetPath(t).StartsWith(dir + "/"))).Select(x => x.gameObject.scene.path); // maybe not saved yet
+            return AssetDatabase.FindAssets("t:Scene", new[] { "Assets" }).Select(AssetDatabase.GUIDToAssetPath)
+                .Where(p => AssetDatabase.GetDependencies(p, false).Any(f => f.StartsWith(dir + "/"))).Concat(open).Distinct().Where(p => !skip.Contains(p)).ToArray();
+        }
+
+        internal static UnityEngine.SceneManagement.Scene[] OpenScenes()
+        {
+            return Enumerable.Range(0, EditorSceneManager.sceneCount).Select(i => EditorSceneManager.GetSceneAt(i)).ToArray();
+        }
+
         static void CheckNotPlaying()
         {
             if (EditorApplication.isPlayingOrWillChangePlaymode) throw new InvalidOperationException("Leave Play mode first: what it changes in the scene is lost.");
@@ -984,7 +1010,7 @@ namespace AnyBake
         }
 
         // Removes AnyBake's lightmaps from the active scene: the bindings, the storage object and the lightmap folder (to the
-        // system trash, so it can be restored). Light probes keep their last values.
+        // system trash, so it can be restored; kept while other scenes use it). Light probes keep their last values.
         public static void Clear()
         {
             CheckNotPlaying();
@@ -993,14 +1019,28 @@ namespace AnyBake
             {
                 foreach (var r in store.renderers) if (r) { r.lightmapIndex = -1; r.lightmapScaleOffset = new Vector4(1, 1, 0, 0); }
                 foreach (var t in store.terrains) if (t) { t.lightmapIndex = -1; t.lightmapScaleOffset = new Vector4(1, 1, 0, 0); }
+                foreach (var p in store.reflectionProbes) if (p) p.bakedTexture = null;
+                foreach (var l in store.lights) if (l) Unbake(l); // also those on inactive objects, which the search below misses
                 Object.DestroyImmediate(store.gameObject);
             }
             LightmapSettings.lightmaps = new LightmapData[0];
             foreach (var store in All<AnyBakeStorage>()) store.Apply(); // the other open scenes keep theirs
-            foreach (var v in All<AnyBakeVolume>().Where(x => x.gameObject.scene == scene)) v.bakedTexture0 = v.bakedTexture1 = v.bakedTexture2 = null;
+            foreach (var v in All<AnyBakeVolume>().Where(x => x.gameObject.scene == scene))
+            {
+                bool on = v.enabled;
+                v.enabled = false; // lets go of what it lights
+                v.bakedTexture0 = v.bakedTexture1 = v.bakedTexture2 = null;
+                v.enabled = on;
+                PrefabUtility.RecordPrefabInstancePropertyModifications(v);
+            }
             foreach (var l in All<Light>()) if (l.gameObject.scene == scene && l.bakingOutput.isBaked) Unbake(l);
             string dir = OutputFolder(scene);
-            if (dir != null && AssetDatabase.IsValidFolder(dir)) AssetDatabase.MoveAssetToTrash(dir);
+            if (dir != null && AssetDatabase.IsValidFolder(dir))
+            {
+                var others = OtherUsers(dir, scene);
+                if (others.Length == 0) AssetDatabase.MoveAssetToTrash(dir);
+                else Debug.LogWarning("AnyBake: " + dir + " is kept: other scenes use its lightmaps (" + string.Join(", ", others) + ").");
+            }
             LastSummary = null;
             EditorSceneManager.MarkSceneDirty(scene);
         }
@@ -1062,6 +1102,10 @@ namespace AnyBake
                 EnsureProbeSet();
                 apvBaked = ApvBaker.BakeIfUsed(s); // Unity 6 Adaptive Probe Volumes: Unity places them, AnyBake lights them
             }
+            // Volumes are traced first and written with everything else: a cancel leaves the last bake whole.
+            var volumes = All<AnyBakeVolume>().Where(v => !probesOnly && v.isActiveAndEnabled).OrderBy(v => v.name).ToArray();
+            var volumeTex = volumes.Select(v => TraceVolume(s, v)).ToArray();
+            bool traced = false;
             int A = s.atlasSize;
 
             // 1. Geometry: world-space triangles of every GI contributor.
@@ -1292,7 +1336,7 @@ namespace AnyBake
                 List<Vector4> seams;
                 if (!s.fixSeams) seams = new List<Vector4>();
                 else if (!meshSeams.TryGetValue(mesh, out seams)) meshSeams[mesh] = seams = Seams(mesh, luv);
-                receivers.Add(new Receiver { owner = src.owner, texelFlags = src.texelFlags, l2w = l2w, mesh = mesh, scale = scale, uvMin = uvMin, seams = seams,
+                receivers.Add(new Receiver { owner = src.owner, texelFlags = src.texelFlags, l2w = l2w, n2w = NormalMatrix(l2w), mesh = mesh, scale = scale, uvMin = uvMin, seams = seams,
                     w = Mathf.Clamp(Mathf.CeilToInt(ext.x * scale), 2, A - 4), h = Mathf.Clamp(Mathf.CeilToInt(ext.y * scale), 2, A - 4) });
             }
             if (shrunk > 0 && !probesOnly) Debug.LogWarning(string.Format("AnyBake: {0} object(s) are bigger than one lightmap and get less detail than asked (most: '{1}', {2:0.#} texels per unit). Raise Lightmap Size or split them.", shrunk, shrunkMost.name, shrunkTo), shrunkMost);
@@ -1807,6 +1851,7 @@ namespace AnyBake
                             if (noUv2) Debug.LogWarning("AnyBake: mesh '" + r.mesh.name + "' has no lightmap UVs (UV2), using UV0. Enable 'Generate Lightmap UVs' on the model.", r.owner);
                             rasterMat.SetFloat("_UseUV0", noUv2 ? 1 : 0);
                             rasterMat.SetFloat("_Flags", r.texelFlags);
+                            rasterMat.SetMatrix("_N2W", r.n2w);
                             // Conservative: draw nudged by half a texel in 8 directions first, so thin triangles that cover no
                             // texel center still get texels; the exact draw comes last and wins wherever it covers.
                             for (int k = 8; k >= 0; k--)
@@ -2106,10 +2151,12 @@ namespace AnyBake
                         foreach (var target in new[] { accum, direct, lightDir, occ, noOcc }) { target.Release(); Object.DestroyImmediate(target); }
                     }
                 }
+                traced = true;
             }
             finally
             {
                 EditorUtility.ClearProgressBar();
+                if (!traced) foreach (var t in volumeTex.SelectMany(t => t)) Object.DestroyImmediate(t);
                 if (nodeBuf != null) nodeBuf.Release();
                 triBuf.Release(); uvBuf.Release(); matBuf.Release(); lightBuf.Release(); emitBuf.Release(); cellBuf.Release(); idBuf.Release(); cookieBuf.Release();
                 texArray.Release(); cube.Release(); cookieArray.Release();
@@ -2125,23 +2172,22 @@ namespace AnyBake
             string outDir = OutputFolder(scene);
             Directory.CreateDirectory(outDir);
             if (!AssetDatabase.IsValidFolder(outDir)) AssetDatabase.ImportAsset(outDir);
-            // Volumes first: they trace, so they can be canceled, and nothing of the last bake is replaced before that. Each keeps
-            // its own files, which materials may hold.
-            int volumeProbes = 0;
-            string denoiser = LastDenoiser;
+            var sharing = OtherUsers(outDir, OpenScenes());
+            if (sharing.Length > 0) Debug.LogWarning("AnyBake: this bake replaces lightmaps that other scenes also use: bake them again (" + string.Join(", ", sharing) + ").");
+            // Each volume keeps its own files, which materials may hold.
             var volumePaths = new Dictionary<AnyBakeVolume, string>();
-            var volumes = All<AnyBakeVolume>().Where(v => v.isActiveAndEnabled).OrderBy(v => v.name).ToArray();
             foreach (var v in volumes)
             {
                 string f = v.bakedTexture0 ? AssetDatabase.GetAssetPath(v.bakedTexture0) : "";
                 if (f.StartsWith(outDir + "/Volume-") && f.EndsWith("-0.asset") && !volumePaths.ContainsValue(f.Substring(0, f.Length - 8))) volumePaths[v] = f.Substring(0, f.Length - 8);
             }
-            foreach (var v in volumes)
+            for (int i = 0; i < volumes.Length; i++)
             {
-                for (int n = 0; !volumePaths.ContainsKey(v); n++) if (!volumePaths.ContainsValue(outDir + "/Volume-" + n)) volumePaths[v] = outDir + "/Volume-" + n;
-                volumeProbes += BakeVolume(s, v, volumePaths[v]);
+                var v = volumes[i];
+                // A file no volume of this bake has may be a disabled volume's.
+                for (int n = 0; !volumePaths.ContainsKey(v); n++) if (!volumePaths.ContainsValue(outDir + "/Volume-" + n) && !File.Exists(outDir + "/Volume-" + n + "-0.asset")) volumePaths[v] = outDir + "/Volume-" + n;
+                SaveVolume(v, volumeTex[i], volumePaths[v]);
             }
-            LastDenoiser = denoiser;
             // A smaller bake than the last one leaves its extra lightmaps and reflection probe textures behind: remove them
             // (in one go: one by one, 52 probe textures took 4 s). The others are overwritten, keeping their GUIDs.
             var reflection = All<ReflectionProbe>().Where(p => !Hdrp && p.isActiveAndEnabled && p.mode == ReflectionProbeMode.Baked).OrderBy(p => p.name).ToArray();
@@ -2203,7 +2249,12 @@ namespace AnyBake
             var bound = new HashSet<Component>(receivers.Select(r => r.owner));
             // Renderers left without a lightmap must not keep an index from an earlier bake: it would point at one of these lightmaps.
             foreach (var src in sources) if (!bound.Contains(src.owner) && src.owner is Renderer) ((Renderer)src.owner).lightmapIndex = -1;
-            foreach (var old in All<AnyBakeStorage>()) foreach (var r in old.renderers) if (r && !bound.Contains(r)) r.lightmapIndex = -1;
+            foreach (var old in All<AnyBakeStorage>())
+            {
+                foreach (var r in old.renderers) if (r && !bound.Contains(r)) r.lightmapIndex = -1;
+                foreach (var t in old.terrains) if (t && !bound.Contains(t)) t.lightmapIndex = -1;
+                foreach (var l in old.lights) if (l && !bakedLights.Contains(l)) Unbake(l); // also those on inactive objects
+            }
             foreach (var l in All<Light>()) if (l.bakingOutput.isBaked && !bakedLights.Contains(l)) Unbake(l); // baked last time, realtime now
             var bakedScenes = receivers.Select(r => r.owner.gameObject.scene).Concat(bakedLights.Select(l => l.gameObject.scene)).Concat(reflection.Select(p => p.gameObject.scene)).Concat(new[] { scene }).Distinct().ToArray();
             var stores = new List<AnyBakeStorage>();
@@ -2258,7 +2309,7 @@ namespace AnyBake
 
             if (BakesOnLoad) Debug.LogWarning("AnyBake: Unity is set to bake this scene when it opens and will drop these lightmaps. Turn it off in the AnyBake window, or set Lightmapping.bakeOnSceneLoad to Never.");
             LastSummary = string.Format("{0} lightmap(s) of {1}px, {2} light probes in {3:0.0}s ({4}, denoiser: {5})",
-                atlasCount, A, probeCount + volumeProbes, clock.Elapsed.TotalSeconds, LastBackend, LastDenoiser);
+                atlasCount, A, probeCount + volumeTex.Sum(t => t[0].width * t[0].height * t[0].depth), clock.Elapsed.TotalSeconds, LastBackend, LastDenoiser);
             Debug.Log(string.Format("AnyBake: {0} triangles ({11} alpha cutout), {1} renderers, {2} lightmap(s) of {3}px, {10} light probes ({12} inside geometry, filled from neighbours), {4} samples, {5} bounces in {6:0.00}s on {7} ({8}, denoiser: {9})",
                 triCount, receivers.Count, atlasCount, A, s.samples, s.bounces, clock.Elapsed.TotalSeconds, SystemInfo.graphicsDeviceName, LastBackend, LastDenoiser, probeCount, triCount - cutStart, buriedProbes));
             return raw;
@@ -2292,9 +2343,8 @@ namespace AnyBake
 
         // Probes at the volume's voxel centers, stored as Bakery Volumes store them: L1 spherical harmonics in three half4
         // 3D textures, (L0.rgb, L1z.r) (L1x.rgb, L1z.g) (L1y.rgb, L1z.b), read by shaders as L0 + dot(normal, L1).
-        // Returns the probe count.
         // shortcut: a second scene setup for the volume probes (a few seconds on big scenes), upgrade by tracing them with the lightmaps.
-        static int BakeVolume(BakeSettings s, AnyBakeVolume v, string path)
+        static Texture3D[] TraceVolume(BakeSettings s, AnyBakeVolume v)
         {
             var res = v.resolution;
             var b = v.bounds;
@@ -2354,6 +2404,14 @@ namespace AnyBake
                 tex[t] = new Texture3D(res.x, res.y, res.z, TextureFormat.RGBAHalf, false) { wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear };
                 tex[t].SetPixels(px);
                 tex[t].Apply(false);
+            }
+            return tex;
+        }
+
+        static void SaveVolume(AnyBakeVolume v, Texture3D[] tex, string path)
+        {
+            for (int t = 0; t < 3; t++)
+            {
                 string file = path + "-" + t + ".asset";
                 // Rewritten in place: materials that hold the volume (AssignVolumeToMaterials) keep pointing at it.
                 var old = AssetDatabase.LoadAssetAtPath<Texture3D>(file);
@@ -2362,10 +2420,10 @@ namespace AnyBake
             }
             v.bakedTexture0 = tex[0]; v.bakedTexture1 = tex[1]; v.bakedTexture2 = tex[2];
             EditorUtility.SetDirty(v);
+            PrefabUtility.RecordPrefabInstancePropertyModifications(v);
             foreach (var t in tex) AssetDatabase.SaveAssetIfDirty(t);
             v.Apply();
             AssignVolumeToMaterials(v, true); // materials already bound follow a moved or resized volume
-            return n;
         }
 
         // Writes a volume's textures and box into the materials of the renderers it lights, as Bakery's shader does with

@@ -71,6 +71,7 @@ namespace AnyBake
         Light[] realtime = new Light[0];
         [SerializeField] string settingsFrom; // the scene the settings were loaded for: a script reload keeps the user's edits
         bool hasStorage;
+        float scannedTexels; // the texel density tinyEmitters was found for
 
         void OnEnable()
         {
@@ -100,6 +101,7 @@ namespace AnyBake
 
         void Scan()
         {
+            scannedTexels = settings.texelsPerUnit;
             noUv = Baker.ModelsWithoutLightmapUVs(out noUvOther);
             tinyEmitters = Baker.TinyEmitters(settings.texelsPerUnit);
             lightmapped = contributors = bakedLights = 0;
@@ -116,7 +118,7 @@ namespace AnyBake
         // Things in the scene that stop a good bake, each with its fix when there is one.
         void SceneGUI()
         {
-            if (lightmapped < 0 && Event.current.type == EventType.Layout) Scan();
+            if ((lightmapped < 0 || scannedTexels != settings.texelsPerUnit && GUIUtility.hotControl == 0) && Event.current.type == EventType.Layout) Scan(); // not while a slider is dragged
             if (lightmapped < 0) return;
             var scene = EditorSceneManager.GetActiveScene();
             GUILayout.Label(string.Format("{0} lightmapped object(s), {1} baked or mixed light(s)", lightmapped, bakedLights), sub);
@@ -281,7 +283,7 @@ namespace AnyBake
                 using (new EditorGUILayout.HorizontalScope())
                 {
                     using (new EditorGUI.DisabledScope(!canBake))
-                    if (GUILayout.Button("Bake", bakeButton, GUILayout.Height(32)))
+                    if (GUILayout.Button("Bake", bakeButton, GUILayout.Height(32)) && ReplaceShared())
                     {
                         try
                         {
@@ -303,8 +305,8 @@ namespace AnyBake
                         GUIUtility.ExitGUI(); // the bake took long and changed the scene: start a fresh frame
                     }
                     using (new EditorGUI.DisabledScope(!hasStorage || !idle))
-                    if (GUILayout.Button(new GUIContent("Clear", "Removes AnyBake's lightmaps from this scene. The lightmap folder goes to the system trash."), GUILayout.Height(32), GUILayout.Width(70))
-                        && EditorUtility.DisplayDialog("AnyBake", "Remove the baked lightmaps from this scene? The lightmap folder goes to the system trash.", "Clear", "Cancel"))
+                    if (GUILayout.Button(new GUIContent("Clear", "Removes AnyBake's lightmaps from this scene. The lightmap folder goes to the system trash, unless other scenes use it."), GUILayout.Height(32), GUILayout.Width(70))
+                        && EditorUtility.DisplayDialog("AnyBake", "Remove the baked lightmaps from this scene? The lightmap folder goes to the system trash, unless other scenes use it.", "Clear", "Cancel"))
                     {
                         Baker.Clear();
                         Rescan();
@@ -323,10 +325,21 @@ namespace AnyBake
             EditorGUILayout.EndScrollView();
         }
 
+        // Lightmaps that scenes not open now also use would be replaced under them: ask.
+        static bool ReplaceShared()
+        {
+            string dir = Baker.OutputFolder(EditorSceneManager.GetActiveScene());
+            var others = dir != null && AssetDatabase.IsValidFolder(dir) ? Baker.OtherUsers(dir, Baker.OpenScenes()) : new string[0];
+            return others.Length == 0 || EditorUtility.DisplayDialog("AnyBake", "Other scenes also use this scene's lightmaps, and will show wrong lighting until they are baked again:\n" + string.Join("\n", others.Take(8)) +
+                "\n\nTo bake them together, open them too first.", "Bake", "Cancel");
+        }
+
         // A global volume around everything that is baked, one voxel per 2 m (raised so no side exceeds 64 voxels).
         [MenuItem("GameObject/Light/AnyBake Volume", false, 20)]
         static void CreateVolume(MenuCommand command)
         {
+            // From the Hierarchy's context menu Unity runs this once per selected object: one volume is enough.
+            if (command.context && command.context != Selection.objects.FirstOrDefault()) return;
             var baked = Baker.All<Renderer>().Where(r => r.enabled && GameObjectUtility.AreStaticEditorFlagsSet(r.gameObject, StaticEditorFlags.ContributeGI)).ToArray();
             var b = baked.Length > 0 ? baked[0].bounds : new Bounds(Vector3.zero, new Vector3(10, 5, 10));
             foreach (var r in baked) b.Encapsulate(r.bounds);

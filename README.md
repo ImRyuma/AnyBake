@@ -40,7 +40,7 @@ Or put the source folder in your project's `Packages/` folder, or add it with *A
 4. Press **Bake**. The scene is saved at the end (AnyBake asks first if it had unsaved changes). A progress bar shows the
    lightmap being baked and the time left; **Cancel** stops the bake;
    AnyBake writes nothing until the very end, so the previous lightmaps stay. **Clear** removes the baked lighting
-   from the scene (the lightmap folder goes to the system trash).
+   from the scene (the lightmap folder goes to the system trash, unless other scenes use it).
 
 The window has three modes, picked at the top (the choice is remembered):
 
@@ -66,9 +66,10 @@ window picks up again when the scene is opened. Keep it.
 global one), the way Bakery's shaders do:
 
 - Hand-written shader: `#include` it, then `float3 irradiance = AnyBakeVolumeIrradiance(positionWS, normalWS);` and
-  multiply by the albedo, in place of the light probe term.
+  multiply by the albedo, in place of the light probe term. In HDRP pass `GetAbsolutePositionWS(positionWS)`: its positions
+  are relative to the camera.
 - Shader Graph: a **Custom Function** node, Type *File*, Source this file, Name `AnyBakeVolume`, inputs `PositionWS`
-  and `NormalWS` (Vector3, world space), output `Irradiance` (Vector3).
+  (Vector3, a Position node set to *Absolute World*) and `NormalWS` (Vector3, world space), output `Irradiance` (Vector3).
 
 ## What it does
 

@@ -217,7 +217,7 @@ float3 TexelStep(uint2 id, int2 d, float r, float3 P, float3 N)
     int2 q = int2(id) + (r < 0 ? -d : d);
     float4 Q = _Pos[q];
     float3 n = _Nrm[q].xyz, v = Q.xyz - P;
-    bool same = Q.w != 0 && dot(n, n) > 0.25 && dot(normalize(n), N) > 0.9 && abs(dot(v, N)) < 0.2 * length(v);
+    bool same = Q.w != 0 && dot(n, n) > 1e-6 && dot(normalize(n), N) > 0.9 && abs(dot(v, N)) < 0.2 * length(v);
     return same ? v * abs(r) : 0;
 }
 
@@ -481,7 +481,7 @@ void BakeTexel(uint2 id)
     float4 P = _Pos[id];
     float4 Nw = _Nrm[id];
     float3 N = Nw.xyz;
-    if (P.w == 0 || dot(N, N) < 0.25) return;
+    if (P.w == 0 || dot(N, N) < 1e-6) return;
     N = normalize(N);
     float4 acc = _Accum[id];
     uint done = (uint)acc.a, rng; // samples already accumulated
@@ -608,12 +608,13 @@ void BakeTexel(uint2 id)
             }
             if (b + 1 < _Bounces) sum += thr * Emitted(p, n, rng, eL); // only where a next bounce ray could also find it
         }
-        if (_Probe && _Bounces == 0) // no bounce still needs the first ray: it tells whether the probe sits inside geometry
+        if (_Bounces == 0) // no bounce still needs the first ray: it tells whether the probe or texel sits inside geometry
         {
             float t = MISS;
             float2 bary;
-            int h = Hit(p, N, t, false, bary);
-            if (h >= 0 && dot(cross(_Tris[h].e1.xyz, _Tris[h].e2.xyz), N) > 0 && !((uint)_Mats[(int)_TriUVs[h].uv2m.z].emission.w & 1)) back++;
+            float3 d = _Probe ? N : CosDir(N, Sphere(Sobol(done + s, seed)));
+            int h = Hit(p, d, t, false, bary);
+            if (h >= 0 && dot(cross(_Tris[h].e1.xyz, _Tris[h].e2.xyz), d) > 0 && !((uint)_Mats[(int)_TriUVs[h].uv2m.z].emission.w & 1)) back++;
         }
         wd += float4(d0, 1) * Lum(sum - before) * _GI.x; // bounced light arrives along the first ray
     }
