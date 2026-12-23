@@ -107,7 +107,8 @@ global one), the way Bakery's shaders do:
   by HDRP's own probe baking, as their Bake button does.
 - Transparent materials (Render Type Transparent) let 1 - alpha of the light through each surface, uncolored, as in
   Unity's bake; alpha cutout materials let it through below their cutoff.
-- Soft shadows from each light's Baked Shadow Radius / Baked Shadow Angle, as in Unity's own bake.
+- Soft shadows from each light's Baked Shadow Radius / Baked Shadow Angle, with the width and profile of Unity's own bake (within
+  0.02 of the light's brightness across the edge, built-in 2022.3 and Unity 6; URP 14 for the sun).
 - Ambient occlusion (Advanced mode), with Unity's Max Distance, Indirect Contribution and Direct Contribution: within
   2% of Unity's bake along the floor next to a cube (max distance 0.5 to 2 m, contributions 1 to 2.5, direct and
   indirect light). With the denoiser on, ambient occlusion gets one pass of the edge-aware filter.
@@ -140,6 +141,8 @@ global one), the way Bakery's shaders do:
   the built-in pipeline's non-linear intensity). Bounce color is the Standard / URP Lit META pass value (diffuse plus a
   little specular), not the raw albedo; materials with a metallic or specular map, or in the specular setup, are rendered
   through that pass. Back faces absorb bounced light unless the material has Double Sided Global Illumination.
+- Renderers with more materials than submeshes: the bounce color of the last material, the opacity of the first and the glow of the last
+  that glows, as in Unity's bake.
 - LOD groups: as in Unity, only LOD 0 blocks and bounces light; the other levels get lightmaps, which their own LOD 0
   does not darken.
 - Meshes without lightmap UVs (UV2) fall back to their texture UVs, as in Unity. The window lists them and its
@@ -187,6 +190,7 @@ Each one is marked with a `shortcut:` comment in the code.
 - AnyBake Volumes: Unity's own shaders do not read them; shaders that read Bakery volumes do, and so does any shader
   that includes `Runtime/AnyBakeVolume.hlsl` (hand-written or Shader Graph). A local volume binds
   renderers through their MaterialPropertyBlock, keeping what other scripts put in it. Axis aligned, no rotation after the bake, no shadowmask channel.
+- With 0 bounces, glowing materials light nothing, as in Unity 2022.3; Unity 6 keeps their direct light.
 - HDRP: without a Static Lighting Sky the sky is black, as in Unity's bake. The Static Lighting Sky is read as HDRP last
   rendered it, so (as for Unity's own bake) render one frame in the Scene view after changing it. Tube lights are not
   baked (neither does Unity). Gamma color space projects get a warning: AnyBake always bakes in Linear.
@@ -229,6 +233,9 @@ spot, rectangle and a gradient Static Lighting Sky agree within 0-3.5%, HDRP emi
 About 80 small scenes (324 points: every kind of light, shadow settings, cookies, skies, materials, vertex colors, LODs, meshes
 without normals...) were baked by Unity and AnyBake in five pipelines (built-in 2022.3 and Unity 6, URP 14 and 17, HDRP 14). They agree
 within 3% or 0.006, but for points on a sharp edge, faded glowing materials (8% brighter), and what *Known limits* lists.
+Random scenes too: 45 of them (334 objects of every shape, scale, material, shadow setting and kind of light) agree within 3% or 0.006
+on 95% of the objects' averages in the built-in pipeline of 2022.3, and 30 (251 objects) on 99% in URP 14. The two ray tracing
+backends agree on 90 more.
 Against the exact integral, a small glowing box (a 1.2 x 0.26 x 0.02 m lamp 3.9 m above the floor, lying flat or on
 its edge, 8192 samples) bakes within 8% at 9 of 10 floor points with AnyBake (16% low at the noisiest one); Unity's bake
 ranges from 18% too dark to 61% too bright at the same points, so near small emitters a gap to Unity is often Unity's.
