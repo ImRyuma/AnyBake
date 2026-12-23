@@ -308,8 +308,8 @@ namespace AnyBake
                         GUIUtility.ExitGUI();
                     }
                 }
-                if (mode != Mode.Simple && hasStorage)
-                    using (new EditorGUI.DisabledScope(!canBake))
+                if (mode != Mode.Simple && (hasStorage || states.Length > 0))
+                    using (new EditorGUI.DisabledScope(!canBake || !hasStorage)) // greyed while a state shows, so that the buttons below stay in place
                     using (new EditorGUILayout.HorizontalScope())
                     {
                         using (new EditorGUI.DisabledScope(Selection.gameObjects.Length == 0))
