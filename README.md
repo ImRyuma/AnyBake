@@ -27,6 +27,8 @@ https://github.com/ImRyuma/AnyBake.git#v0.5.0-beta.1
 **VRChat Creator Companion:** press *Add to VCC* on the [listing page](https://imryuma.github.io/vpm-listing/), then turn on
 *Settings > Packages > Show Pre-Release Packages*: AnyBake is in beta, VCC hides it otherwise.
 
+**OpenUPM:** `openupm add com.imryuma.anybake`.
+
 Or download `AnyBake-<version>.unitypackage` from the [releases](https://github.com/ImRyuma/AnyBake/releases) and
 open it in your project (*Assets > Import Package > Custom Package*); it installs into `Packages/com.imryuma.anybake`.
 Or put the source folder in your project's `Packages/` folder, or add it with *Add package from disk* (`package.json`).
@@ -142,6 +144,10 @@ global one), the way Bakery's shaders do:
   Bakery volumes (common in VRChat worlds) light by them per pixel; your own shaders can read them too (see below).
   Voxels buried in geometry take their open neighbours' light. A global volume lights everything; a local one, the
   renderers inside it, and moving objects that carry an **AnyBake Volume Receiver** (as Bakery's volume trigger).
+- [VRC Light Volumes](https://github.com/REDSIM/VRCLightVolumes) 3.0 or newer: set *Baking Mode* to **Custom Lightmapper** on the Light
+  Volume Manager, and every bake (also **Light Probes Only**) lights them. Compared with Unity's bake of the same volumes (3.0.1, two
+  volumes, one turned): 6% brighter, as Unity 2022.3's probes are too dark (see *Known limits*), and directions within 5%. In the other
+  modes AnyBake leaves them as they are.
 - Lightmap UVs that overlap, a common cause of dark blotches, are found during the bake: the log names the worst objects and the window
   selects them.
 - Memory: the last lightmap shrinks to the smallest size its objects fit in, and the bake log says how much the lightmaps take,
@@ -242,6 +248,7 @@ Each one is marked with a `shortcut:` comment in the code.
 - Adaptive Probe Volumes: Unity's bake runs once at its cheapest settings to place the probes (AnyBake supplies the
   light), so the bake takes longer than with lightmaps alone. The seams between subdivision levels are not smoothed (an internal Unity step). A scene without a Baking Set gets one
   next to it, as Unity's Lighting window does.
+- VRC Light Volumes: a lighting state keeps lightmaps, light probes and AnyBake Volumes, not them.
 - AnyBake Volumes: Unity's own shaders do not read them; shaders that read Bakery volumes do, and so does any shader
   that includes `Runtime/AnyBakeVolume.hlsl` (hand-written or Shader Graph). A local volume binds
   renderers through their MaterialPropertyBlock, keeping what other scripts put in it. Axis aligned, no rotation after the bake, no shadowmask channel.

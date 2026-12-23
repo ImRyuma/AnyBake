@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **VRC Light Volumes** (3.0 or newer) are lit by the bake: set *Baking Mode* to *Custom Lightmapper* on the Light Volume Manager.
+- In their Progressive mode, a bake that had to place light probes first overwrote baked VRC Light Volumes with a rough light. They are left alone now.
+
 ## 0.5.0-beta.1 - 2026-12-23
 
 - **Lighting states**: keep bakes under a name (day, night, power off) and switch between them in the game with

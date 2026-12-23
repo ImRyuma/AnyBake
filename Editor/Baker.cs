@@ -975,7 +975,7 @@ namespace AnyBake
                 filteringMode = LightingSettings.FilterMode.None, directionalityMode = LightmapsMode.NonDirectional,
                 mixedBakeMode = old ? old.mixedBakeMode : Lightmapping.lightingSettingsDefaults.mixedBakeMode, // probe volumes read it
                 lightmapper = LightingSettings.Lightmapper.ProgressiveGPU }; // with the CPU one, Unity turns the Baking Set's Sky Occlusion off
-            try { ownBake = true; Lightmapping.lightingSettings = off; Lightmapping.Bake(); SessionState.SetBool(UnityBakedKey, false); }
+            try { ownBake = true; Lightmapping.lightingSettings = off; LightVolumesBaker.KeepThrough(() => Lightmapping.Bake()); SessionState.SetBool(UnityBakedKey, false); }
             finally
             {
                 ownBake = false; Lightmapping.lightingSettings = old; Object.DestroyImmediate(off);
@@ -1582,6 +1582,8 @@ namespace AnyBake
             // Volumes are traced first and written with everything else: a cancel leaves the last bake whole.
             var volumes = All<AnyBakeVolume>().Where(v => !probesOnly && !partial && v.isActiveAndEnabled).OrderBy(v => v.name).ToArray();
             var volumeTex = volumes.Select(v => TraceVolume(s, v)).ToArray();
+            Action saveLightVolumes = null;
+            int voxels = probesOnly || partial ? 0 : LightVolumesBaker.Trace(s, out saveLightVolumes);
             bool traced = false;
             int A = s.atlasSize;
 
@@ -1850,8 +1852,8 @@ namespace AnyBake
             if (shrunk > 0 && !probesOnly) Debug.LogWarning(string.Format("AnyBake: {0} object(s) are bigger than one lightmap and get less detail than asked (most: '{1}', {2:0.#} texels per unit). Raise Lightmap Size or split them.", shrunk, shrunkMost.name, shrunkTo), shrunkMost);
             // A scene lit by probes only still bakes them.
             var probeSetNow = LightmapSettings.lightProbes;
-            bool anyProbes = apvBaked || (s.lightProbes && probeSetNow && probeSetNow.count > 0) || All<AnyBakeVolume>().Any(v => v.isActiveAndEnabled);
-            if (!lightmaps && !probesOnly && !anyProbes) throw new InvalidOperationException("This scene has no light probes and no AnyBake Volume.");
+            bool anyProbes = apvBaked || (s.lightProbes && probeSetNow && probeSetNow.count > 0) || voxels > 0 || All<AnyBakeVolume>().Any(v => v.isActiveAndEnabled);
+            if (!lightmaps && !probesOnly && !anyProbes) throw new InvalidOperationException("This scene has no light probes, AnyBake Volumes or VRC Light Volumes to bake.");
             if (receivers.Count == 0 && !probesOnly && !anyProbes) throw new InvalidOperationException("Nothing to bake: no active MeshRenderer or Terrain is marked Contribute GI.");
 
             if (verts.Count == 0) { verts.AddRange(new Vector3[3]); triUVs.AddRange(new Vector4[2]); } // probes only, nothing static: buffers cannot be empty
@@ -2733,7 +2735,8 @@ namespace AnyBake
                 for (int n = 0; !volumePaths.ContainsKey(v); n++) if (!volumePaths.ContainsValue(outDir + "/Volume-" + n) && !File.Exists(outDir + "/Volume-" + n + "-0.asset")) volumePaths[v] = outDir + "/Volume-" + n;
                 SaveVolume(v, volumeTex[i], volumePaths[v]);
             }
-            int voxels = volumeTex.Sum(t => t[0].width * t[0].height * t[0].depth);
+            if (saveLightVolumes != null) saveLightVolumes();
+            voxels += volumeTex.Sum(t => t[0].width * t[0].height * t[0].depth);
             if (!lightmaps)
             {
                 // The probes store Shadowmask lights by number, and this bake numbered them anew.

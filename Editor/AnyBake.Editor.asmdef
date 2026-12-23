@@ -1,8 +1,9 @@
 {
   "name": "AnyBake.Editor",
-  "references": [ "AnyBake", "Unity.RenderPipelines.Core.Runtime", "Unity.RenderPipelines.Core.Editor" ],
+  "references": [ "AnyBake", "Unity.RenderPipelines.Core.Runtime", "Unity.RenderPipelines.Core.Editor", "red.sim.LightVolumesUdon", "red.sim.LightVolumesEditor", "UdonSharp.Runtime" ],
   "includePlatforms": [ "Editor" ],
   "versionDefines": [
-    { "name": "com.unity.render-pipelines.core", "expression": "17.0.4", "define": "ANYBAKE_APV" }
+    { "name": "com.unity.render-pipelines.core", "expression": "17.0.4", "define": "ANYBAKE_APV" },
+    { "name": "red.sim.lightvolumes", "expression": "3.0.0", "define": "ANYBAKE_LIGHT_VOLUMES" }
   ]
 }
