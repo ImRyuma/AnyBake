@@ -20,6 +20,7 @@ namespace AnyBake
         public int samples = 256;
         public int bounces = 3;
         public bool directional = false; // also bake the dominant light direction, so normal maps show in baked light (one more texture per lightmap)
+        public bool monoSH = false;      // with directional: L1 spherical harmonics in the same two textures, as Bakery's MonoSH, for shaders that read it
         public bool fixSeams = true;     // match lightmap texels on both sides of UV seams
         public bool denoise = true;    // edge-aware filter on bounced light
         public bool oidn = true;       // denoise with the Open Image Denoise shipped in the Unity editor; off or missing: built-in filter
@@ -1782,7 +1783,7 @@ namespace AnyBake
                 setBuf("_LightCells", cellBuf); setBuf("_LightIds", idBuf); setVec("_LightGrid", lightGrid);
                 setInt("_Bounces", s.bounces);
                 setInt("_Probe", 0);
-                setVec("_GI", new Vector4(Mathf.Max(0, s.indirectIntensity), 1 / Mathf.Max(1, s.albedoBoost), s.samples / Mathf.Ceil(s.samples / 4f), 0));
+                setVec("_GI", new Vector4(Mathf.Max(0, s.indirectIntensity), 1 / Mathf.Max(1, s.albedoBoost), s.samples / Mathf.Ceil(s.samples / 4f), s.directional && s.monoSH ? 1 : 0));
                 setVec("_AO", new Vector4(s.ambientOcclusion ? Mathf.Max(1e-4f, s.aoMaxDistance) : 0, 0, 0, 0));
 
                 // Runs `total` samples per texel in GPU passes of about 200 ms, timed as they go: Windows resets the GPU (and
@@ -1966,7 +1967,7 @@ namespace AnyBake
                                 cs.SetFloat("_TexelSize", 1f / s.texelsPerUnit);
                                 foreach (int step in new[] { 1, 2, 4 }) { cs.SetInt("_Step", step); pass("Filter"); }
                             }
-                            cs.SetTexture(encode, "_Nrm", nrm);
+                            cs.SetTexture(encode, "_Nrm", nrm); cs.SetInt("_MonoSH", s.monoSH ? 1 : 0);
                             pass("DirEncode");
                             for (int i = 0; i < 8; i++) pass("Dilate");
                             var dtex = new Texture2D(A, A, TextureFormat.RGBA32, false, true);

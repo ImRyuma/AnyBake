@@ -47,7 +47,7 @@ int _OriginX, _OriginY; // first texel of the tile this pass covers
 int _Probe; // above 0: texels are light probe samples, see BakeTexel; the number of directions a probe looks in
 float4 _SkyTop, _SkyMid, _SkyBot; // gradient sky; _SkyTop.a = the skybox's Intensity Multiplier
 int _UseSkyCube;
-float4 _GI; // x: indirect intensity, y: 1 / albedo boost (Unity's Lighting settings of the same names), z: samples per direct light sample
+float4 _GI; // x: indirect intensity, y: 1 / albedo boost (Unity's Lighting settings of the same names), z: samples per direct light sample, w: 1 = MonoSH
 
 #define MISS 1e30
 
@@ -99,6 +99,18 @@ float3 CosDir(float3 n, float3 onSphere)
     float3 v = n + onSphere;
     return dot(v, v) < 1e-8 ? n : normalize(v);
 }
+
+// How much light arriving at an angle of this cosine counts in a lightmap texel. MonoSH lightmaps hold the average light instead,
+// from whatever direction (a quarter of it: L0), as Bakery's do; its cap makes it fade out at grazing angles rather than stop.
+float TexelCos(float c) { return _GI.w > 0 ? min(c, 0.25) : c; }
+
+// Direction of a texel's first ray, spread over the hemisphere like the light it looks for: by the cosine, or evenly for MonoSH.
+float3 FirstDir(float3 n, uint i, uint seed)
+{
+    float3 s = Sphere(Sobol(i, seed));
+    return _GI.w > 0 ? (dot(s, n) < 0 ? -s : s) : CosDir(n, s);
+}
+float FirstPdf(float c) { return _GI.w > 0 ? 0.15915494 : c / 3.14159265; } // its density over directions
 
 // Hit(): any = 0 finds the nearest hit, 1 any hit, LIGHT_RAY any hit on the way to a light (see Cut).
 #define LIGHT_RAY 2
@@ -431,7 +443,7 @@ float3 Direct(float3 p, float3 n, bool first, bool unshadowed, int one, inout ui
             if (maskOnly) { gMask += float4(l.ind.w == 0, l.ind.w == 1, l.ind.w == 2, l.ind.w == 3); continue; } // no dynamic index: FXC cannot unroll it
             // A probe takes the light itself, not its cosine to the axis: it is placed by direction later. Surfaces its rays
             // bounce off take the cosine as any surface does.
-            float w = _Probe && first ? 1 : ndl;
+            float w = !first ? ndl : _Probe ? 1 : TexelCos(ndl);
             sum += c * w;
             wdir += float4(L, 1) * Lum(c * w);
         }
@@ -447,8 +459,8 @@ float3 Direct(float3 p, float3 n, bool first, bool unshadowed, int one, inout ui
 
 // Light from glowing surfaces, aimed at directly: one emissive triangle picked by its power, a point evenly over it.
 // Weighed against the bounce ray that could hit the same triangle (balance heuristic), so neither counts it twice.
-// L: where it comes from.
-float3 Emitted(float3 p, float3 n, inout uint rng, out float3 L)
+// first: for a texel itself, not a bounce. L: where it comes from.
+float3 Emitted(float3 p, float3 n, bool first, inout uint rng, out float3 L)
 {
     L = 0;
     if (_EmitCount == 0) return 0;
@@ -471,8 +483,8 @@ float3 Emitted(float3 p, float3 n, inout uint rng, out float3 L)
     float t = dist * 0.999;
     float2 unused;
     if (Hit(p, L, t, true, unused) >= 0) return 0;
-    float pl = tu.uv2m.w * 2 / area2 * d2 / cosL, pb = cosN / 3.14159265; // both as densities over directions
-    return m.emission.rgb * _Tex.SampleLevel(sampler_linear_repeat, float3(MatUV(tu, m, b), m.slices.y), 0).rgb * pb / (pl + pb);
+    float pl = tu.uv2m.w * 2 / area2 * d2 / cosL, pb = first ? FirstPdf(cosN) : cosN / 3.14159265; // both as densities over directions
+    return m.emission.rgb * _Tex.SampleLevel(sampler_linear_repeat, float3(MatUV(tu, m, b), m.slices.y), 0).rgb * (first ? TexelCos(cosN) : cosN) / 3.14159265 / (pl + pb);
 }
 
 void BakeTexel(uint2 id)
@@ -548,7 +560,7 @@ void BakeTexel(uint2 id)
         float3 d0 = 0, eL;
         if (!_Probe && _Bounces > 0) // a probe's first ray goes one fixed way: nothing to aim
         {
-            float3 e = Emitted(p, n, rng, eL);
+            float3 e = Emitted(p, n, true, rng, eL);
             sum += e;
             wd += float4(eL, 1) * Lum(e) * _GI.x;
         }
@@ -557,7 +569,7 @@ void BakeTexel(uint2 id)
         {
             float3 d;
             if (b > 0) d = CosDir(n, Sphere(rng));
-            else if (!_Probe) d = CosDir(n, Sphere(Sobol(done + s, seed)));
+            else if (!_Probe) d = FirstDir(n, done + s, seed);
             else
             {
                 // A probe's direction stands for an equal share of the sphere: anywhere in that cap, so small lights are not missed.
@@ -591,7 +603,7 @@ void BakeTexel(uint2 id)
             {
                 // Glow, of a front face or a double sided one. Weighed against aiming at this triangle from the last point (Emitted),
                 // where that was done.
-                float pb = dot(n, d) / 3.14159265, pl = tu.uv2m.w * 2 / length(cross(tr.e1.xyz, tr.e2.xyz)) * t * t / -dot(gn, d);
+                float pb = b == 0 ? FirstPdf(dot(n, d)) : dot(n, d) / 3.14159265, pl = tu.uv2m.w * 2 / length(cross(tr.e1.xyz, tr.e2.xyz)) * t * t / -dot(gn, d);
                 sum += thr * emission * (_Probe && b == 0 || tu.uv2m.w == 0 ? 1 : pb / (pb + pl));
             }
             thr *= albedo;
@@ -606,16 +618,17 @@ void BakeTexel(uint2 id)
                 if (Rnd(rng) >= q) break;
                 thr /= q;
             }
-            if (b + 1 < _Bounces) sum += thr * Emitted(p, n, rng, eL); // only where a next bounce ray could also find it
+            if (b + 1 < _Bounces) sum += thr * Emitted(p, n, false, rng, eL); // only where a next bounce ray could also find it
         }
         if (_Bounces == 0) // no bounce still needs the first ray: it tells whether the probe or texel sits inside geometry
         {
             float t = MISS;
             float2 bary;
-            float3 d = _Probe ? N : CosDir(N, Sphere(Sobol(done + s, seed)));
+            float3 d = _Probe ? N : FirstDir(N, done + s, seed);
             int h = Hit(p, d, t, false, bary);
             if (h >= 0 && dot(cross(_Tris[h].e1.xyz, _Tris[h].e2.xyz), d) > 0 && !((uint)_Mats[(int)_TriUVs[h].uv2m.z].emission.w & 1)) back++;
         }
+        if (!_Probe && _GI.w > 0) sum = before + (sum - before) * 2 * TexelCos(dot(N, d0)); // the first ray's cosine over pi, over its density
         wd += float4(d0, 1) * Lum(sum - before) * _GI.x; // bounced light arrives along the first ray
     }
     if (!_Probe) { _DirAcc[id] = _DirAcc[id] + wd; _Mask[id] = _Mask[id] + msum; }
