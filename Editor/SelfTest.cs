@@ -401,6 +401,30 @@ namespace AnyBake
                         Check(Mathf.Abs(through - 0.49f) < 0.05f, "transparent glass lets 1 - alpha through each face (" + through + ")");
                         UnityEngine.Object.DestroyImmediate(pane);
                     }
+                    // Colored glass (_TransparencyLM): each face multiplies the light by its color, and the alpha does not count.
+                    {
+                        var stained = ShaderUtil.CreateShaderAsset("Shader \"Hidden/AnyBakeGlassTest\" { Properties { _Color (\"\", Color) = (0,0,0,1) _TransparencyLM (\"\", 2D) = \"white\" {} } SubShader { Tags { \"RenderType\" = \"Transparent\" } Pass { Tags { \"LightMode\" = \"Meta\" } Cull Off CGPROGRAM\n#pragma vertex vert\n#pragma fragment frag\n#include \"UnityCG.cginc\"\n"
+                            + "float4 vert(float4 v : POSITION) : SV_POSITION { return mul(UNITY_MATRIX_VP, float4(v.xyz, 1)); }\nfloat4 frag() : SV_Target { return float4(0, 0, 0, 1); }\nENDCG } } }", false);
+                        var color = new Texture2D(1, 1, TextureFormat.RGBA32, false, true); color.SetPixel(0, 0, new Color(0.5f, 1, 0)); color.Apply();
+                        var pane = GameObject.CreatePrimitive(PrimitiveType.Cube); pane.transform.position = new Vector3(-3, 2, -2); pane.transform.localScale = new Vector3(2, 0.02f, 2);
+                        var paneMat = new Material(stained); paneMat.SetTexture("_TransparencyLM", color);
+                        pane.GetComponent<MeshRenderer>().sharedMaterial = paneMat; pane.GetComponent<MeshRenderer>().receiveGI = ReceiveGI.LightProbes;
+                        GameObjectUtility.SetStaticEditorFlags(pane, StaticEditorFlags.ContributeGI);
+                        var set = new BakeSettings { texelsPerUnit = 10, atlasSize = 256, samples = 256, bounces = 0, hardwareRT = hw };
+                        var stainedRaw = Baker.Bake(set);
+                        Color sun = Color.clear;
+                        for (int dx = -3; dx <= 3; dx++) for (int dz = -3; dz <= 3; dz++) sun += stainedRaw[floorR.lightmapIndex].GetPixelBilinear(((-3 + dx * 0.1f) / 10 + 0.5f) * floorR.lightmapScaleOffset.x + floorR.lightmapScaleOffset.z, ((-2 + dz * 0.1f) / 10 + 0.5f) * floorR.lightmapScaleOffset.y + floorR.lightmapScaleOffset.w) / 49;
+                        Check(Mathf.Abs(sun.r - 0.25f) < 0.05f && sun.g > 0.99f && sun.b < 0.01f, "colored glass gives its color to the light (" + sun + ")");
+                        // Clear glass must change nothing, bounces included: against the software backend without it.
+                        paneMat.SetTexture("_TransparencyLM", Texture2D.whiteTexture);
+                        set.bounces = 2; set.samples = 1024;
+                        float behind = Baker.Bake(set)[floorR.lightmapIndex].GetPixels().Average(c => c.r);
+                        UnityEngine.Object.DestroyImmediate(pane);
+                        set.hardwareRT = false;
+                        float open = Baker.Bake(set)[floorR.lightmapIndex].GetPixels().Average(c => c.r);
+                        Check(Mathf.Abs(behind / open - 1) < 0.01f, "clear glass changes nothing (" + behind + ", " + open + ")");
+                        UnityEngine.Object.DestroyImmediate(paneMat); UnityEngine.Object.DestroyImmediate(color); UnityEngine.Object.DestroyImmediate(stained);
+                    }
                     // What Unity's bake lets the sun through: Cast Shadows Off, a submesh without a material, and any caster where the
                     // surface itself has Receive Shadows off.
                     {
