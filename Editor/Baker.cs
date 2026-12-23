@@ -803,6 +803,39 @@ namespace AnyBake
             return cdf;
         }
 
+        public static Component[] LastOverlaps = new Component[0]; // objects of the last bake whose lightmap UVs overlap, worst first
+
+        // Objects of a lightmap with more than 2% of their texels under two charts or more: light meant for one part shows on another.
+        static void FindOverlaps(List<Receiver> receivers, int atlas, Material raster, RenderTexture target, Texture2D read, List<(Component owner, float share)> found)
+        {
+            var mine = receivers.Where(r => r.atlas == atlas && r.mesh.uv2.Length > 0).ToList(); // the others were told about already
+            if (mine.Count == 0) return;
+            Graphics.SetRenderTarget(target);
+            GL.Clear(false, true, Color.clear);
+            foreach (var r in mine)
+            {
+                raster.SetVector("_ST", r.st);
+                raster.SetPass(2);
+                for (int sub = 0; sub < r.mesh.subMeshCount; sub++) Graphics.DrawMeshNow(r.mesh, Matrix4x4.identity, sub);
+            }
+            RenderTexture.active = target;
+            read.ReadPixels(new Rect(0, 0, read.width, read.height), 0, 0);
+            var px = read.GetRawTextureData<float>();
+            int A = read.width;
+            foreach (var r in mine)
+            {
+                int x0 = Mathf.RoundToInt((r.st.x * r.uvMin.x + r.st.z) * A), y0 = Mathf.RoundToInt((r.st.y * r.uvMin.y + r.st.w) * A), covered = 0, twice = 0;
+                for (int y = Mathf.Max(0, y0); y < Mathf.Min(A, y0 + r.h); y++)
+                    for (int x = Mathf.Max(0, x0); x < Mathf.Min(A, x0 + r.w); x++)
+                    {
+                        float n = px[(y * A + x) * 4];
+                        if (n > 0.5f) covered++;
+                        if (n > 1.5f) twice++;
+                    }
+                if (twice > 4 && twice > covered * 0.02f) found.Add((r.owner, twice / (float)covered));
+            }
+        }
+
         static RenderTexture NewRT(int size)
         {
             var rt = new RenderTexture(size, size, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear)
@@ -1308,7 +1341,7 @@ namespace AnyBake
                 if (others.Length == 0) AssetDatabase.MoveAssetToTrash(dir);
                 else Debug.LogWarning("AnyBake: " + dir + " is kept: other scenes use its lightmaps (" + string.Join(", ", others) + ").");
             }
-            LastSummary = null;
+            LastSummary = null; LastOverlaps = new Component[0];
             EditorSceneManager.MarkSceneDirty(scene);
         }
 
@@ -1967,6 +2000,7 @@ namespace AnyBake
             var rawPx = new Color[atlasCount][];
             var readback = new Texture2D(A, A, TextureFormat.RGBAFloat, false, true);
             var dirPng = new byte[atlasCount][];
+            var overlaps = new List<(Component owner, float share)>();
             bool useMask = mixedMode == MixedLightingMode.Shadowmask && channel.Count > 0;
             var maskPng = new byte[useMask ? atlasCount : 0][];
             int probeCount = 0, buriedProbes = 0;
@@ -2207,6 +2241,7 @@ namespace AnyBake
                                     Graphics.DrawMeshNow(r.mesh, r.l2w, sub);
                             }
                         }
+                        FindOverlaps(receivers, atlas, rasterMat, tmp, readback, overlaps);
                         foreach (var target in new[] { accum, direct, dirAcc, mask, occ }) { Graphics.SetRenderTarget(target); GL.Clear(false, true, Color.clear); }
 
                         // 6. Path trace.
@@ -2419,8 +2454,8 @@ namespace AnyBake
                                     if (k < ProbeDirs) sh[start + i].AddDirectionalLight(dn, seen[t], norm * 4 / (ProbeDirs * ProbeSamples));
                                     if (k < ProbeDirs) back[start + i] += lit[t].a / (ProbeDirs * ProbeSamples); // back-face hits of this direction's first rays
                                     // An area light seen from the side lights the probe mostly from its near part: its average direction.
-                                    // How spread out its light is (focus: length of the average direction, 1 = one direction) softens it
-                                    // as a lobe would: band 1 scaled by focus (exact), band 2 by focus^3 (a von Mises-Fisher lobe's ratio).
+                                    // How spread out its light is (focus: length of the average direction, 1 = one direction) softens
+                                    // it: band 1 scaled by focus (exact), band 2 by focus x (2 focus - 1), exact for a light that looks evenly round.
                                     else if (lit[t].maxColorComponent > 0)
                                     {
                                         var m = new Vector3(came[t].r, came[t].g, came[t].b);
@@ -2428,7 +2463,7 @@ namespace AnyBake
                                         var one = new SphericalHarmonicsL2();
                                         one.AddDirectionalLight(came[t].a > 0 && m != Vector3.zero ? m.normalized : (Vector3)dn, lit[t], norm / ProbeSamples);
                                         for (int c = 0; c < 3; c++)
-                                            for (int b = 0; b < 9; b++) shDirect[start + i][c, b] += one[c, b] * (b == 0 ? 1 : b < 4 ? focus : focus * focus * focus);
+                                            for (int b = 0; b < 9; b++) shDirect[start + i][c, b] += one[c, b] * (b == 0 ? 1 : b < 4 ? focus : focus * Mathf.Max(0, 2 * focus - 1));
                                     }
                                     if (k < ProbeDirs) continue;
                                     var o = outputs[k - ProbeDirs];
@@ -2666,6 +2701,10 @@ namespace AnyBake
                 atlasCount, sizeText, probeCount + voxels, clock.Elapsed.TotalSeconds, LastBackend, LastDenoiser);
             Debug.Log(string.Format("AnyBake: {0} triangles ({11} alpha cutout), {1} renderers, {2} lightmap(s) of {3}, {10} light probes ({12} inside geometry, filled from neighbours), {4} samples, {5} bounces in {6:0.00}s on {7} ({8}, denoiser: {9})",
                 triCount, receivers.Count, atlasCount, sizeText, s.samples, s.bounces, clock.Elapsed.TotalSeconds, SystemInfo.graphicsDeviceName, LastBackend, LastDenoiser, probeCount, triCount - cutStart, buriedProbes));
+            LastOverlaps = overlaps.OrderByDescending(o => o.share).Select(o => o.owner).ToArray();
+            if (overlaps.Count > 0)
+                Debug.LogWarning(string.Format("AnyBake: the lightmap UVs of {0} object(s) overlap, so light and shadows of one part show on another. Turn on Generate Lightmap UVs on their models, or unwrap them again. Worst: {1}.",
+                    overlaps.Count, string.Join(", ", overlaps.OrderByDescending(o => o.share).Take(5).Select(o => string.Format("{0} {1:0}%", o.owner.name, 100 * o.share)).ToArray())), LastOverlaps[0]);
             if (atlasCount > 0)
             {
                 double area = sizes.Sum(n => (double)n * n), used = receivers.Sum(r => (double)(r.w + 4) * (r.h + 4));

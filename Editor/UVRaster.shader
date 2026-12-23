@@ -67,5 +67,29 @@ Shader "Hidden/AnyBake/UVRaster"
             float4 frag(v2f i) : SV_Target { return tex2D(_MainTex, i.uv).a; }
             ENDCG
         }
+
+        // Adds 1 to every texel a triangle covers in lightmap UV space: above 1, charts overlap.
+        Pass
+        {
+            Cull Off ZTest Always ZWrite Off
+            Blend One One
+
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment frag
+            #include "UnityCG.cginc"
+
+            float4 _ST;
+            float4 vert(float4 vertex : POSITION, float2 uv1 : TEXCOORD1) : SV_POSITION
+            {
+                float2 uv = uv1 * _ST.xy + _ST.zw;
+                #if UNITY_UV_STARTS_AT_TOP
+                uv.y = 1 - uv.y;
+                #endif
+                return float4(uv * 2 - 1, 0.5, 1);
+            }
+            float4 frag() : SV_Target { return 1; }
+            ENDCG
+        }
     }
 }
