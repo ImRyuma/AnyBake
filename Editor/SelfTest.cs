@@ -907,6 +907,19 @@ namespace AnyBake
                     UnityEngine.Object.DestroyImmediate(folded);
                     Baker.Bake(bs);
 
+                    // One object alone: it takes the new light, in place, and the others' texels do not change.
+                    {
+                        Func<Renderer, float> mean = r => { var maps = LightmapSettings.lightmaps; var src = maps[r.lightmapIndex].lightmapColor; string p = AssetDatabase.GetAssetPath(src), c = "Assets/AnyBakeTest/Copy.exr"; File.Copy(p, c, true); AssetDatabase.ImportAsset(c); var imp = (TextureImporter)AssetImporter.GetAtPath(c); imp.textureType = TextureImporterType.Default; imp.sRGBTexture = false; imp.isReadable = true; imp.textureCompression = TextureImporterCompression.Uncompressed; imp.SaveAndReimport(); var t = AssetDatabase.LoadAssetAtPath<Texture2D>(c); var o = r.lightmapScaleOffset; return Enumerable.Range(0, 100).Average(i => t.GetPixelBilinear((i % 10 + 0.5f) / 10 * o.x + o.z, (i / 10 + 0.5f) / 10 * o.y + o.w).r); };
+                        var tileR = tile.GetComponent<MeshRenderer>(); var place = tileR.lightmapScaleOffset; float tileWas = mean(tileR), floorWas = mean(floorR);
+                        float power = light.intensity; light.intensity = power * 0.5f;
+                        Baker.BakeSelected(bs, new[] { kit });
+                        light.intensity = power;
+                        float tileNow = mean(tileR), floorNow = mean(floorR);
+                        Check(tileWas > 0.5f && tileNow < tileWas * 0.6f && tileNow > 0.1f && Mathf.Abs(floorNow - floorWas) < 1e-4f && tileR.lightmapScaleOffset == place && !File.Exists(Baker.OutputFolder(scene) + "/Merge.exr"),
+                            "one object bakes alone, in place (" + tileWas + " -> " + tileNow + "; the floor " + floorWas + " -> " + floorNow + ")");
+                        Baker.Bake(bs);
+                    }
+
                     Baker.SaveToPrefab(kit);
                     bool own = !kit.GetComponent<AnyBakeStorage>().enabled && LightmapSettings.lightmaps.Length == 1;
                     var copy = (GameObject)UnityEngine.Object.Instantiate(AssetDatabase.LoadAssetAtPath<GameObject>("Assets/AnyBakeTest/Kit.prefab")); var copyR = copy.GetComponentInChildren<MeshRenderer>();

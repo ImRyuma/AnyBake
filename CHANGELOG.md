@@ -4,6 +4,7 @@
 
 - **Lighting states**: keep bakes under a name (day, night, power off) and switch between them in the game with
   `AnyBakeStorage.Show("Night")`: lightmaps, light probes, volumes and reflection probes.
+- **Selected Only**: bakes the selected objects again and keeps the rest of the lightmaps.
 - **Prefabs that keep their lighting** (*GameObject > Light > Save AnyBake Lighting Into Prefab*): rooms and props made while the
   game runs are lit by their baked lightmaps.
 - **Scenes baked in a row**, also from the command line, with an exit code; an event when a bake is done.

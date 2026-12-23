@@ -91,6 +91,7 @@ namespace AnyBake
             EditorSceneManager.activeSceneChangedInEditMode -= SceneChanged;
         }
         void OnFocus() { Rescan(); }
+        void OnSelectionChange() { Repaint(); }
         void Rescan() { noUv = null; lightmapped = -1; Repaint(); }
         void SceneChanged(UnityEngine.SceneManagement.Scene a, UnityEngine.SceneManagement.Scene b) { LoadSceneSettings(); Rescan(); }
 
@@ -311,6 +312,8 @@ namespace AnyBake
                     using (new EditorGUI.DisabledScope(!canBake))
                     using (new EditorGUILayout.HorizontalScope())
                     {
+                        using (new EditorGUI.DisabledScope(Selection.gameObjects.Length == 0))
+                            if (GUILayout.Button(new GUIContent("Selected Only", "Bakes the selected objects again, in the place they have in the lightmaps, and keeps everything else. For an object you moved or repainted: what it changes on its neighbors shows after a full bake."), EditorStyles.miniButton)) RunBake(() => Baker.BakeSelected(settings, Selection.gameObjects));
                         if (GUILayout.Button(new GUIContent("Light Probes Only", "Bakes the light probes and AnyBake Volumes again and keeps the lightmaps. For probes you moved or added; after changing lights or objects, use Bake."), EditorStyles.miniButton)) RunBake(() => Baker.BakeLightProbes(settings));
                         if (GUILayout.Button(new GUIContent("Reflection Probes Only", "Renders the baked reflection probes again and keeps everything else."), EditorStyles.miniButton)) RunBake(Baker.BakeReflectionProbes);
                     }

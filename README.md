@@ -42,8 +42,9 @@ Or put the source folder in your project's `Packages/` folder, or add it with *A
    AnyBake writes nothing until the very end, so the previous lightmaps stay. **Clear** removes the baked lighting
    from the scene (the lightmap folder goes to the system trash, unless other scenes use it).
 
-Once a scene is baked, **Light Probes Only** (with the AnyBake Volumes) and **Reflection Probes Only** (Advanced and Expert modes)
-bake those again and keep the lightmaps: quick when only probes moved. After changing lights or objects, use **Bake**.
+Once a scene is baked, **Selected Only**, **Light Probes Only** (with the AnyBake Volumes) and **Reflection Probes Only** (Advanced and
+Expert modes) bake just that again. Selected objects keep their place in the lightmaps and are lit by the whole scene, but the shadows and
+bounced light they put on their neighbors change only with a full **Bake**, as do lights added since.
 
 The window has three modes, picked at the top (the choice is remembered):
 
@@ -91,7 +92,7 @@ Unity -batchmode -projectPath <project> -executeMethod AnyBake.Baker.BakeScenes 
 
 bakes and saves scenes one after the other, each with the settings it was last baked with (without `-scenes`: those of the Build
 Settings baked before). The exit code is 1 when one failed. It needs a graphics card: do not pass `-nographics`. From editor scripts:
-`Baker.Bake(settings, false)`, `BakeLightProbes`, `BakeReflectionProbes`, `KeepState`, `SaveToPrefab`, `Clear`, and the event `Baker.Baked`.
+`Baker.Bake(settings, false)`, `BakeSelected`, `BakeLightProbes`, `BakeReflectionProbes`, `KeepState`, `SaveToPrefab`, `Clear`, and the event `Baker.Baked`.
 
 ### Probe volumes in your own shaders
 
