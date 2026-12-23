@@ -104,7 +104,8 @@ your shaders a highlight where most of a surface's baked light comes from:
   add `Specular` x 0.04 (metals: x the base color) to Emission.
 - Hand-written shader, any pipeline: `#include` it and call `AnyBakeMonoSH` with the lightmap's color and the direction map's.
 
-A baked sun shines as URP's own realtime one does (same peak at smoothness 0.3 and 0.6, URP 14 and 17); very smooth surfaces are held back.
+A baked sun shines as URP's own realtime one does (same peak at smoothness 0.3 and 0.6, URP 14 and 17); very smooth surfaces are held back. In the
+built-in pipeline the highlight is brighter than Unity's own at 0.6 (by half).
 One highlight per point, so several lamps blend into one.
 
 ### Probe volumes in your own shaders
