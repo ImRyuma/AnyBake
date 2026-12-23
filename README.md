@@ -24,6 +24,9 @@ Unity 2021.3 or newer (tested: 2021.3, 2022.3, 6000.0). In *Window > Package Man
 https://github.com/ImRyuma/AnyBake.git#v0.5.0-beta.1
 ```
 
+**VRChat Creator Companion:** press *Add to VCC* on the [listing page](https://imryuma.github.io/vpm-listing/), then turn on
+*Settings > Packages > Show Pre-Release Packages*: AnyBake is in beta, VCC hides it otherwise.
+
 Or download `AnyBake-<version>.unitypackage` from the [releases](https://github.com/ImRyuma/AnyBake/releases) and
 open it in your project (*Assets > Import Package > Custom Package*); it installs into `Packages/com.imryuma.anybake`.
 Or put the source folder in your project's `Packages/` folder, or add it with *Add package from disk* (`package.json`).
