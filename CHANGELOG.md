@@ -5,6 +5,7 @@
 - **Lighting states**: keep bakes under a name (day, night, power off) and switch between them in the game with
   `AnyBakeStorage.Show("Night")`: lightmaps, light probes, volumes and reflection probes.
 - **Highlights from baked light** in your own shaders and Shader Graph (URP), from MonoSH lightmaps: `Runtime/AnyBakeMonoSH.hlsl`.
+- **Stained glass**: shaders with a `_TransparencyLM` texture color the light that goes through them, as in Unity's bake.
 - **Selected Only**: bakes the selected objects again and keeps the rest of the lightmaps.
 - **Light probes placed for you** along the scenery, none inside walls: *GameObject > Light > AnyBake Light Probes*.
 - **Prefabs that keep their lighting** (*GameObject > Light > Save AnyBake Lighting Into Prefab*): rooms and props made while the

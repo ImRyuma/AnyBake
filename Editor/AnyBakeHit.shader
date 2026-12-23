@@ -20,11 +20,14 @@ Shader "Hidden/AnyBake/Hit"
                 p.bary = a.bary;
             }
 
-            // Only runs for the part of the scene that lets some rays through. prim starts as Cut's ray.
+            // Only runs for the part of the scene that lets some rays through. prim starts as Cut's ray, t and bary as the tint.
             [shader("anyhit")]
             void Any(inout Payload p : SV_RayPayload, Attr a : SV_IntersectionAttributes)
             {
-                if (Cut(PrimitiveIndex() + (int)_PrimOffset, a.bary, (uint)p.prim)) IgnoreHit();
+                float3 tint = float3(p.t, p.bary);
+                if (!Cut(PrimitiveIndex() + (int)_PrimOffset, a.bary, (uint)p.prim, tint)) return;
+                p.t = tint.x; p.bary = tint.yz;
+                IgnoreHit();
             }
             ENDHLSL
         }

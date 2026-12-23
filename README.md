@@ -157,7 +157,8 @@ global one), the way Bakery's shaders do:
   surfaces reflect the new lighting. In HDRP (checked in HDRP 12, 14 and 17) the baked reflection and planar probes are rendered
   by HDRP's own probe baking, as their Bake button does.
 - Transparent materials (Render Type Transparent) let 1 - alpha of the light through each surface, uncolored, as in
-  Unity's bake; alpha cutout materials let it through below their cutoff.
+  Unity's bake; alpha cutout materials let it through below their cutoff. Stained glass: a shader with a `_TransparencyLM` texture
+  colors the light with it, as in Unity's GPU bake (within 0.007, built-in 2022.3). Its alpha then does not count.
 - Soft shadows from each light's Baked Shadow Radius / Baked Shadow Angle, with the width and profile of Unity's own bake (within
   0.02 of the light's brightness across the edge, built-in 2022.3 and Unity 6; URP 14 for the sun).
 - Ambient occlusion (Advanced mode), with Unity's Max Distance, Indirect Contribution and Direct Contribution: within
@@ -231,7 +232,7 @@ Each one is marked with a `shortcut:` comment in the code.
   color. Vertex colors do when the shader multiplies its color by them (as ProBuilder's default material), one color per triangle.
   Shaders without a META pass (Unlit/Color, Unlit/Texture, Mobile/VertexLit) bounce their own color; Unity's bake makes them white
   (built-in pipeline) or gray (URP, HDRP). Terrains bounce their layers' color; Unity's bake made one white in the same test. Meshes
-  without normals are lit; Unity bakes them black. Colored transparency (`_TransparencyLM`) is not supported.
+  without normals are lit; Unity bakes them black.
 - Terrains: bounce color from each layer's average color. Trees block and bounce light (their LOD0 meshes, no lightmap
   of their own, as in Unity's bake; every instance is copied into the scene, so very large forests use a lot of memory).
   Holes let light through, as in Unity's bake. Details (grass) are ignored.
