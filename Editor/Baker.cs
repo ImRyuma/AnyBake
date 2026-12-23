@@ -1605,6 +1605,19 @@ namespace AnyBake
                 return i;
             };
             // flags: 2 for a renderer with Cast Shadows Off, + 4 x its LOD group (see AnyBakeMat.hlsl).
+            bool glass = false;
+            // A material with a _TransparencyLM texture lets that color through, and its alpha no longer counts: as Unity's GPU bake (measured).
+            // shortcut: its tiling is drawn into one UV period, a tiling that is not whole repeats wrongly past it, upgrade if it shows.
+            Func<Material, float> cutoffOf = m =>
+            {
+                if (!m.HasProperty("_TransparencyLM")) return Cutoff(m);
+                glass = true;
+                var tiled = new RenderTexture(TexSize, TexSize, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB) { wrapMode = TextureWrapMode.Repeat, hideFlags = HideFlags.HideAndDontSave };
+                bool dark = !m.GetTexture("_TransparencyLM") && m.shader.GetPropertyTextureDefaultName(m.shader.FindPropertyIndex("_TransparencyLM")) == "black";
+                Graphics.Blit(m.GetTexture("_TransparencyLM") ? m.GetTexture("_TransparencyLM") : dark ? Texture2D.blackTexture : Texture2D.whiteTexture, tiled, m.GetTextureScale("_TransparencyLM"), m.GetTextureOffset("_TransparencyLM"));
+                temp.Add(tiled);
+                return -2 - slice(tiled);
+            };
             Func<Material, int, int> matOf = (m, flags) =>
             {
                 int i;
@@ -1646,7 +1659,7 @@ namespace AnyBake
                         var glow = MetaEmission(m, TexSize, out scale);
                         if (glow) { temp.Add(glow); glowMap = slice(glow); var e = matData[i * 4 + 1]; matData[i * 4 + 1] = new Vector4(scale, scale, scale, e.w); }
                     }
-                    matData.Add(new Vector4(slice(m), glowMap, cutoff > 0 && !alphaMap ? 0.5f : cutoff, 0));
+                    matData.Add(new Vector4(slice(m), glowMap, m.HasProperty("_TransparencyLM") ? cutoffOf(m) : cutoff > 0 && !alphaMap ? 0.5f : cutoff, 0));
                     // An emission map is sampled with the same tiling: such materials keep the one-period render.
                     // shortcut: there a non-integer tiling inside the shader repeats wrongly past one period, upgrade if it shows.
                     if (glowMap == 0) metaMats.Add(i);
@@ -1655,7 +1668,7 @@ namespace AnyBake
                 matData.Add(Albedo(m, out spec));
                 matData.Add(emission(m, flags));
                 matData.Add(new Vector4(sc.x, sc.y, of.x, of.y));
-                matData.Add(new Vector4(map != null ? slice(m.GetTexture(map)) : 0, EmissionMapSlice(m, slice), Cutoff(m), spec));
+                matData.Add(new Vector4(map != null ? slice(m.GetTexture(map)) : 0, EmissionMapSlice(m, slice), cutoffOf(m), spec));
                 return i;
             };
             // Several materials drawn over each other, as Unity's bake takes them (measured): the color of the last one, the opacity of
@@ -2290,7 +2303,7 @@ namespace AnyBake
 #else
                 setInt("_Bounces", s.bounces);
 #endif
-                setInt("_Probe", 0);
+                setInt("_Probe", 0); setInt("_Glass", glass ? 1 : 0);
                 setVec("_GI", new Vector4(Mathf.Max(0, s.indirectIntensity), 1 / Mathf.Max(1, s.albedoBoost), s.samples / Mathf.Ceil(s.samples / 4f), s.directional && s.monoSH ? 1 : 0));
                 setVec("_AO", new Vector4(s.ambientOcclusion ? Mathf.Max(1e-4f, s.aoMaxDistance) : 0, 0, 0, 0));
 

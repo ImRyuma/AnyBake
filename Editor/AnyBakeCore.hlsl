@@ -40,6 +40,8 @@ RWTexture2D<float4> _Mask;           // shadowmask: how much of each mixed light
 RWTexture2D<float4> _Occ;            // ambient occlusion: rays blocked within _AO.x (sum in r)
 float4 _AO;                          // x: ambient occlusion max distance, 0: off
 static uint gGroup;                  // LOD group of the lower LOD the current ray leaves, 0 for none (see Cut)
+static float3 gTint = 1;             // what the colored glass the last Hit() ray went through leaves of the light
+int _Glass;                          // 1: the scene has colored glass
 static float4 gMask;                 // Direct() adds the visibility of shadowmask lights here
 TextureCube<float4> _SkyCube;
 int _Samples, _Bounces; // _Bounces -1: none, but the light straight from glowing surfaces, as Unity 6 bakes 0 bounces
@@ -125,17 +127,18 @@ uint CutRay(int any) { return gGroup * 4 + (any == SOLID_RAY ? 2 : 0) + (any == 
 
 #ifdef ANYBAKE_RT
 // Hardware path (DXR). The closest-hit shader lives in AnyBakeHit.shader, the miss shader in AnyBakeRT.raytrace.
-int Hit(float3 o, float3 d, inout float t, int any, out float2 bary)
+int HitOnce(float3 o, float3 d, inout float t, int any, uint cut, out float2 bary)
 {
+    gTint = 1;
     RayDesc r;
     r.Origin = o; r.Direction = d; r.TMin = 0; r.TMax = t;
     Payload p;
-    p.t = t; p.prim = (int)CutRay(any); p.bary = 0; // shadow rays skip the hit shader, so a hit leaves prim >= 0
+    p.t = 1; p.prim = (int)cut; p.bary = 1; // shadow rays skip the hit shader, so a hit leaves prim >= 0
     uint flags = 0; // opaque triangles are marked so in the acceleration structure, cutout ones run the any-hit shader
     if (any && any != SOLID_RAY) flags |= RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER;
     TraceRay(_Scene, flags, 0xFF, 0, 1, 0, r, p);
-    if (p.prim >= 0) t = p.t;
     bary = p.bary;
+    if (p.prim >= 0 && (!any || any == SOLID_RAY)) t = p.t; else gTint = float3(p.t, p.bary); // else the fields hold the hit
     return p.prim;
 }
 #else
@@ -168,8 +171,9 @@ bool TriHit(Tri t, float3 o, float3 d, inout float tmax, inout float2 bary)
 }
 
 // Returns the hit triangle slot or -1; t is shortened to the hit distance. Two-sided.
-int Hit(float3 o, float3 d, inout float t, int any, out float2 bary)
+int HitOnce(float3 o, float3 d, inout float t, int any, uint cut, out float2 bary)
 {
+    gTint = 1;
     bary = 0;
     d = float3(abs(d.x) < 1e-9 ? 1e-9 : d.x, abs(d.y) < 1e-9 ? 1e-9 : d.y, abs(d.z) < 1e-9 ? 1e-9 : d.z);
     float3 inv = 1 / d;
@@ -185,7 +189,9 @@ int Hit(float3 o, float3 d, inout float t, int any, out float2 bary)
             {
                 float tt = t;
                 float2 bb = 0;
-                if (TriHit(_Tris[n.leftFirst + i], o, d, tt, bb) && !Cut(n.leftFirst + i, bb, CutRay(any)))
+                // HLSL's && and || run both sides: a tint must only come from glass the ray meets.
+                [branch] if (!TriHit(_Tris[n.leftFirst + i], o, d, tt, bb)) continue;
+                if (!Cut(n.leftFirst + i, bb, cut, gTint))
                 {
                     t = tt; bary = bb;
                     hit = n.leftFirst + i;
@@ -213,6 +219,19 @@ int Hit(float3 o, float3 d, inout float t, int any, out float2 bary)
 }
 
 #endif
+int Hit(float3 o, float3 d, inout float t, int any, out float2 bary)
+{
+    int h = HitOnce(o, d, t, any, CutRay(any), bary);
+    // Looking for the nearest hit, the ray also tried glass behind it: once more, up to the hit only.
+    [branch] if (_Glass > 0 && h >= 0 && (!any || any == SOLID_RAY))
+    {
+        float before = t * 0.99999;
+        float2 unused;
+        HitOnce(o, d, before, true, CutRay(any), unused);
+    }
+    return h;
+}
+
 
 // Mathf.LinearToGammaSpace and GammaToLinearSpace, also past 1.
 float ToGamma(float c) { return c >= 1 ? pow(c, 1 / 2.2) : c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c, 1 / 2.4) - 0.055; }
@@ -456,11 +475,15 @@ float3 Direct(float3 p, float3 n, bool first, bool unshadowed, int one, inout ui
         if (!any(c != 0)) continue; // outside a spot's cone: no light, and no shadowmask, as in Unity's bake
         float t = l.pos.w > 2 ? dist * 0.999 : dist; // a lamp's own mesh may lie in the area light's plane
         float2 unused;
-        if ((fz & 1) == 0 || unshadowed || Hit(p, S, t, LIGHT_RAY, unused) < 0) // flags.z: light casts shadows
+        bool clear = (fz & 1) == 0 || unshadowed;
+        gTint = 1;
+        [branch] if (!clear) clear = Hit(p, S, t, LIGHT_RAY, unused) < 0;
+        if (clear) // flags.z: light casts shadows
         {
-            if (maskOnly) { gMask += float4(l.ind.w == 0, l.ind.w == 1, l.ind.w == 2, l.ind.w == 3); continue; } // no dynamic index: FXC cannot unroll it
+            if (maskOnly) { gMask += float4(l.ind.w == 0, l.ind.w == 1, l.ind.w == 2, l.ind.w == 3) * Lum(gTint); continue; } // no dynamic index: FXC cannot unroll it
             // A probe takes the light itself, not its cosine to the axis: it is placed by direction later. Surfaces its rays
             // bounce off take the cosine as any surface does.
+            c *= gTint;
             float w = !first ? ndl : _Probe ? 1 : TexelCos(ndl);
             sum += c * w;
             wdir += float4(L, 1) * Lum(c * w);
@@ -470,7 +493,10 @@ float3 Direct(float3 p, float3 n, bool first, bool unshadowed, int one, inout ui
     {
         float t = rT;
         float2 unused;
-        if (rS == 0 || Hit(p, rL, t, LIGHT_RAY, unused) < 0) sum += rC * rW;
+        gTint = 1;
+        bool clear = rS == 0;
+        [branch] if (!clear) clear = Hit(p, rL, t, LIGHT_RAY, unused) < 0;
+        if (clear) sum += rC * rW * gTint;
     }
     return sum;
 }
@@ -495,7 +521,7 @@ float3 Emitted(float3 p, float3 n, bool first, inout uint rng, out float3 L)
     Mat m = _Mats[(int)tu.uv2m.z];
     float2 b = float2(Rnd(rng), Rnd(rng));
     if (b.x + b.y > 1) b = 1 - b;
-    if (Cut(prim, b, 0)) return 0; // a hole, or the share a transparent surface lets through, does not glow
+    if (Cut(prim, b, 0, gTint)) return 0; // a hole, or the share a transparent surface lets through, does not glow
     float3 v = tr.v0.xyz + tr.e1.xyz * b.x + tr.e2.xyz * b.y - p, cr = cross(tr.e1.xyz, tr.e2.xyz);
     float d2 = dot(v, v), dist = sqrt(d2), area2 = length(cr);
     L = v / max(dist, 1e-9);
@@ -506,7 +532,7 @@ float3 Emitted(float3 p, float3 n, bool first, inout uint rng, out float3 L)
     float2 unused;
     if (Hit(p, L, t, true, unused) >= 0) return 0;
     float pl = tu.uv2m.w * 2 / area2 * d2 / cosL, pb = first ? FirstPdf(cosN) : cosN / 3.14159265; // both as densities over directions
-    return m.emission.rgb * _Tex.SampleLevel(sampler_linear_repeat, float3(MatUV(tu, m, b), m.slices.y), 0).rgb * (first ? TexelCos(cosN) : cosN) / 3.14159265 / (pl + pb);
+    return gTint * m.emission.rgb * _Tex.SampleLevel(sampler_linear_repeat, float3(MatUV(tu, m, b), m.slices.y), 0).rgb * (first ? TexelCos(cosN) : cosN) / 3.14159265 / (pl + pb);
 }
 
 // The direction of a point (u, v in -1..1, v down) of a sky cube face, and back.
@@ -549,7 +575,7 @@ float3 SkyLight(float3 p, float3 n, bool first, inout uint rng, out float3 L)
     float cosN = dot(n, L), t = MISS;
     float2 unused;
     if (cosN <= 0 || Hit(p, L, t, true, unused) >= 0) return 0;
-    return Sky(L) * (first ? TexelCos(cosN) : cosN) / 3.14159265 / (SkyPdf(L) + (first ? FirstPdf(cosN) : cosN / 3.14159265));
+    return gTint * Sky(L) * (first ? TexelCos(cosN) : cosN) / 3.14159265 / (SkyPdf(L) + (first ? FirstPdf(cosN) : cosN / 3.14159265));
 }
 
 void BakeTexel(uint2 id)
@@ -658,6 +684,8 @@ void BakeTexel(uint2 id)
             float t = MISS;
             float2 bary;
             int h = Hit(p, d, t, false, bary);
+            float3 thr0 = thr;
+            thr *= gTint;
             if (h < 0 && glowOnly) break;
             if (h < 0)
             {
@@ -675,6 +703,7 @@ void BakeTexel(uint2 id)
                 d0 = d;
                 t = MISS;
                 h = Hit(p, d, t, false, bary);
+                thr = thr0 * gTint;
                 if (h < 0) { if (!glowOnly) sum += thr * Sky(d); break; }
                 tr = _Tris[h];
                 g = normalize(cross(tr.e1.xyz, tr.e2.xyz));

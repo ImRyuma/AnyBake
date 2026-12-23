@@ -229,7 +229,7 @@ namespace AnyBake
                 setTex("_Tex", tex); setTex("_SkyCube", cube); setTex("_Pos", pos); setTex("_Nrm", nrm);
                 setTex("_Accum", accum); setTex("_Direct", direct); setTex("_DirAcc", dirAcc); setTex("_Mask", mask); setTex("_Occ", occ);
                 setVec("_SkyTop", Vector4.one); setVec("_SkyMid", Vector4.one); setVec("_SkyBot", Vector4.one); setVec("_GI", new Vector4(1, 1, 4, 0)); setVec("_AO", Vector4.zero);
-                setInt("_OriginX", 0); setInt("_OriginY", 0); setInt("_UseSkyCube", 0); setInt("_Bounces", 1); setInt("_Probe", 0); setInt("_Samples", 0);
+                setInt("_OriginX", 0); setInt("_OriginY", 0); setInt("_UseSkyCube", 0); setInt("_Bounces", 1); setInt("_Probe", 0); setInt("_Glass", 0); setInt("_Samples", 0);
                 dispatch(); // an empty pass first, as in Baker
                 var read = points();
                 var prev = RenderTexture.active;
