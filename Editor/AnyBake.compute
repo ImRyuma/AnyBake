@@ -50,7 +50,7 @@ void Filter(uint3 id : SV_DispatchThreadID)
             if (q.x < 0 || q.y < 0 || q.x >= (int)w || q.y >= (int)h) continue;
             float4 s = _Src[q];
             float3 n = _Nrm[q].xyz;
-            if (s.a == 0 || dot(n, n) < 0.25) continue;
+            if (s.a == 0 || dot(n, n) < 1e-6) continue;
             float3 dp = _Pos[q].xyz - P;
             float wt = K[abs(x)] * K[abs(y)]
                 * pow(saturate(dot(N, normalize(n))), 32)
@@ -107,7 +107,7 @@ void DirEncode(uint3 id : SV_DispatchThreadID)
 {
     float4 c = _Src[id.xy];
     float3 n = _Nrm[id.xy].xyz;
-    if (c.a == 0 || dot(n, n) < 0.25) { _Dst[id.xy] = 0; return; }
+    if (c.a == 0 || dot(n, n) < 1e-6) { _Dst[id.xy] = 0; return; }
     float3 d = c.xyz / max(1, length(c.xyz));
     n = normalize(n);
     // Unity's decoding is only right when the pixel's surface has the normal this texel was encoded with. Where texels
@@ -117,7 +117,7 @@ void DirEncode(uint3 id : SV_DispatchThreadID)
         {
             int2 q = int2(id.xy) + int2(x, y);
             float3 m = _Nrm[q].xyz;
-            if (_Src[q].a != 0 && dot(m, m) > 0.25 && dot(normalize(m), n) < 0.9) d = 0;
+            if (_Src[q].a != 0 && dot(m, m) > 1e-6 && dot(normalize(m), n) < 0.9) d = 0;
         }
     _Dst[id.xy] = float4(d * 0.5 + 0.5, dot(n, d) * 0.5 + 0.5);
 }

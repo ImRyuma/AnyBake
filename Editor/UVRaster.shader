@@ -14,6 +14,7 @@ Shader "Hidden/AnyBake/UVRaster"
 
             float4 _ST;
             float _UseUV0, _Flags;
+            float4x4 _N2W; // for normals: also right for objects flattened to nothing along an axis, unlike Unity's
 
             struct v2f { float4 pos : SV_POSITION; float3 wp : TEXCOORD0; float3 wn : TEXCOORD1; };
             struct fo { float4 p : SV_Target0; float4 n : SV_Target1; };
@@ -27,7 +28,8 @@ Shader "Hidden/AnyBake/UVRaster"
                 o.pos.y = -o.pos.y;
                 #endif
                 o.wp = mul(unity_ObjectToWorld, float4(vertex.xyz, 1)).xyz;
-                o.wn = dot(normal, normal) > 0 ? UnityObjectToWorldNormal(normal) : 0; // a zero normal would normalize to NaN
+                float3 n = mul((float3x3)_N2W, normal);
+                o.wn = dot(n, n) > 0 ? normalize(n) : 0; // a zero normal would normalize to NaN
                 return o;
             }
 

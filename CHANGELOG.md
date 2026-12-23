@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- **Clear** keeps the lightmap folder when other scenes use it (baked together with this one, or copied from it): it went to the trash
+  under them. Baking such a scene alone asks first, since it replaces the others' lightmaps.
+- Clear also resets baked reflection probes, what volumes were lighting, and lights on inactive objects.
+- Canceling while probe volumes bake leaves the last bake whole: light probes and the volumes already done were replaced.
+- A new probe volume no longer takes over the textures of a disabled one. A local volume lets go of the static objects it lights when it
+  is disabled or unloaded, and an object with a receiver when it is deactivated.
+- Objects flattened to nothing along an axis (a Quad with a z scale of 0) baked invalid numbers (NaN).
+- With 0 bounces, texels under objects are dropped as with more: they left a dark rim around them.
+- Faces whose corner normals are more than 120 degrees apart baked black in the middle.
+- Built-in pipeline and HDRP before Unity 6: Mixed area lights counted their size twice in their reach, so they could take a shadowmask
+  channel of their own, or run out of channels, where Unity shares one.
+- A terrain no longer marked Contribute GI keeps no lightmap from the last bake.
+- Probe volumes in HDRP: the instructions now say to pass absolute positions (HDRP's are relative to the camera).
+- *GameObject > Light > AnyBake Volume* from the Hierarchy makes one volume, not one per selected object.
+
 ## 0.4.2-beta.1 - 2026-12-22
 
 - Light probes with Remove Ringing (on by default) follow Unity's bake more closely: only as much softening as each probe

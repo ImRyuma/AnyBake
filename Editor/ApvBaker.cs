@@ -134,6 +134,7 @@ namespace AnyBake
             {
                 string dir = System.IO.Path.GetDirectoryName(scene.path).Replace('\\', '/') + "/" + scene.name;
                 System.IO.Directory.CreateDirectory(dir);
+                if (!AssetDatabase.IsValidFolder(dir)) AssetDatabase.ImportAsset(dir);
                 AssetDatabase.CreateAsset(set, AssetDatabase.GenerateUniqueAssetPath(dir + "/" + scene.name + " Baking Set.asset"));
             }
             else Object.DestroyImmediate(set); // the scene already has one
