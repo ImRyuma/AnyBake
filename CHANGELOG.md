@@ -9,6 +9,11 @@
 - **Scenes baked in a row**, also from the command line, with an exit code; an event when a bake is done.
 - The last lightmap shrinks to the smallest size its objects fit in: down to a quarter of its memory, or less. The bake log says how much
   memory the lightmaps take and which objects use the most.
+- **Skies with a small bright sun** (HDR pictures) are aimed at: 12 to 30 times less noise at the same samples and time.
+- Under a roof or ceiling made of one face, seen from behind, the ground baked black. It keeps its light now (0.850 in the middle of a
+  test room, as the exact light; Unity's bake gives 0.079 there as soon as light bounces).
+- Hardware ray tracing: light bounced off triangles several kilometers wide lost 4 to 15% (a sea, a ground plane).
+- The self-test checks a closed glowing box against its exact light (within 0.2%), and two lamps against each alone.
 - Unity 6, hardware ray tracing: the first pass of the first bake after opening the editor took cutout and transparent surfaces for
   solid ones, which darkened what is behind them (6% in a 64 sample bake).
 - The system check also tests a cutout and a bounce, which it could pass while they were broken, and its results can be copied for a

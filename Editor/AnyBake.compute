@@ -26,7 +26,7 @@ void Bake(uint3 id : SV_DispatchThreadID) { BakeTexel(id.xy); }
 void Resolve(uint3 id : SV_DispatchThreadID)
 {
     float4 c = _Src[id.xy];
-    bool valid = c.a > 0 && _DirectIn[id.xy].a <= 0.5 * _Total;
+    bool valid = c.a > 0 && _DirectIn[id.xy].a <= BURIED * _Total;
     _Dst[id.xy] = valid ? float4(c.rgb / c.a, 1) : float4(0, 0, 0, 0);
 }
 
@@ -67,8 +67,8 @@ void Combine(uint3 id : SV_DispatchThreadID)
 {
     float4 c = _Src[id.xy];
     float4 d = _DirectIn[id.xy];
-    // Texels that mostly see back faces sit inside or behind geometry: drop them, Dilate fills them from valid neighbors.
-    bool valid = _Pos[id.xy].w != 0 && d.a <= 0.5 * _Total;
+    // Texels inside geometry are dropped (see BURIED): Dilate fills them from valid neighbors.
+    bool valid = _Pos[id.xy].w != 0 && d.a <= BURIED * _Total;
     // Ambient occlusion: the open share of the surroundings, raised to each contribution (Unity's exponents).
     float open = _AOApply.x > 0 ? max(1 - _OccIn[id.xy].r / _Total, 1e-6) : 1; // never 0: pow(0, 0) is not a number on some GPUs
     float3 lit = c.rgb * pow(open, _AOApply.y) + d.rgb / _Total * pow(open, _AOApply.z);
@@ -101,7 +101,7 @@ void Dilate(uint3 id : SV_DispatchThreadID)
 void DirResolve(uint3 id : SV_DispatchThreadID)
 {
     float4 a = _Src[id.xy];
-    bool valid = _Pos[id.xy].w != 0 && _DirectIn[id.xy].a <= 0.5 * _Total;
+    bool valid = _Pos[id.xy].w != 0 && _DirectIn[id.xy].a <= BURIED * _Total;
     _Dst[id.xy] = valid ? float4(a.xyz / max(a.w, 1e-6), 1) : float4(0, 0, 0, 0);
 }
 
@@ -143,6 +143,6 @@ void DirEncode(uint3 id : SV_DispatchThreadID)
 [numthreads(8, 8, 1)]
 void MaskResolve(uint3 id : SV_DispatchThreadID)
 {
-    bool valid = _Pos[id.xy].w != 0 && _DirectIn[id.xy].a <= 0.5 * _Total;
+    bool valid = _Pos[id.xy].w != 0 && _DirectIn[id.xy].a <= BURIED * _Total;
     _Dst[id.xy] = valid ? saturate(_Src[id.xy] / _Total) : -1;
 }

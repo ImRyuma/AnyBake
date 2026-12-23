@@ -527,7 +527,14 @@ namespace AnyBake
                         {
                             bs.bounces = b;
                             var maps = Baker.Bake(bs); var ro = roomR.lightmapScaleOffset;
-                            return Enumerable.Range(0, 400).Average(i => maps[roomR.lightmapIndex].GetPixelBilinear((i % 20 + 0.5f) / 20 * ro.x + ro.z, (i / 20 + 0.5f) / 20 * ro.y + ro.w).r);
+                            var luv = inside.uv2; var tri = inside.triangles;
+                            return Enumerable.Range(0, tri.Length / 3 * 36).Average(i => // points spread inside every triangle
+                            {
+                                int t = i / 36 * 3; float a = 0.1f + i % 6 * 0.12f, b1 = 0.1f + i / 6 % 6 * 0.12f;
+                                if (a + b1 > 0.9f) { a = 0.8f - a + 0.1f; b1 = 0.8f - b1 + 0.1f; }
+                                Vector2 at2 = luv[tri[t]] * (1 - a - b1) + luv[tri[t + 1]] * a + luv[tri[t + 2]] * b1;
+                                return maps[roomR.lightmapIndex].GetPixelBilinear(at2.x * ro.x + ro.z, at2.y * ro.y + ro.w).r;
+                            });
                         };
                         float once = glow(1), twice = glow(2), many = glow(16);
                         Check(Mathf.Abs(once - 1) < 0.01f && Mathf.Abs(twice - 1.5f) < 0.015f && Mathf.Abs(many - 2) < 0.02f, "a closed glowing box keeps exactly its light (" + once + ", " + twice + ", " + many + " for 1, 1.5, 2)");

@@ -782,14 +782,14 @@ namespace AnyBake
                 Graphics.CopyTexture(cube, f, 0, flat, 0, 0);
                 RenderTexture.active = flat;
                 read.ReadPixels(new Rect(0, 0, n, n), 0, 0);
-                var px = read.GetPixels();
+                var lum = read.GetPixels().Select(c => 0.2126f * c.r + 0.7152f * c.g + 0.0722f * c.b).Select(v => v > 0 && !float.IsInfinity(v) ? v : 0).ToArray(); // in the order FaceDir numbers them
                 for (int y = 0; y < n; y++)
                     for (int x = 0; x < n; x++)
                     {
-                        var c = px[(n - 1 - y) * n + x]; // rows from the top, as the cube's
                         float u = (x + 0.5f) / n * 2 - 1, v = (y + 0.5f) / n * 2 - 1, r2 = 1 + u * u + v * v, solid = 1 / (r2 * Mathf.Sqrt(r2));
-                        float light = Mathf.Max(0, 0.2126f * c.r + 0.7152f * c.g + 0.0722f * c.b);
-                        if (float.IsNaN(light) || float.IsInfinity(light)) light = 0;
+                        // The brightest of the texels around: filtering spreads a small sun over its neighbors.
+                        float light = 0;
+                        for (int j = Mathf.Max(0, y - 1); j <= Mathf.Min(n - 1, y + 1); j++) for (int i = Mathf.Max(0, x - 1); i <= Mathf.Min(n - 1, x + 1); i++) light = Mathf.Max(light, lum[j * n + i]);
                         brightest = Mathf.Max(brightest, light);
                         area += solid; sum += light * solid;
                         cdf[(f * n + y) * n + x] = (float)sum;
@@ -2114,7 +2114,7 @@ namespace AnyBake
                 setBuf("_SkyCdf", skyBuf); setInt("_SkyRes", skyCdf != null && !(probesOnly && probeNoSky) ? cube.width : 0);
                 setBuf("_Cookies", cookieBuf); setTex("_CookieTex", cookieArray);
                 setBuf("_LightCells", cellBuf); setBuf("_LightIds", idBuf); setVec("_LightGrid", lightGrid);
-                setInt("_Bounces", s.bounces); setInt("_Planned", s.samples);
+                setInt("_Bounces", s.bounces);
                 setInt("_Probe", 0);
                 setVec("_GI", new Vector4(Mathf.Max(0, s.indirectIntensity), 1 / Mathf.Max(1, s.albedoBoost), s.samples / Mathf.Ceil(s.samples / 4f), s.directional && s.monoSH ? 1 : 0));
                 setVec("_AO", new Vector4(s.ambientOcclusion ? Mathf.Max(1e-4f, s.aoMaxDistance) : 0, 0, 0, 0));
