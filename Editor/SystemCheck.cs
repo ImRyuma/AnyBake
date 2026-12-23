@@ -17,7 +17,7 @@ namespace AnyBake
         public enum Level { Ok, Info, Warn, Fail }
         public class Item { public Level level; public string text; }
 
-        const string Version = "3"; // bump when the checks change, so everyone runs them again
+        const string Version = "4"; // bump when the checks change, so everyone runs them again
         const string KeyDone = "AnyBake.Check.Done", KeyItems = "AnyBake.Check.Items", KeyRt = "AnyBake.Check.HardwareRT", KeyRunning = "AnyBake.Check.Running";
         const string ComputePath = "Packages/com.imryuma.anybake/Editor/AnyBake.compute";
         const string RtPath = "Packages/com.imryuma.anybake/Editor/AnyBakeRT.raytrace";
@@ -92,6 +92,15 @@ namespace AnyBake
             else add(Level.Fail, "Graphics API " + api + " is not supported. Use DirectX 11/12, Vulkan or Metal.");
 
             bool compute = SystemInfo.supportsComputeShaders && SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.ARGBFloat);
+#if !UNITY_2022_1_OR_NEWER
+            // Unity 2021's own texture code makes an illegal call now and then (UpdateTileMappings), and the editor closes.
+            if (api == GraphicsDeviceType.Direct3D12)
+            {
+                add(Level.Fail, "Unity 2021 can crash during a bake on DirectX 12, by a bug of its own. Put Direct3D11 first in Project Settings > Player > Graphics APIs for Windows, or use Unity 2022.3 or newer.");
+                compute = false; // no GPU test
+            }
+            else
+#endif
             if (!compute) add(Level.Fail, "The GPU has no compute shaders or float render textures, which AnyBake needs.");
             if (SystemInfo.maxTextureSize < 4096) add(Level.Warn, "Largest texture is " + SystemInfo.maxTextureSize + "px: keep Lightmap Size below that.");
 
@@ -110,7 +119,7 @@ namespace AnyBake
                 if (error == null) add(Level.Ok, "GPU test passed (software ray tracing)");
                 else add(Level.Fail, "GPU test failed (software ray tracing): " + error + ". Update the graphics driver. Cards from before about 2015 may lack what AnyBake needs (reading and writing float textures).");
 
-#if UNITY_2021_2_OR_NEWER
+#if UNITY_2022_1_OR_NEWER
                 if (!SystemInfo.supportsRayTracing)
                     add(Level.Info, api == GraphicsDeviceType.Direct3D12 ? "No hardware ray tracing on this GPU: software ray tracing is used."
                         : "Hardware ray tracing needs the editor on DirectX 12 (Project Settings > Player > Graphics APIs) and a ray tracing GPU. Software ray tracing is used.");
@@ -122,7 +131,7 @@ namespace AnyBake
                     else add(Level.Warn, "Hardware ray tracing test failed (" + error + "): software ray tracing is used.");
                 }
 #else
-                add(Level.Info, "Hardware ray tracing needs Unity 2021.2 or newer: software ray tracing is used.");
+                add(Level.Info, "Hardware ray tracing needs Unity 2022 or newer: software ray tracing is used.");
 #endif
             }
 
@@ -200,7 +209,7 @@ namespace AnyBake
                 }
                 else
                 {
-#if UNITY_2021_2_OR_NEWER
+#if UNITY_2022_1_OR_NEWER
                     var rts = AssetDatabase.LoadAssetAtPath<RayTracingShader>(RtPath);
                     var hitShader = Shader.Find("Hidden/AnyBake/Hit");
                     if (!rts || !hitShader) return "the AnyBake ray tracing shaders are missing or did not compile";
@@ -219,7 +228,7 @@ namespace AnyBake
                     setBuf = (n, b) => rts.SetBuffer(n, b); setInt = (n, v) => rts.SetInt(n, v); setTex = (n, t) => rts.SetTexture(n, t); setVec = (n, v) => rts.SetVector(n, v);
                     dispatch = () => rts.Dispatch("RayGen", 5, 1, 1);
 #else
-                    return "needs Unity 2021.2";
+                    return "needs Unity 2022";
 #endif
                 }
                 setBuf("_Tris", triBuf); setBuf("_TriUVs", uvBuf); setBuf("_Mats", matBuf); setBuf("_Lights", lightBuf); setBuf("_Emit", buffer(1, 8)); setInt("_EmitCount", 0);

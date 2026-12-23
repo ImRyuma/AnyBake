@@ -7,7 +7,7 @@
 It runs on NVIDIA, AMD and Intel GPUs. No CUDA, no OptiX, no native plugin. Two backends, same path tracer:
 
 - **Hardware ray tracing** (DXR): used when the editor runs on DX12 with a ray tracing GPU
-  (RTX, RX 6000+, Arc). Needs Unity 2021.2+.
+  (RTX, RX 6000+, Arc). Needs Unity 2022.3 or newer.
 - **Software BVH** in a compute shader: used everywhere else. Needs only compute shader support.
 
 The backend is picked automatically and printed in the bake log. To get the hardware backend, set DX12 as the
@@ -256,9 +256,9 @@ Each one is marked with a `shortcut:` comment in the code.
 - HDRP: without a Static Lighting Sky the sky is black, as in Unity's bake. The Static Lighting Sky is read as HDRP last
   rendered it, so (as for Unity's own bake) render one frame in the Scene view after changing it. Tube lights are not
   baked (neither does Unity). Gamma color space projects get a warning: AnyBake always bakes in Linear.
-- Unity 2021.3 with Direct3D 12 can lose the graphics device during a bake, on both backends, and close: 4 of 19 runs of the self-test
-  (178 bakes each). The Direct3D debug layer shows Unity updating one of its textures with an illegal call (`UpdateTileMappings`),
-  which AnyBake never makes. Save before baking, or start the editor in Direct3D 11. Not seen in 2022.3 or Unity 6.
+- Unity 2021.3: no Direct3D 12 (use Direct3D 11), so software ray tracing only. On Direct3D 12 the editor sometimes closed during a bake (4 of 19
+  runs of the self-test, 178 bakes each): the Direct3D debug layer shows Unity updating one of its textures with an illegal call
+  (`UpdateTileMappings`), which AnyBake never makes. AnyBake refuses to bake there and says what to change. Not seen in 2022.3 or Unity 6.
 - Built-in pipeline spot lights: the outer 10% of the cone can come out 5-15% darker than Unity's bake.
 - Light probes: Unity 2021.3's and 2022.3's bakes put about 6% less light in legacy probes than the light that reaches them
   (every light type, every band; its lightmaps match the exact light). Unity 6's does not, and AnyBake's probes match
@@ -274,7 +274,7 @@ Each one is marked with a `shortcut:` comment in the code.
 - Scenes baked separately can be loaded additively. Baking several open scenes at once gives them shared lightmaps, in
   the active scene's folder, and one AnyBake Storage each.
 - Assumes a Linear color space project.
-- Hardware ray tracing is DX12 only (no Vulkan RT / Metal yet) and needs Unity 2021.2+.
+- Hardware ray tracing is DX12 only (no Vulkan RT / Metal yet) and needs Unity 2022.3 or newer.
 
 ## What "correct" means here
 
@@ -307,7 +307,7 @@ Unity -batchmode -projectPath <project using the package> -executeMethod AnyBake
 
 Run it with `-force-d3d11` and with `-force-d3d12`, which also tests the hardware backend. Do not pass `-nographics`.
 
-Verified on Unity 2021.3, 2022.3 and 6000.0 (Unity 6; D3D11 and D3D12, NVIDIA RTX 4070 Laptop): the built-in
+Verified on Unity 2021.3, 2022.3 and 6000.0 (Unity 6; D3D11, and D3D12 but in 2021.3; NVIDIA RTX 4070 Laptop): the built-in
 pipeline on all three, URP 14 (2022.3) and 17 (Unity 6), HDRP 12 (2021.3), 14 (2022.3) and 17 (Unity 6); both backends
 produce the same values. In Unity 2022.3 also on Vulkan, and on Windows' software adapter (WARP), the only one tested so far that
 is not NVIDIA's. Checks that depend on the pipeline adapt to it (HDRP's
