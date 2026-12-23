@@ -747,23 +747,29 @@ namespace AnyBake
                         var cubeMap = new Cubemap(16, TextureFormat.RGBA32, false); for (int f = 0; f < 6; f++) cubeMap.SetPixels(pixels, (CubemapFace)f); cubeMap.Apply();
                         s.bounces = 0; s.samples = 64;
                         var expected = new[] { 0.25f, 0.5f, 0.75f, 1f }; // (-x, -z), (+x, -z), (-x, +z), (+x, +z)
-                        foreach (var c in new[] { (LightType.Directional, new[] { 0, 1, 2, 3 }), (LightType.Spot, new[] { 0, 1, 2, 3 }), (LightType.Point, new[] { 2, 3, 0, 1 }), (LightType.Rectangle, new[] { 1, 0, 3, 2 }) })
+                        bool cookies = EditorSettings.enableCookiesInLightmapper; // off in VRChat projects
+                        try
                         {
-                            if (c.Item1 == LightType.Rectangle && UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline) continue; // URP gives no area light cookie to a bake
-                            var l = NewLight("Cookie"); l.type = c.Item1; l.lightmapBakeType = LightmapBakeType.Baked; l.range = 10; l.intensity = unit; l.color = Color.white; l.shadows = LightShadows.None;
-                            l.spotAngle = 100; l.areaSize = Vector2.one * 2; l.transform.position = new Vector3(-2, c.Item1 == LightType.Rectangle ? 0.3f : 2, -2);
-                            l.transform.rotation = c.Item1 == LightType.Point ? Quaternion.identity : Quaternion.Euler(90, 0, 0);
-                            float r = c.Item1 == LightType.Rectangle ? 0.5f : 0.25f; // a panel's cookie is only sharp close under it
-                            Func<float[]> read = () => { var maps = Baker.Bake(s); return new[] { at(maps, -2 - r, -2 - r), at(maps, -2 + r, -2 - r), at(maps, -2 - r, -2 + r), at(maps, -2 + r, -2 + r) }; };
-                            var plain = read();
-                            l.cookie = c.Item1 == LightType.Point ? (Texture)cubeMap : flat; l.cookieSize = 1;
-                            var masked = read();
-                            var part = masked.Select((v, i) => v / plain[i]).ToArray();
-                            // A panel lights every point from all its quarters: only the order is checked there.
-                            Check(c.Item1 == LightType.Rectangle ? part[1] < part[0] && part[0] < part[3] && part[3] < part[2] : Enumerable.Range(0, 4).All(i => Mathf.Abs(part[i] - expected[c.Item2[i]]) < 0.03f),
-                                "a " + c.Item1 + " light's cookie shapes it (" + string.Join(", ", part) + ")");
-                            UnityEngine.Object.DestroyImmediate(l.gameObject);
+                            EditorSettings.enableCookiesInLightmapper = true;
+                            foreach (var c in new[] { (LightType.Directional, new[] { 0, 1, 2, 3 }), (LightType.Spot, new[] { 0, 1, 2, 3 }), (LightType.Point, new[] { 2, 3, 0, 1 }), (LightType.Rectangle, new[] { 1, 0, 3, 2 }) })
+                            {
+                                if (c.Item1 == LightType.Rectangle && UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline) continue; // URP gives no area light cookie to a bake
+                                var l = NewLight("Cookie"); l.type = c.Item1; l.lightmapBakeType = LightmapBakeType.Baked; l.range = 10; l.intensity = unit; l.color = Color.white; l.shadows = LightShadows.None;
+                                l.spotAngle = 100; l.areaSize = Vector2.one * 2; l.transform.position = new Vector3(-2, c.Item1 == LightType.Rectangle ? 0.3f : 2, -2);
+                                l.transform.rotation = c.Item1 == LightType.Point ? Quaternion.identity : Quaternion.Euler(90, 0, 0);
+                                float r = c.Item1 == LightType.Rectangle ? 0.5f : 0.25f; // a panel's cookie is only sharp close under it
+                                Func<float[]> read = () => { var maps = Baker.Bake(s); return new[] { at(maps, -2 - r, -2 - r), at(maps, -2 + r, -2 - r), at(maps, -2 - r, -2 + r), at(maps, -2 + r, -2 + r) }; };
+                                var plain = read();
+                                l.cookie = c.Item1 == LightType.Point ? (Texture)cubeMap : flat; l.cookieSize = 1;
+                                var masked = read();
+                                var part = masked.Select((v, i) => v / plain[i]).ToArray();
+                                // A panel lights every point from all its quarters: only the order is checked there.
+                                Check(c.Item1 == LightType.Rectangle ? part[1] < part[0] && part[0] < part[3] && part[3] < part[2] : Enumerable.Range(0, 4).All(i => Mathf.Abs(part[i] - expected[c.Item2[i]]) < 0.03f),
+                                    "a " + c.Item1 + " light's cookie shapes it (" + string.Join(", ", part) + ")");
+                                UnityEngine.Object.DestroyImmediate(l.gameObject);
+                            }
                         }
+                        finally { EditorSettings.enableCookiesInLightmapper = cookies; }
                         UnityEngine.Object.DestroyImmediate(flat); UnityEngine.Object.DestroyImmediate(cubeMap);
                     }
 
@@ -902,7 +908,7 @@ namespace AnyBake
                     GameObjectUtility.SetStaticEditorFlags(tile, StaticEditorFlags.ContributeGI);
                     AssetDatabase.CreateAsset(UnityEngine.Object.Instantiate(mesh), "Assets/AnyBakeTest/Tile.asset"); tile.GetComponent<MeshFilter>().sharedMesh = AssetDatabase.LoadAssetAtPath<Mesh>("Assets/AnyBakeTest/Tile.asset");
                     PrefabUtility.SaveAsPrefabAssetAndConnect(kit, "Assets/AnyBakeTest/Kit.prefab", InteractionMode.AutomatedAction);
-                    // The brightest texel of the file a renderer is bound to, and the first probe.
+                    // The brightest texel of the file a renderer is bound to (as encoded: 1 is 0.2 in RGBM), and the first probe.
                     Func<Renderer, float> bright = r =>
                     {
                         var map = LightmapSettings.lightmaps[r.lightmapIndex].lightmapColor; var rt = RenderTexture.GetTemporary(64, 64, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear);
@@ -916,7 +922,7 @@ namespace AnyBake
                     float night = bright(floorR), nightProbe = firstProbe();
                     bool shown = AnyBakeStorage.Show("Day"); float day2 = bright(floorR), dayProbe2 = firstProbe();
                     bool back = AnyBakeStorage.Show(""); float night2 = bright(floorR), nightProbe2 = firstProbe();
-                    Check(shown && back && !AnyBakeStorage.Show("Dusk") && day > night + 0.2f && Mathf.Abs(day2 - day) < 0.01f && Mathf.Abs(night2 - night) < 0.01f && Mathf.Abs(dayProbe2 - dayProbe) < 1e-4f && Mathf.Abs(nightProbe2 - nightProbe) < 1e-4f
+                    Check(shown && back && !AnyBakeStorage.Show("Dusk") && day > night + 0.1f && Mathf.Abs(day2 - day) < 0.01f && Mathf.Abs(night2 - night) < 0.01f && Mathf.Abs(dayProbe2 - dayProbe) < 1e-4f && Mathf.Abs(nightProbe2 - nightProbe) < 1e-4f
                         && (dayProbe == 0 || dayProbe != nightProbe), "lighting states switch lightmaps and probes (day " + day + ", " + dayProbe + "; night " + night + ", " + nightProbe + ")");
                     AnyBakeStorage.Show("Day"); Baker.Bake(bs);
                     Check(Baker.Stores().Length == 1 && Baker.States(scene).Length == 1 && !Baker.States(scene)[0].gameObject.activeSelf, "a bake while a state is shown goes to the scene, not to the state");
