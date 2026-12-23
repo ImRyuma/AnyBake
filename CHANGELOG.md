@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0-beta.1 - 2026-12-23
 
 - **Lighting states**: keep bakes under a name (day, night, power off) and switch between them in the game with
   `AnyBakeStorage.Show("Night")`: lightmaps, light probes, volumes and reflection probes.
