@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.1-beta.1 - 2026-12-23
 
 - **VRC Light Volumes** (3.0 or newer) are lit by the bake: set *Baking Mode* to *Custom Lightmapper* on the Light Volume Manager.
 - **Unity 2021.3: Direct3D 12 is no longer supported**, and hardware ray tracing with it. A bug in that Unity version could close the editor
