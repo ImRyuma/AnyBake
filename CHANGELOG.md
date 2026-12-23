@@ -4,6 +4,8 @@
 
 - **MonoSH lightmaps** (Advanced mode, *Directional*): sharper relief from normal maps, and highlights from baked light, in the format of
   Bakery's MonoSH, which many VRChat shaders read (Bakery, Mochie, VRChat's own Standard Lite). As many textures as Dominant Direction.
+- **Light Probes Only** and **Reflection Probes Only** (Advanced and Expert modes): bake those again and keep the lightmaps (HordeVR's 7861 light probes: 6 s, a whole bake 39 s). From scripts:
+  `Baker.BakeLightProbes(settings)` and `Baker.BakeReflectionProbes()`.
 - **Clear** keeps the lightmap folder when other scenes use it (baked together with this one, or copied from it): it went to the trash
   under them. Baking such a scene alone asks first, since it replaces the others' lightmaps.
 - Clear also resets baked reflection probes, what volumes were lighting, and lights on inactive objects.

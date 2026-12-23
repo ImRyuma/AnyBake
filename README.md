@@ -42,6 +42,9 @@ Or put the source folder in your project's `Packages/` folder, or add it with *A
    AnyBake writes nothing until the very end, so the previous lightmaps stay. **Clear** removes the baked lighting
    from the scene (the lightmap folder goes to the system trash, unless other scenes use it).
 
+Once a scene is baked, **Light Probes Only** (with the AnyBake Volumes) and **Reflection Probes Only** (Advanced and Expert modes)
+bake those again and keep the lightmaps: quick when only probes moved. After changing lights or objects, use **Bake**.
+
 The window has three modes, picked at the top (the choice is remembered):
 
 - **Simple**: a **Quality** (Preview, Standard, High) and a **Lightmap Detail** (Low, Medium, High, Very High). Good

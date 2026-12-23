@@ -258,6 +258,27 @@ namespace AnyBake
                         "light probe gets the sun from above only (up " + probe(Vector3.up) + ", down " + probe(Vector3.down) + ")");
                     if (legacyProbes)
                     {
+                        // Probes alone: a stronger sun reaches them, a light the lightmaps do not have does not, and the lightmap stays.
+                        string map = AssetDatabase.GetAssetPath(LightmapSettings.lightmaps[0].lightmapColor); var written = File.GetLastWriteTimeUtc(map);
+                        float was = probe(Vector3.up);
+                        light.intensity = unit * 2;
+                        var added = NewLight("Added"); added.type = LightType.Directional; added.lightmapBakeType = LightmapBakeType.Baked; added.intensity = unit * 50; added.transform.rotation = light.transform.rotation;
+                        Baker.BakeLightProbes(s);
+                        float now = probe(Vector3.up);
+                        Check(now > was * 1.8f && now < was * 6 && File.GetLastWriteTimeUtc(map) == written && floorR.lightmapIndex == 0 && !added.bakingOutput.isBaked,
+                            "light probes bake alone and keep the lightmaps (" + was + " -> " + now + ")");
+                        UnityEngine.Object.DestroyImmediate(added.gameObject);
+                        light.intensity = unit;
+                        Baker.BakeLightProbes(s); // the checks below read this sun's probes
+                        if (!Baker.Hdrp)
+                        {
+                            string reflFile = AssetDatabase.GetAssetPath(refl.bakedTexture); var rendered = File.GetLastWriteTimeUtc(reflFile);
+                            Baker.BakeReflectionProbes();
+                            Check(File.GetLastWriteTimeUtc(reflFile) > rendered && File.GetLastWriteTimeUtc(map) == written && refl.bakedTexture, "reflection probes render alone and keep the lightmaps");
+                        }
+                    }
+                    if (legacyProbes)
+                    {
                         // Remove Ringing (on by default in Unity) scales band 1 by 0.5291 and band 2 by 0.1247, as Unity's bake does.
                         var plain = LightmapSettings.lightProbes.bakedProbes[0];
                         group.dering = true;

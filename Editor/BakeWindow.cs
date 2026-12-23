@@ -288,26 +288,7 @@ namespace AnyBake
                 {
                     using (new EditorGUI.DisabledScope(!canBake))
                     if (GUILayout.Button("Bake", bakeButton, GUILayout.Height(32)) && ReplaceShared())
-                    {
-                        try
-                        {
-                            bool edited = Enumerable.Range(0, EditorSceneManager.sceneCount).Any(i => EditorSceneManager.GetSceneAt(i).isDirty);
-                            Baker.Bake(settings, false);
-                            // The lightmap files are replaced, but where each object lies in them is stored in the scene.
-                            if (!edited || EditorUtility.DisplayDialog("AnyBake", "Save the scene? The bake replaced its lightmap files: closed without saving, the scene would show wrong lighting.", "Save", "Later"))
-                                EditorSceneManager.SaveOpenScenes();
-                        }
-                        catch (InvalidOperationException e)
-                        {
-                            EditorUtility.DisplayDialog("AnyBake", e.Message, "OK");
-                        }
-                        catch (OperationCanceledException e)
-                        {
-                            Debug.Log(e.Message);
-                        }
-                        Rescan();
-                        GUIUtility.ExitGUI(); // the bake took long and changed the scene: start a fresh frame
-                    }
+                        RunBake(() => Baker.Bake(settings, false));
                     using (new EditorGUI.DisabledScope(!hasStorage || !idle))
                     if (GUILayout.Button(new GUIContent("Clear", "Removes AnyBake's lightmaps from this scene. The lightmap folder goes to the system trash, unless other scenes use it."), GUILayout.Height(32), GUILayout.Width(70))
                         && EditorUtility.DisplayDialog("AnyBake", "Remove the baked lightmaps from this scene? The lightmap folder goes to the system trash, unless other scenes use it.", "Clear", "Cancel"))
@@ -317,6 +298,13 @@ namespace AnyBake
                         GUIUtility.ExitGUI();
                     }
                 }
+                if (mode != Mode.Simple && hasStorage)
+                    using (new EditorGUI.DisabledScope(!canBake))
+                    using (new EditorGUILayout.HorizontalScope())
+                    {
+                        if (GUILayout.Button(new GUIContent("Light Probes Only", "Bakes the light probes and AnyBake Volumes again and keeps the lightmaps. For probes you moved or added; after changing lights or objects, use Bake."), EditorStyles.miniButton)) RunBake(() => Baker.BakeLightProbes(settings));
+                        if (GUILayout.Button(new GUIContent("Reflection Probes Only", "Renders the baked reflection probes again and keeps everything else."), EditorStyles.miniButton)) RunBake(Baker.BakeReflectionProbes);
+                    }
                 if (Baker.LastSummary != null)
                 {
                     EditorGUILayout.Space(4);
@@ -327,6 +315,28 @@ namespace AnyBake
                     EditorGUIUtility.PingObject(AssetDatabase.LoadAssetAtPath<DefaultAsset>(folder));
             }
             EditorGUILayout.EndScrollView();
+        }
+
+        void RunBake(Action bake)
+        {
+            try
+            {
+                bool edited = Enumerable.Range(0, EditorSceneManager.sceneCount).Any(i => EditorSceneManager.GetSceneAt(i).isDirty);
+                bake();
+                // The baked files are replaced, but where each object lies in them is stored in the scene.
+                if (!edited || EditorUtility.DisplayDialog("AnyBake", "Save the scene? The bake replaced its lighting files: closed without saving, the scene would show wrong lighting.", "Save", "Later"))
+                    EditorSceneManager.SaveOpenScenes();
+            }
+            catch (InvalidOperationException e)
+            {
+                EditorUtility.DisplayDialog("AnyBake", e.Message, "OK");
+            }
+            catch (OperationCanceledException e)
+            {
+                Debug.Log(e.Message);
+            }
+            Rescan();
+            GUIUtility.ExitGUI(); // the bake took long and changed the scene: start a fresh frame
         }
 
         // Lightmaps that scenes not open now also use would be replaced under them: ask.

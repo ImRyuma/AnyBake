@@ -1065,12 +1065,67 @@ namespace AnyBake
             finally { direct = probeDirect; validity = probeValidity; probeRequest = null; probeResult = probeDirect = null; probeValidity = null; }
         }
 
+        // Bakes the light probes and volumes again, and leaves the lightmaps as they are.
+        public static void BakeLightProbes(BakeSettings s)
+        {
+            var own = JsonUtility.FromJson<BakeSettings>(JsonUtility.ToJson(s));
+            own.lightProbes = true;
+            lightmapsKept = true;
+            try { Bake(own, false); }
+            finally { lightmapsKept = false; }
+        }
+        static bool lightmapsKept; // while BakeLightProbes runs: no lightmap traced or saved, and the lights as the last bake left them
+
+        // Renders the baked reflection probes again, and leaves everything else as it is.
+        public static void BakeReflectionProbes()
+        {
+            CheckNotPlaying();
+            var scene = EditorSceneManager.GetActiveScene();
+            CheckBaked(scene);
+            var probes = BakedReflectionProbes();
+            if (probes.Length == 0 && !Hdrp) throw new InvalidOperationException("No active reflection probe of this scene has its Type set to Baked.");
+            RenderReflectionProbes(probes, OutputFolder(scene));
+            foreach (var store in All<AnyBakeStorage>()) EditorSceneManager.MarkSceneDirty(store.gameObject.scene);
+        }
+
+        static void CheckBaked(UnityEngine.SceneManagement.Scene scene)
+        {
+            if (!All<AnyBakeStorage>().Any(x => x.gameObject.scene == scene) || !AssetDatabase.IsValidFolder(OutputFolder(scene))) throw new InvalidOperationException("Bake the whole scene once first.");
+        }
+
+        static ReflectionProbe[] BakedReflectionProbes()
+        {
+            return All<ReflectionProbe>().Where(p => !Hdrp && p.isActiveAndEnabled && p.mode == ReflectionProbeMode.Baked).OrderBy(p => p.name).ToArray();
+        }
+
+        // Baked reflection probes, rendered with the new lightmaps (and baked lights no longer drawn in realtime), as
+        // Unity's Generate Lighting does: shiny surfaces otherwise reflect whatever lighting the probes last saw.
+        // HDRP's are baked by HDRP's own probe baking (Lightmapping.BakeReflectionProbe is not HDRP's way) and keep their texture themselves.
+        static void RenderReflectionProbes(ReflectionProbe[] reflection, string outDir)
+        {
+            if (Hdrp) BakeHdrpProbes();
+            var reflectionTex = new Texture[reflection.Length];
+            for (int i = 0; i < reflection.Length; i++)
+            {
+                string path = outDir + "/ReflectionProbe-" + i + ".exr";
+                if (Lightmapping.BakeReflectionProbe(reflection[i], path)) reflectionTex[i] = AssetDatabase.LoadAssetAtPath<Texture>(path);
+            }
+            foreach (var store in All<AnyBakeStorage>())
+            {
+                var own = Enumerable.Range(0, reflection.Length).Where(i => reflection[i].gameObject.scene == store.gameObject.scene).ToArray();
+                store.reflectionProbes = own.Select(i => reflection[i]).ToArray();
+                store.reflectionTextures = own.Select(i => reflectionTex[i]).ToArray();
+                store.Apply();
+            }
+        }
+
         public static Texture2D[] Bake(BakeSettings s, bool keepRaw = true)
         {
-            bool probesOnly = probeRequest != null;
+            bool probesOnly = probeRequest != null, lightmaps = !lightmapsKept;
             var scene = EditorSceneManager.GetActiveScene();
             CheckNotPlaying();
             if (string.IsNullOrEmpty(scene.path)) throw new InvalidOperationException("Save the scene before baking.");
+            if (!lightmaps) CheckBaked(scene);
             if (!probesOnly)
             {
                 if (Lightmapping.isRunning) throw new InvalidOperationException("Unity is baking this scene's lighting: wait for it or cancel it first.");
@@ -1303,7 +1358,7 @@ namespace AnyBake
                     }
                 }
                 // Scale In Lightmap 0: as in Unity's bake, no lightmap (light probes light it), but it still blocks and bounces light.
-                if (!src.receives || area <= 0 || src.lmScale <= 0) continue;
+                if (!lightmaps || !src.receives || area <= 0 || src.lmScale <= 0) continue;
                 // Bounding box of the lightmap UVs: only that part of the UV square takes atlas space.
                 var luv = mesh.uv2.Length == local.Length ? mesh.uv2 : uv;
                 var all = Triangles(mesh, -1);
@@ -1344,6 +1399,7 @@ namespace AnyBake
             // A scene lit by probes only still bakes them.
             var probeSetNow = LightmapSettings.lightProbes;
             bool anyProbes = apvBaked || (s.lightProbes && probeSetNow && probeSetNow.count > 0) || All<AnyBakeVolume>().Any(v => v.isActiveAndEnabled);
+            if (!lightmaps && !probesOnly && !anyProbes) throw new InvalidOperationException("This scene has no light probes and no AnyBake Volume.");
             if (receivers.Count == 0 && !probesOnly && !anyProbes) throw new InvalidOperationException("Nothing to bake: no active MeshRenderer or Terrain is marked Contribute GI.");
 
             if (verts.Count == 0) { verts.AddRange(new Vector3[3]); triUVs.AddRange(new Vector4[2]); } // probes only, nothing static: buffers cannot be empty
@@ -1407,7 +1463,8 @@ namespace AnyBake
 
             // 3. Lights. Mixed lights follow the scene's Lighting Mode: Baked Indirect bakes their bounced light only,
             // Subtractive their direct light too, Shadowmask their bounced light plus their shadows in a shadowmask channel.
-            var lights = All<Light>().Where(l => l.isActiveAndEnabled && ModeOf(l) != LightmapBakeType.Realtime &&
+            // Without lightmaps, a light the last bake did not have stays out: it is still drawn in realtime.
+            var lights = All<Light>().Where(l => l.isActiveAndEnabled && (lightmaps || l.bakingOutput.isBaked) && ModeOf(l) != LightmapBakeType.Realtime &&
                 (l.type == LightType.Directional || l.type == LightType.Point || l.type == LightType.Spot || l.type == LightType.Rectangle || l.type == LightType.Disc
 #if UNITY_2023_1_OR_NEWER
                 || l.type == LightType.Pyramid || l.type == LightType.Box // HDRP's spot shapes
@@ -1421,6 +1478,7 @@ namespace AnyBake
                 mixedMode = MixedLightingMode.IndirectOnly;
             }
             var channel = ShadowmaskChannels(lights, mixedMode);
+            if (!lightmaps) foreach (var l in channel.Keys.ToArray()) channel[l] = l.bakingOutput.occlusionMaskChannel; // as in the shadowmasks that stay
             var lightData = new List<Vector4>();
             var bakedLights = new List<Light>();
             var outputs = new List<LightBakingOutput>();
@@ -2173,7 +2231,7 @@ namespace AnyBake
             string outDir = OutputFolder(scene);
             Directory.CreateDirectory(outDir);
             if (!AssetDatabase.IsValidFolder(outDir)) AssetDatabase.ImportAsset(outDir);
-            var sharing = OtherUsers(outDir, OpenScenes());
+            var sharing = lightmaps ? OtherUsers(outDir, OpenScenes()) : new string[0];
             if (sharing.Length > 0) Debug.LogWarning("AnyBake: this bake replaces lightmaps that other scenes also use: bake them again (" + string.Join(", ", sharing) + ").");
             // Each volume keeps its own files, which materials may hold.
             var volumePaths = new Dictionary<AnyBakeVolume, string>();
@@ -2189,9 +2247,27 @@ namespace AnyBake
                 for (int n = 0; !volumePaths.ContainsKey(v); n++) if (!volumePaths.ContainsValue(outDir + "/Volume-" + n) && !File.Exists(outDir + "/Volume-" + n + "-0.asset")) volumePaths[v] = outDir + "/Volume-" + n;
                 SaveVolume(v, volumeTex[i], volumePaths[v]);
             }
+            int voxels = volumeTex.Sum(t => t[0].width * t[0].height * t[0].depth);
+            if (!lightmaps)
+            {
+                // The probes store Shadowmask lights by number, and this bake numbered them anew.
+                foreach (var store in All<AnyBakeStorage>())
+                {
+                    for (int i = 0; i < store.lights.Length; i++)
+                    {
+                        int at = bakedLights.IndexOf(store.lights[i]);
+                        store.lightOutputs[i].w = at >= 0 ? outputs[at].probeOcclusionLightIndex : -1;
+                    }
+                    store.Apply();
+                    EditorSceneManager.MarkSceneDirty(store.gameObject.scene);
+                }
+                LastSummary = string.Format("{0} light probes in {1:0.0}s, lightmaps kept ({2})", probeCount + voxels, clock.Elapsed.TotalSeconds, LastBackend);
+                Debug.Log("AnyBake: " + LastSummary);
+                return null;
+            }
             // A smaller bake than the last one leaves its extra lightmaps and reflection probe textures behind: remove them
             // (in one go: one by one, 52 probe textures took 4 s). The others are overwritten, keeping their GUIDs.
-            var reflection = All<ReflectionProbe>().Where(p => !Hdrp && p.isActiveAndEnabled && p.mode == ReflectionProbeMode.Baked).OrderBy(p => p.name).ToArray();
+            var reflection = BakedReflectionProbes();
             var stale = new List<string>();
             foreach (var old in Directory.GetFiles(outDir))
             {
@@ -2258,7 +2334,6 @@ namespace AnyBake
             }
             foreach (var l in All<Light>()) if (l.bakingOutput.isBaked && !bakedLights.Contains(l)) Unbake(l); // baked last time, realtime now
             var bakedScenes = receivers.Select(r => r.owner.gameObject.scene).Concat(bakedLights.Select(l => l.gameObject.scene)).Concat(reflection.Select(p => p.gameObject.scene)).Concat(new[] { scene }).Distinct().ToArray();
-            var stores = new List<AnyBakeStorage>();
             foreach (var old in All<AnyBakeStorage>()) if (!bakedScenes.Contains(old.gameObject.scene)) { EditorSceneManager.MarkSceneDirty(old.gameObject.scene); Object.DestroyImmediate(old.gameObject); }
             LightmapSettings.lightmaps = new LightmapData[0]; // the bake covers every loaded scene: drop the lightmaps of earlier bakes
             foreach (var sc in bakedScenes)
@@ -2287,30 +2362,13 @@ namespace AnyBake
                 store.lightOutputs = own.Select(i => outputs[i]).Select(o => new Vector4((int)o.lightmapBakeType, (int)o.mixedLightingMode, o.occlusionMaskChannel, o.probeOcclusionLightIndex)).ToArray();
                 store.settings = JsonUtility.ToJson(s);
                 store.Apply();
-                stores.Add(store);
                 EditorSceneManager.MarkSceneDirty(sc);
             }
-            // Baked reflection probes, rendered with the new lightmaps (and baked lights no longer drawn in realtime), as
-            // Unity's Generate Lighting does: shiny surfaces otherwise reflect whatever lighting the probes last saw.
-            // HDRP's are baked by HDRP's own probe baking (Lightmapping.BakeReflectionProbe is not HDRP's way) and keep their texture themselves.
-            if (Hdrp) BakeHdrpProbes();
-            var reflectionTex = new Texture[reflection.Length];
-            for (int i = 0; i < reflection.Length; i++)
-            {
-                string path = outDir + "/ReflectionProbe-" + i + ".exr";
-                if (Lightmapping.BakeReflectionProbe(reflection[i], path)) reflectionTex[i] = AssetDatabase.LoadAssetAtPath<Texture>(path);
-            }
-            foreach (var store in stores)
-            {
-                var own = Enumerable.Range(0, reflection.Length).Where(i => reflection[i].gameObject.scene == store.gameObject.scene).ToArray();
-                store.reflectionProbes = own.Select(i => reflection[i]).ToArray();
-                store.reflectionTextures = own.Select(i => reflectionTex[i]).ToArray();
-                store.Apply();
-            }
+            RenderReflectionProbes(reflection, outDir);
 
             if (BakesOnLoad) Debug.LogWarning("AnyBake: Unity is set to bake this scene when it opens and will drop these lightmaps. Turn it off in the AnyBake window, or set Lightmapping.bakeOnSceneLoad to Never.");
             LastSummary = string.Format("{0} lightmap(s) of {1}px, {2} light probes in {3:0.0}s ({4}, denoiser: {5})",
-                atlasCount, A, probeCount + volumeTex.Sum(t => t[0].width * t[0].height * t[0].depth), clock.Elapsed.TotalSeconds, LastBackend, LastDenoiser);
+                atlasCount, A, probeCount + voxels, clock.Elapsed.TotalSeconds, LastBackend, LastDenoiser);
             Debug.Log(string.Format("AnyBake: {0} triangles ({11} alpha cutout), {1} renderers, {2} lightmap(s) of {3}px, {10} light probes ({12} inside geometry, filled from neighbours), {4} samples, {5} bounces in {6:0.00}s on {7} ({8}, denoiser: {9})",
                 triCount, receivers.Count, atlasCount, A, s.samples, s.bounces, clock.Elapsed.TotalSeconds, SystemInfo.graphicsDeviceName, LastBackend, LastDenoiser, probeCount, triCount - cutStart, buriedProbes));
             return raw;
