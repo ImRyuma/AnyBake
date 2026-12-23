@@ -16,15 +16,16 @@ uint MixBits(uint h) { h ^= h >> 16; h *= 0x7FEB352Du; h ^= h >> 15; h *= 0x846C
 
 // True when the material lets the ray through at this point of triangle prim: alpha cutout below its cutoff; transparent
 // (cutoff -1) at random with probability 1 - alpha, so many rays carry 1 - alpha of the light, as in Unity's bake.
-// ray: + 1 for a shadow ray to a light: as in Unity's bake, only those pass a renderer with Cast Shadows Off. The rest / 2: the LOD
+// ray: + 1 for a shadow ray to a light: as in Unity's bake, only those pass a renderer with Cast Shadows Off. + 2: transparent
+// surfaces stop it. The rest / 4: the LOD
 // group of the lower LOD the ray leaves, whose own LOD 0 (around it) does not block it.
 bool Cut(int prim, float2 bary, uint ray)
 {
     TriUV tu = _TriUVs[prim];
     Mat m = _Mats[(int)tu.uv2m.z];
     uint flags = (uint)m.emission.w;
-    if ((ray & 1) && (flags & 2) || (ray >> 1) && (ray >> 1) == flags >> 2) return true;
-    if (m.slices.z == 0) return false;
+    if ((ray & 1) && (flags & 2) || (ray >> 2) && (ray >> 2) == flags >> 2) return true;
+    if (m.slices.z == 0 || m.slices.z < 0 && (ray & 2)) return false;
     float a = m.albedo.a * _Tex.SampleLevel(sampler_linear_repeat, float3(MatUV(tu, m, bary), m.slices.x), 0).a;
     if (m.slices.z > 0) return a < m.slices.z;
     // The hit point itself is the random seed: no state reaches the any-hit shader, and every ray hits somewhere else.
