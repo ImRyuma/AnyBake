@@ -1,0 +1,43 @@
+name: Bug report
+description: A bake that fails, crashes or looks wrong
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens
+      description: What you did, what you got, and what you expected. Pictures help, best next to Unity's own bake of the same scene.
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: AnyBake and Unity versions
+      placeholder: AnyBake 0.4.2-beta.1, Unity 2022.3.22f1
+    validations:
+      required: true
+  - type: dropdown
+    id: pipeline
+    attributes:
+      label: Render pipeline
+      options: [Built-in, URP, HDRP, Custom]
+    validations:
+      required: true
+  - type: input
+    id: gpu
+    attributes:
+      label: Graphics card, driver and graphics API
+      placeholder: Radeon RX 6700 XT, driver 24.12.1, DX11
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Console messages
+      description: The lines that start with "AnyBake", and any error. Remove names and paths you do not want to share.
+      render: text
+  - type: textarea
+    id: scene
+    attributes:
+      label: A small scene that shows it
+      description: If you can, drop a zip here. Without assets you may not share.
