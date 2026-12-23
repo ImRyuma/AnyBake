@@ -6,6 +6,12 @@
   Bakery's MonoSH, which many VRChat shaders read (Bakery, Mochie, VRChat's own Standard Lite). As many textures as Dominant Direction.
 - **Light Probes Only** and **Reflection Probes Only** (Advanced and Expert modes): bake those again and keep the lightmaps (HordeVR's 7861 light probes: 6 s, a whole bake 39 s). From scripts:
   `Baker.BakeLightProbes(settings)` and `Baker.BakeReflectionProbes()`.
+- Closer to Unity's bake, found by baking about 135 random scenes (1000 objects) with both and with each light alone:
+  - Soft shadows: the sun's are twice as wide as before (Unity takes the shadow angle as a radius), and every light's edge has Unity's
+    profile. Shadow Radius and Shadow Angle only soften shadows; they no longer dim the light (12% under a point light 2 m up with a 1 m radius).
+  - Rounded transparent objects take all of their direct light: they lost up to 25%.
+  - Rounded glowing objects no longer light themselves.
+  - More materials than submeshes: the last one's color, the first one's opacity and the last glow count. Only the first did.
 - **Clear** keeps the lightmap folder when other scenes use it (baked together with this one, or copied from it): it went to the trash
   under them. Baking such a scene alone asks first, since it replaces the others' lightmaps.
 - Clear also resets baked reflection probes, what volumes were lighting, and lights on inactive objects.

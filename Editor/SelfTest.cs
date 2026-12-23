@@ -504,6 +504,40 @@ namespace AnyBake
                     float with = at(raw2, 3, 1.2f), without = at(raw3, 3, 1.2f);
                     Check(with > without + 0.01f && with < 4, "bounce adds light near the cube (" + without + " -> " + with + ")");
 
+                    // As in Unity's bake: a wide sun is as bright as a sharp one on open ground, a rounded glass object takes as much direct
+                    // light as a solid one, and a rounded glowing object does not light itself.
+                    {
+                        var bs = new BakeSettings { texelsPerUnit = 10, atlasSize = 256, samples = 256, bounces = 0, denoise = false, hardwareRT = hw };
+                        var kind = light.shadows; float angle = light.shadowAngle;
+                        light.shadows = LightShadows.Hard; float sharp = at(Baker.Bake(bs), -3, -2);
+                        light.shadows = LightShadows.Soft; light.shadowAngle = 40; float wide = at(Baker.Bake(bs), -3, -2);
+                        light.shadows = kind; light.shadowAngle = angle;
+                        Check(Mathf.Abs(wide - sharp) < 0.01f, "a wide sun is as bright as a sharp one (" + sharp + ", " + wide + ")");
+
+                        var ball = GameObject.CreatePrimitive(PrimitiveType.Sphere); ball.transform.position = new Vector3(60, 3, 0); ball.transform.localScale = new Vector3(2, 2, 1);
+                        GameObjectUtility.SetStaticEditorFlags(ball, StaticEditorFlags.ContributeGI);
+                        var ballR = ball.GetComponent<MeshRenderer>(); var ballMat = new Material(white); ballR.sharedMaterial = ballMat;
+                        Func<float[]> texels = () =>
+                        {
+                            var maps = Baker.Bake(bs); var bo = ballR.lightmapScaleOffset;
+                            return Enumerable.Range(0, 400).Select(i => maps[ballR.lightmapIndex].GetPixelBilinear((i % 20 + 0.5f) / 20 * bo.x + bo.z, (i / 20 + 0.5f) / 20 * bo.y + bo.w).r).ToArray();
+                        };
+                        float solid = texels().Average();
+                        ballMat.SetFloat("_Mode", 3); ballMat.SetFloat("_Surface", 1); ballMat.SetFloat("_SurfaceType", 1); ballMat.SetOverrideTag("RenderType", "Transparent"); ballMat.renderQueue = 3000; ballMat.color = new Color(1, 1, 1, 0.4f);
+                        float glass = texels().Average();
+                        Check(solid > 0.05f && Mathf.Abs(glass - solid) < 0.03f * solid, "a rounded glass object takes the sun like a solid one (" + solid + ", " + glass + ")");
+                        if (!Baker.Hdrp)
+                        {
+                            light.enabled = false; bs.bounces = 1; ballR.sharedMaterial = white;
+                            float dark = texels().Max(); // what the rest of the scene gives it
+                            ballR.sharedMaterial = new Material(white); ballR.sharedMaterial.EnableKeyword("_EMISSION"); ballR.sharedMaterial.SetColor("_EmissionColor", Color.white * 10); ballR.sharedMaterial.globalIlluminationFlags = MaterialGlobalIlluminationFlags.BakedEmissive;
+                            float self = texels().Max();
+                            light.enabled = true;
+                            Check(self < dark + 0.02f, "a rounded glowing object does not light itself (" + dark + ", " + self + ")");
+                        }
+                        UnityEngine.Object.DestroyImmediate(ball);
+                    }
+
                     // Panel bounce: a sunlit 2x2 panel lights a wall behind it (the sun does not reach that wall's front).
                     // Its back face absorbs, as in Unity's bake, unless Double Sided GI; a metallic map bounces like the slider.
                     {

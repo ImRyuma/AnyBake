@@ -1237,6 +1237,21 @@ namespace AnyBake
                 matData.Add(new Vector4(map != null ? slice(m.GetTexture(map)) : 0, EmissionMapSlice(m, slice), Cutoff(m), spec));
                 return i;
             };
+            // Several materials drawn over each other, as Unity's bake takes them (measured): the color of the last one, the opacity of
+            // the first, the glow of the last that glows (a shader without a META pass puts it out).
+            // shortcut: the first one's alpha map is left out and the glow map takes the last one's tiling, upgrade if such stacks show.
+            Func<Material[], int, int> stackOf = (ms, flags) =>
+            {
+                int last = matOf(ms[ms.Length - 1], flags), first = matOf(ms[0], flags), glow = 0;
+                foreach (var m in ms) if (MetaPass(m) < 0) glow = 0; else if (Emissive(m) || matData[matOf(m, flags) * 4 + 1].x > 0) glow = matOf(m, flags);
+                Vector4 a = matData[last * 4], e = matData[last * 4 + 1], st = matData[last * 4 + 2], sl = matData[last * 4 + 3];
+                Vector4 g = matData[glow * 4 + 1], gs = matData[glow * 4 + 3], fs = matData[first * 4 + 3];
+                a.w = matData[first * 4].w; sl.z = fs.z;
+                int i = matData.Count / 4;
+                matData.AddRange(new[] { a, glow > 0 ? new Vector4(g.x, g.y, g.z, e.w) : new Vector4(0, 0, 0, e.w), st, new Vector4(sl.x, glow > 0 ? gs.y : 0, sl.z, sl.w) });
+                if (metaMats.Contains(last)) metaMats.Add(i);
+                return i;
+            };
             // Custom shaders that draw vertex colors (ProBuilder's default material does): the material again, times the average
             // color of the triangle's corners, in steps of 1/31. shortcut: one color per triangle, upgrade if big triangles need more.
             var vertexPower = new Dictionary<Material, float>();
@@ -1337,13 +1352,16 @@ namespace AnyBake
                 {
                     // A submesh past the end of the material list is not drawn, so Unity's bake lets light through it.
                     bool drawn = sub < mats.Length;
+                    // More materials than submeshes: the extra ones draw the last submesh again.
+                    var over = drawn && sub == mesh.subMeshCount - 1 ? mats.Skip(sub).Where(m => m).ToArray() : new Material[0];
+                    var mat = !drawn ? null : over.Length > 0 ? over[over.Length - 1] : mats[sub];
 #if UNITY_6000_0_OR_NEWER
-                    drawn = drawn && mats[sub]; // Unity 6 also skips an empty slot; before, it blocks light
+                    drawn = drawn && mat; // Unity 6 also skips an empty slot; before, it blocks light
 #endif
-                    int mi = drawn ? matOf(mats[sub], src.flags) : 0;
-                    bool tints = tint.Length == local.Length && drawn && occluder && mats[sub] && !KnownShader(mats[sub].shader) && MetaPass(mats[sub]) >= 0;
-                    if (tints && !vertexPower.ContainsKey(mats[sub])) vertexPower[mats[sub]] = VertexColorPower(mats[sub]);
-                    tints = tints && vertexPower[mats[sub]] > 0;
+                    int mi = !drawn ? 0 : over.Length > 1 ? stackOf(over, src.flags) : matOf(mat, src.flags);
+                    bool tints = tint.Length == local.Length && drawn && occluder && mat && !KnownShader(mat.shader) && MetaPass(mat) >= 0;
+                    if (tints && !vertexPower.ContainsKey(mat)) vertexPower[mat] = VertexColorPower(mat);
+                    tints = tints && vertexPower[mat] > 0;
                     var idx = mesh.GetTriangles(sub);
                     for (int i = 0; i < idx.Length; i += 3)
                     {
@@ -1354,7 +1372,7 @@ namespace AnyBake
                         if (!occluder || !drawn) continue;
                         verts.Add(a); verts.Add(b); verts.Add(c);
                         Vector2 ua = uv[idx[i]], ub = uv[idx[i + 1]], uc = uv[idx[i + 2]];
-                        triUVs.Add(new Vector4(ua.x, ua.y, ub.x, ub.y)); triUVs.Add(new Vector4(uc.x, uc.y, tints ? tintedMat(mats[sub], mi, (tint[idx[i]] + tint[idx[i + 1]] + tint[idx[i + 2]]) / 3) : mi, 0));
+                        triUVs.Add(new Vector4(ua.x, ua.y, ub.x, ub.y)); triUVs.Add(new Vector4(uc.x, uc.y, tints ? tintedMat(mat, mi, (tint[idx[i]] + tint[idx[i + 1]] + tint[idx[i + 2]]) / 3) : mi, 0));
                     }
                 }
                 // Scale In Lightmap 0: as in Unity's bake, no lightmap (light probes light it), but it still blocks and bounces light.
@@ -1569,8 +1587,9 @@ namespace AnyBake
                 }
                 else cookie = null;
                 d.Add(new Vector4(mixed && mixedMode == MixedLightingMode.Subtractive ? 2 : bakeDirect ? 1 : 0, box ? Vector3.Dot(origin, f) : cosInner, (l.shadows != LightShadows.None ? 1 : 0) + (cookie ? cookieData.Count / 3 * 2 : 0), GraphicsSettings.currentRenderPipeline ? 0 : 1));
-                // Soft shadows as in Unity's own bake: shadow radius for point and spot lights, shadow angle for directional ones.
-                float soft = l.shadows != LightShadows.Soft ? 0 : dir ? Mathf.Tan(l.shadowAngle * 0.5f * Mathf.Deg2Rad) : l.shadowRadius;
+                // Soft shadows as in Unity's own bake: what the pipeline gives it, the shadow radius of point and spot lights, the shadow angle of
+                // directional ones in radians (which Unity takes as the radius of the sun's disc at distance 1, measured from 5 to 90 degrees).
+                float soft = dir || kind == GiType.Point || kind == GiType.Spot ? gi[li].shape0 : 0;
                 if (pyramid)
                 {
                     // As in HDRP's bake: the spot angle spans the light's local y, the aspect ratio widens it along x; hard edges.
