@@ -5,7 +5,11 @@
   "description": "Open-source GPU lightmap baker. Runs on any GPU with compute shader support (NVIDIA, AMD, Intel).",
   "unity": "2021.3",
   "license": "GPL-3.0-only",
-  "author": { "name": "ImRyuma" },
+  "documentationUrl": "https://github.com/ImRyuma/AnyBake#readme",
+  "changelogUrl": "https://github.com/ImRyuma/AnyBake/blob/main/CHANGELOG.md",
+  "licensesUrl": "https://github.com/ImRyuma/AnyBake/blob/main/LICENSE",
+  "keywords": ["lightmap", "lightmapper", "baking", "global illumination", "light probes", "path tracing", "GPU", "VRChat"],
+  "author": { "name": "ImRyuma", "url": "https://github.com/ImRyuma" },
   "dependencies": {
     "com.unity.modules.imageconversion": "1.0.0",
     "com.unity.modules.jsonserialize": "1.0.0",
