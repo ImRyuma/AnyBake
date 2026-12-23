@@ -813,7 +813,7 @@ namespace AnyBake
                     td.treePrototypes = new[] { new TreePrototype { prefab = treePrefab } };
                     td.SetTreeInstances(new[] { new TreeInstance { prototypeIndex = 0, position = new Vector3(0.25f, 0, 0.25f), widthScale = 2, heightScale = 2,
                         color = Color.white, lightmapColor = Color.white } }, false);
-                    cube.GetComponent<MeshRenderer>().scaleInLightmap = 0;
+                    cube.GetComponent<MeshRenderer>().scaleInLightmap = 0; cube.transform.position += Vector3.up * 0.5f; // off the floor: texels under it would be dropped
                     // A hole in the middle of the terrain (cells 14-17 of 32: 8.75-11.25 m) over a slab 1 m below: the sun reaches the
                     // slab through the hole only.
                     var solid = new bool[32, 32];
@@ -842,7 +842,7 @@ namespace AnyBake
                     Baker.Clear();
                     Check(terrain.lightmapIndex == -1, "Clear unbinds the terrain");
                     UnityEngine.Object.DestroyImmediate(terrainGo);
-                    cube.GetComponent<MeshRenderer>().scaleInLightmap = 1;
+                    cube.GetComponent<MeshRenderer>().scaleInLightmap = 1; cube.transform.position -= Vector3.up * 0.5f;
                 }
 
                 // Volume: voxels read as Bakery's shaders read them (non-linear L1) give the sun from above exactly; a voxel
