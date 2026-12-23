@@ -109,7 +109,10 @@ global one), the way Bakery's shaders do:
   2% of Unity's bake along the floor next to a cube (max distance 0.5 to 2 m, contributions 1 to 2.5, direct and
   indirect light). With the denoiser on, ambient occlusion gets one pass of the edge-aware filter.
 - Texels buried inside geometry are dropped and filled from their neighbors; thin triangles are rasterized conservatively.
-- Directional lightmaps (option, off by default): Unity's dominant-direction format, so normal maps show in baked light.
+- Directional lightmaps (option, off by default), one more texture per lightmap, so normal maps show in baked light. **Dominant
+  Direction** is Unity's format, for any shader. **MonoSH** (L1 spherical harmonics, monochrome direction) is Bakery's format, for
+  shaders that read it: turn it on in the material (Bakery Standard: *Enable MonoSH*, Mochie Standard: *Bakery Mode* MONOSH, VRChat
+  Standard Lite: *Lightmap Type* MonoSH). Shaders without it still show these lightmaps, through Unity's own decoding.
 - Seam fixing: along every UV seam, the lightmap read through one chart must match the read through the other, the
   way the GPU filters it. Solved by least squares over all the texels those reads touch, so texels move only as much
   as the seams need; the self-test seam goes from 0.375 to 0.013. Skipped where the texels are not on the seam's own
@@ -156,7 +159,7 @@ global one), the way Bakery's shaders do:
 
 Each one is marked with a `shortcut:` comment in the code.
 
-- No SH lightmaps, no baked specular. Light cookies: as Unity's bake, their alpha, or their color without an alpha
+- MonoSH is the only spherical harmonics lightmap format (no color directions, no RNM), and there is no baked specular. Light cookies: as Unity's bake, their alpha, or their color without an alpha
   channel; the sun's is not baked in HDRP 17.
 - Light probes: Unity has no API to create a scene's probe set, so the first bake of a scene without one runs Unity's own
   bake once at its cheapest settings to place the probes (10 - 35 s on the level below), and again whenever probes were
