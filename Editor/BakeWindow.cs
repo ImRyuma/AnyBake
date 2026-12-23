@@ -62,6 +62,7 @@ namespace AnyBake
                 EditorGUILayout.LabelField(new GUIContent(" " + i.text, EditorGUIUtility.IconContent(itemIcon).image), sub);
             }
             EditorGUIUtility.SetIconSize(Vector2.zero);
+            if (GUILayout.Button(new GUIContent("Copy Report", "Copies this, with the Unity and AnyBake versions, to paste in a bug report. It holds no name, path or project."), EditorStyles.miniButton, GUILayout.Width(100))) EditorGUIUtility.systemCopyBuffer = SystemCheck.Report();
             EditorGUI.indentLevel--;
         }
 

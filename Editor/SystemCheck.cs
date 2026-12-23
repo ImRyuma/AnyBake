@@ -17,7 +17,7 @@ namespace AnyBake
         public enum Level { Ok, Info, Warn, Fail }
         public class Item { public Level level; public string text; }
 
-        const string Version = "2"; // bump when the checks change, so everyone runs them again
+        const string Version = "3"; // bump when the checks change, so everyone runs them again
         const string KeyDone = "AnyBake.Check.Done", KeyItems = "AnyBake.Check.Items", KeyRt = "AnyBake.Check.HardwareRT", KeyRunning = "AnyBake.Check.Running";
         const string ComputePath = "Packages/com.imryuma.anybake/Editor/AnyBake.compute";
         const string RtPath = "Packages/com.imryuma.anybake/Editor/AnyBakeRT.raytrace";
@@ -85,9 +85,10 @@ namespace AnyBake
 
             add(Level.Info, SystemInfo.graphicsDeviceName + ", " + SystemInfo.graphicsDeviceVersion);
             var api = SystemInfo.graphicsDeviceType;
-            if (api == GraphicsDeviceType.Direct3D11 || api == GraphicsDeviceType.Direct3D12 || api == GraphicsDeviceType.Vulkan || api == GraphicsDeviceType.Metal)
+            if (api == GraphicsDeviceType.Direct3D11 || api == GraphicsDeviceType.Direct3D12 || api == GraphicsDeviceType.Vulkan)
                 add(Level.Ok, "Graphics API: " + api);
-            else if (api == GraphicsDeviceType.OpenGLCore) add(Level.Warn, "Graphics API: OpenGL, not tested with AnyBake. DirectX 11/12, Vulkan or Metal are.");
+            else if (api == GraphicsDeviceType.Metal) add(Level.Info, "Graphics API: Metal, not tried with AnyBake yet. Please report how it goes.");
+            else if (api == GraphicsDeviceType.OpenGLCore) add(Level.Warn, "Graphics API: OpenGL, not tested with AnyBake. DirectX 11/12 and Vulkan are.");
             else add(Level.Fail, "Graphics API " + api + " is not supported. Use DirectX 11/12, Vulkan or Metal.");
 
             bool compute = SystemInfo.supportsComputeShaders && SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.ARGBFloat);
@@ -107,7 +108,7 @@ namespace AnyBake
             {
                 string error = crashed == "software" ? "the editor crashed during this test last time" : Test(false);
                 if (error == null) add(Level.Ok, "GPU test passed (software ray tracing)");
-                else add(Level.Fail, "GPU test failed (software ray tracing): " + error + ". Update the graphics driver.");
+                else add(Level.Fail, "GPU test failed (software ray tracing): " + error + ". Update the graphics driver. Cards from before about 2015 may lack what AnyBake needs (reading and writing float textures).");
 
 #if UNITY_2021_2_OR_NEWER
                 if (!SystemInfo.supportsRayTracing)
@@ -133,8 +134,19 @@ namespace AnyBake
             Debug.Log("AnyBake system check: " + (list.Any(i => i.level == Level.Fail) ? "FAILED" : "passed") + (rtOk ? ", hardware ray tracing" : ", software ray tracing"));
         }
 
-        // Bakes two texels under a directional light straight above: one below a small roof (must stay dark), one in the
-        // open (must get exactly 1). Null when right, else what went wrong.
+        // What a bug report needs: versions, graphics card and the check's results. No name, path or project in it.
+        public static string Report()
+        {
+            var package = UnityEditor.PackageManager.PackageInfo.FindForAssembly(typeof(SystemCheck).Assembly);
+            var pipeline = GraphicsSettings.currentRenderPipeline;
+            return string.Join("\n", new[] { "AnyBake " + (package != null ? package.version : "?") + ", Unity " + Application.unityVersion + ", " + SystemInfo.operatingSystem,
+                "Pipeline: " + (pipeline ? pipeline.GetType().Name : "Built-in") + ", color space " + PlayerSettings.colorSpace + ", target " + EditorUserBuildSettings.activeBuildTarget,
+                "Largest buffer: " + SystemInfo.maxGraphicsBufferSize / (1024 * 1024) + " MB" }.Concat(Items.Select(i => i.level + ": " + i.text)).ToArray())
+                + (Baker.LastSummary != null ? "\nLast bake: " + Baker.LastSummary : "");
+        }
+
+        // Bakes three texels under a white sky and a directional light straight above: one below a small roof (must stay dark), one in the
+        // open and one below a roof cut away by its alpha (must get exactly 1). Null when right, else what went wrong.
         static string Test(bool hardware)
         {
             EditorPrefs.SetString(KeyRunning, Fingerprint + "#" + (hardware ? "hardware" : "software")); // a crash leaves this behind
@@ -142,28 +154,30 @@ namespace AnyBake
             try
             {
                 var verts = new List<Vector3> { new Vector3(-1, 1, -1), new Vector3(-1, 1, 1), new Vector3(1, 1, 1), new Vector3(-1, 1, -1), new Vector3(1, 1, 1), new Vector3(1, 1, -1) };
+                verts.AddRange(verts.Select(v => v + Vector3.right * 10).ToArray()); // the cut roof
                 int[] order;
                 var nodes = Bvh.Build(verts, out order);
-                var tris = new Vector4[6];
-                for (int i = 0; i < 2; i++)
+                var tris = new Vector4[12]; var uvs = new Vector4[8];
+                for (int i = 0; i < 4; i++)
                 {
                     int t = hardware ? i : order[i];
                     tris[i * 3] = verts[t * 3]; tris[i * 3 + 1] = verts[t * 3 + 1] - verts[t * 3]; tris[i * 3 + 2] = verts[t * 3 + 2] - verts[t * 3];
+                    uvs[i * 2 + 1].z = t / 2; // material
                 }
                 Func<int, int, ComputeBuffer> buffer = (count, stride) => { var b = new ComputeBuffer(count, stride); dispose.Add(b.Release); return b; };
                 var nodeBuf = buffer(nodes.Length, 32); nodeBuf.SetData(nodes);
-                var triBuf = buffer(2, 48); triBuf.SetData(tris);
-                var uvBuf = buffer(2, 32); uvBuf.SetData(new Vector4[4]);
-                var matBuf = buffer(1, 64); matBuf.SetData(new[] { Vector4.one, Vector4.zero, new Vector4(1, 1, 0, 0), Vector4.zero });
+                var triBuf = buffer(4, 48); triBuf.SetData(tris);
+                var uvBuf = buffer(4, 32); uvBuf.SetData(uvs);
+                var matBuf = buffer(2, 64); matBuf.SetData(new[] { Vector4.one, Vector4.zero, new Vector4(1, 1, 0, 0), Vector4.zero, new Vector4(1, 1, 1, 0), Vector4.zero, new Vector4(1, 1, 0, 0), new Vector4(0, 0, 0.5f, 0) });
                 var lightBuf = buffer(1, 112);
                 lightBuf.SetData(new[] { new Vector4(0, 1, 0, 0), new Vector4(1, 1, 1, 0), new Vector4(0, -1, 0, 0), new Vector4(1, 0, 1, 1), Vector4.zero, Vector4.zero, new Vector4(1, 1, 1, 0) });
 
-                Func<Texture2D> points = () => { var t = new Texture2D(3, 1, TextureFormat.RGBAFloat, false, true) { filterMode = FilterMode.Point }; dispose.Add(() => Object.DestroyImmediate(t)); return t; };
-                var pos = points(); pos.SetPixels(new[] { new Color(0, 0, 0, 1), Color.clear, new Color(5, 0, 0, 1) }); pos.Apply(); // middle texel empty: no jitter between the two
-                var nrm = points(); nrm.SetPixels(new[] { new Color(0, 1, 0, 0), Color.clear, new Color(0, 1, 0, 0) }); nrm.Apply();
+                Func<Texture2D> points = () => { var t = new Texture2D(5, 1, TextureFormat.RGBAFloat, false, true) { filterMode = FilterMode.Point }; dispose.Add(() => Object.DestroyImmediate(t)); return t; };
+                var pos = points(); pos.SetPixels(new[] { new Color(0, 0, 0, 1), Color.clear, new Color(5, 0, 0, 1), Color.clear, new Color(10, 0, 0, 1) }); pos.Apply(); // empty texels between: no jitter from one to the next
+                var nrm = points(); nrm.SetPixels(new[] { new Color(0, 1, 0, 0), Color.clear, new Color(0, 1, 0, 0), Color.clear, new Color(0, 1, 0, 0) }); nrm.Apply();
                 Func<RenderTexture> target = () =>
                 {
-                    var r = new RenderTexture(3, 1, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear) { enableRandomWrite = true, filterMode = FilterMode.Point };
+                    var r = new RenderTexture(5, 1, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear) { enableRandomWrite = true, filterMode = FilterMode.Point };
                     r.Create(); dispose.Add(() => { r.Release(); Object.DestroyImmediate(r); });
                     Graphics.SetRenderTarget(r); GL.Clear(false, true, Color.clear);
                     return r;
@@ -190,20 +204,20 @@ namespace AnyBake
                     var rts = AssetDatabase.LoadAssetAtPath<RayTracingShader>(RtPath);
                     var hitShader = Shader.Find("Hidden/AnyBake/Hit");
                     if (!rts || !hitShader) return "the AnyBake ray tracing shaders are missing or did not compile";
-                    var mesh = new Mesh(); mesh.SetVertices(verts); mesh.SetTriangles(new[] { 0, 1, 2, 3, 4, 5 }, 0);
-                    var mat = new Material(hitShader);
+                    var mesh = new Mesh(); mesh.SetVertices(verts); mesh.subMeshCount = 2; mesh.SetTriangles(new[] { 0, 1, 2, 3, 4, 5 }, 0); mesh.SetTriangles(new[] { 6, 7, 8, 9, 10, 11 }, 1);
+                    var mat = new Material(hitShader); var cut = new Material(hitShader); cut.SetFloat("_PrimOffset", 2);
                     var go = new GameObject("AnyBake Check", typeof(MeshFilter), typeof(MeshRenderer)) { hideFlags = HideFlags.HideAndDontSave };
                     go.GetComponent<MeshFilter>().sharedMesh = mesh;
-                    var mr = go.GetComponent<MeshRenderer>(); mr.sharedMaterial = mat;
+                    var mr = go.GetComponent<MeshRenderer>(); mr.sharedMaterials = new[] { mat, cut };
                     var accel = Baker.NewAccel();
-                    dispose.Add(() => { accel.Dispose(); Object.DestroyImmediate(go); Object.DestroyImmediate(mat); Object.DestroyImmediate(mesh); });
-                    accel.AddInstance(mr, new[] { RayTracingSubMeshFlags.Enabled | RayTracingSubMeshFlags.ClosestHitOnly }, false, false, 0xFF);
+                    dispose.Add(() => { accel.Dispose(); Object.DestroyImmediate(go); Object.DestroyImmediate(mat); Object.DestroyImmediate(cut); Object.DestroyImmediate(mesh); });
+                    accel.AddInstance(mr, new[] { RayTracingSubMeshFlags.Enabled | RayTracingSubMeshFlags.ClosestHitOnly, RayTracingSubMeshFlags.Enabled }, false, false, 0xFF);
                     accel.Build();
                     Shader.SetGlobalBuffer("_TriUVs", uvBuf); Shader.SetGlobalBuffer("_Mats", matBuf); Shader.SetGlobalTexture("_Tex", tex);
                     rts.SetShaderPass("AnyBake");
                     rts.SetAccelerationStructure("_Scene", accel);
                     setBuf = (n, b) => rts.SetBuffer(n, b); setInt = (n, v) => rts.SetInt(n, v); setTex = (n, t) => rts.SetTexture(n, t); setVec = (n, v) => rts.SetVector(n, v);
-                    dispatch = () => rts.Dispatch("RayGen", 3, 1, 1);
+                    dispatch = () => rts.Dispatch("RayGen", 5, 1, 1);
 #else
                     return "needs Unity 2021.2";
 #endif
@@ -214,18 +228,23 @@ namespace AnyBake
                 setBuf("_LightIds", idBuf); setBuf("_LightCells", buffer(1, 16)); setVec("_LightGrid", Vector4.zero);
                 setTex("_Tex", tex); setTex("_SkyCube", cube); setTex("_Pos", pos); setTex("_Nrm", nrm);
                 setTex("_Accum", accum); setTex("_Direct", direct); setTex("_DirAcc", dirAcc); setTex("_Mask", mask); setTex("_Occ", occ);
-                setVec("_SkyTop", Vector4.zero); setVec("_SkyMid", Vector4.zero); setVec("_SkyBot", Vector4.zero); setVec("_GI", new Vector4(1, 1, 4, 0)); setVec("_AO", Vector4.zero);
-                setInt("_OriginX", 0); setInt("_OriginY", 0); setInt("_UseSkyCube", 0); setInt("_Bounces", 0); setInt("_Probe", 0); setInt("_Samples", 4);
+                setVec("_SkyTop", Vector4.one); setVec("_SkyMid", Vector4.one); setVec("_SkyBot", Vector4.one); setVec("_GI", new Vector4(1, 1, 4, 0)); setVec("_AO", Vector4.zero);
+                setInt("_OriginX", 0); setInt("_OriginY", 0); setInt("_UseSkyCube", 0); setInt("_Bounces", 1); setInt("_Planned", 64); setInt("_Probe", 0); setInt("_Samples", 64);
                 dispatch();
 
                 var read = points();
                 var prev = RenderTexture.active;
-                RenderTexture.active = direct; read.ReadPixels(new Rect(0, 0, 3, 1), 0, 0); read.Apply();
+                RenderTexture.active = direct; read.ReadPixels(new Rect(0, 0, 5, 1), 0, 0); read.Apply();
+                float shadow = read.GetPixel(0, 0).r / 64, lit = read.GetPixel(2, 0).r / 64, through = read.GetPixel(4, 0).r / 64;
+                RenderTexture.active = accum; read.ReadPixels(new Rect(0, 0, 5, 1), 0, 0); read.Apply();
                 RenderTexture.active = prev;
-                float shadow = read.GetPixel(0, 0).r / 4, lit = read.GetPixel(2, 0).r / 4;
-                if (float.IsNaN(shadow) || float.IsNaN(lit)) return "the GPU returned invalid numbers";
-                if (Mathf.Abs(lit - 1) > 0.01f || shadow > 0.01f)
-                    return string.Format("wrong result (light {0:0.###} instead of 1, shadow {1:0.###} instead of 0)", lit, shadow);
+                float skyShade = read.GetPixel(0, 0).r / 64, sky = read.GetPixel(2, 0).r / 64, skyThrough = read.GetPixel(4, 0).r / 64;
+                if (float.IsNaN(shadow + lit + through + skyShade + sky + skyThrough)) return "the GPU returned invalid numbers";
+                if (Mathf.Abs(lit - 1) > 0.01f || shadow > 0.01f || Mathf.Abs(through - 1) > 0.01f)
+                    return string.Format("wrong result (light {0:0.###} instead of 1, shadow {1:0.###} instead of 0, light through a cutout {2:0.###} instead of 1)", lit, shadow, through);
+                // The roof hides 45% of the sky from the point 1 m below it.
+                if (Mathf.Abs(sky - 1) > 0.01f || Mathf.Abs(skyShade - 0.45f) > 0.1f || Mathf.Abs(skyThrough - 1) > 0.01f)
+                    return string.Format("wrong result (sky {0:0.###} instead of 1, half hidden {1:0.###} instead of 0.45, through a cutout {2:0.###} instead of 1)", sky, skyShade, skyThrough);
                 return null;
             }
             catch (Exception e) { return e.Message; }

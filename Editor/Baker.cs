@@ -724,6 +724,42 @@ namespace AnyBake
             return quality == "Low" ? Mathf.Pow(2, 2.2f) : quality == "Normal" ? Mathf.Pow(5, 2.2f) : float.PositiveInfinity;
         }
 
+        // Places receivers on lightmaps of this size: guillotine packing, biggest first, into the tightest free rectangle of the first
+        // lightmap that has room; the rest of that rectangle is cut in two and stays free. Returns the number of lightmaps used, or 0
+        // when more than max are needed.
+        static int Pack(List<Receiver> receivers, int size, int first, int max)
+        {
+            var free = new List<List<RectInt>>(); // per lightmap
+            foreach (var r in receivers)
+            {
+                int tw = r.w + 4, th = r.h + 4, at = -1, slot = -1;
+                if (tw > size || th > size) return 0;
+                for (int a = 0; a < free.Count && at < 0; a++)
+                    for (int i = 0; i < free[a].Count; i++)
+                    {
+                        var f = free[a][i];
+                        if (f.width < tw || f.height < th) continue;
+                        if (at < 0 || f.width * f.height < free[a][slot].width * free[a][slot].height) { at = a; slot = i; }
+                    }
+                if (at < 0)
+                {
+                    if (free.Count == max) return 0;
+                    free.Add(new List<RectInt> { new RectInt(0, 0, size, size) }); at = free.Count - 1; slot = 0;
+                }
+                var spot = free[at][slot];
+                free[at].RemoveAt(slot);
+                // Cut the leftover so that its bigger part stays in one piece.
+                bool wide = spot.width - tw > spot.height - th;
+                var right = new RectInt(spot.x + tw, spot.y, spot.width - tw, wide ? spot.height : th);
+                var top = new RectInt(spot.x, spot.y + th, wide ? tw : spot.width, spot.height - th);
+                if (right.width > 0 && right.height > 0) free[at].Add(right);
+                if (top.width > 0 && top.height > 0) free[at].Add(top);
+                r.atlas = first + at;
+                r.st = new Vector4(r.scale, r.scale, spot.x + 2 - r.uvMin.x * r.scale, spot.y + 2 - r.uvMin.y * r.scale) / size;
+            }
+            return free.Count;
+        }
+
         static RenderTexture NewRT(int size)
         {
             var rt = new RenderTexture(size, size, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear)
@@ -1440,35 +1476,14 @@ namespace AnyBake
                 verts = v2; triUVs = u2;
             }
 
-            // 2. Atlas: each renderer gets the bounding box of its lightmap UVs plus a 2 texel border. Guillotine packing:
-            // biggest first, into the tightest free rectangle of the first lightmap that has room; the rest of that
-            // rectangle is cut in two and stays free.
-            // shortcut: one rectangle per renderer, never rotated, upgrade to per-chart packing (needs new UVs) for tighter atlases.
+            // 2. Atlas: each renderer gets the bounding box of its lightmap UVs plus a 2 texel border.
+            // shortcut: one rectangle per renderer, never rotated (a renderer has one scale and offset), upgrade to packing by shape.
             receivers.Sort((a, b) => Mathf.Max(b.w, b.h).CompareTo(Mathf.Max(a.w, a.h)));
-            var free = new List<List<RectInt>>(); // per lightmap
-            foreach (var r in receivers)
-            {
-                int tw = r.w + 4, th = r.h + 4, at = -1, slot = -1;
-                for (int a = 0; a < free.Count && at < 0; a++)
-                    for (int i = 0; i < free[a].Count; i++)
-                    {
-                        var f = free[a][i];
-                        if (f.width < tw || f.height < th) continue;
-                        if (at < 0 || f.width * f.height < free[a][slot].width * free[a][slot].height) { at = a; slot = i; }
-                    }
-                if (at < 0) { free.Add(new List<RectInt> { new RectInt(0, 0, A, A) }); at = free.Count - 1; slot = 0; }
-                var spot = free[at][slot];
-                free[at].RemoveAt(slot);
-                // Cut the leftover so that its bigger part stays in one piece.
-                bool wide = spot.width - tw > spot.height - th;
-                var right = new RectInt(spot.x + tw, spot.y, spot.width - tw, wide ? spot.height : th);
-                var top = new RectInt(spot.x, spot.y + th, wide ? tw : spot.width, spot.height - th);
-                if (right.width > 0 && right.height > 0) free[at].Add(right);
-                if (top.width > 0 && top.height > 0) free[at].Add(top);
-                r.atlas = at;
-                r.st = new Vector4(r.scale, r.scale, spot.x + 2 - r.uvMin.x * r.scale, spot.y + 2 - r.uvMin.y * r.scale) / A;
-            }
-            int atlasCount = free.Count;
+            int atlasCount = Pack(receivers, A, 0, int.MaxValue);
+            var sizes = Enumerable.Repeat(A, atlasCount).ToArray();
+            // The last lightmap is often mostly empty: take the smallest size its objects fit in (half the side, a quarter of the memory).
+            var tail = receivers.Where(r => r.atlas == atlasCount - 1).ToList();
+            while (atlasCount > 0 && sizes[atlasCount - 1] > 64 && Pack(tail, sizes[atlasCount - 1] / 2, atlasCount - 1, 1) == 1) sizes[atlasCount - 1] /= 2;
             // Meshes without lightmap UVs fall back to their texture UVs, which often tile far past 0..1: each then fills a
             // whole lightmap. Say what that costs, since it is usually most of the atlas space.
             var withoutUv2 = receivers.Where(r => !r.mesh.HasVertexAttribute(VertexAttribute.TexCoord1)).ToList();
@@ -1681,6 +1696,10 @@ namespace AnyBake
                 emit[k] = new Vector2(i, emit[k].y / emitTotal);
             }
             if (emit.Count > 0) emit[emit.Count - 1] = new Vector2(emit[emit.Count - 1].x, 1);
+#if UNITY_2021_2_OR_NEWER
+            if (triCount * 48L > SystemInfo.maxGraphicsBufferSize)
+                throw new InvalidOperationException(string.Format("This scene has {0:0.0} million triangles, and this graphics card takes at most {1:0.0} million at once: mark fewer or simpler objects Contribute GI.", triCount / 1e6, SystemInfo.maxGraphicsBufferSize / 48e6));
+#endif
             var emitBuf = new ComputeBuffer(Mathf.Max(1, emit.Count), 8);
             if (emit.Count > 0) emitBuf.SetData(emit);
             int[] lightCells; uint[] lightIds;
@@ -1858,7 +1877,7 @@ namespace AnyBake
                 setInt("_UseSkyCube", (skyCube || gradient || hdrpSky) && !(probesOnly && probeNoSky) ? 1 : 0);
                 setBuf("_Cookies", cookieBuf); setTex("_CookieTex", cookieArray);
                 setBuf("_LightCells", cellBuf); setBuf("_LightIds", idBuf); setVec("_LightGrid", lightGrid);
-                setInt("_Bounces", s.bounces);
+                setInt("_Bounces", s.bounces); setInt("_Planned", s.samples);
                 setInt("_Probe", 0);
                 setVec("_GI", new Vector4(Mathf.Max(0, s.indirectIntensity), 1 / Mathf.Max(1, s.albedoBoost), s.samples / Mathf.Ceil(s.samples / 4f), s.directional && s.monoSH ? 1 : 0));
                 setVec("_AO", new Vector4(s.ambientOcclusion ? Mathf.Max(1e-4f, s.aoMaxDistance) : 0, 0, 0, 0));
@@ -1886,7 +1905,7 @@ namespace AnyBake
                 };
                 Action<RenderTexture, int, Action<float>> trace = (waitOn, total, at) =>
                 {
-                    int perPass = 1, tile = rt ? A : Mathf.Min(256, A); // the next target may cost far more per sample than the last one
+                    int perPass = 1, tile = Mathf.Min(rt ? 1024 : 256, A); // the next target may cost far more per sample than the last one
                     for (int done = 0; done < total;)
                     {
                         int n = Mathf.Min(perPass, total - done);
@@ -1914,6 +1933,8 @@ namespace AnyBake
 
                 for (int atlas = 0; atlas < (probesOnly ? 0 : atlasCount); atlas++, unitsDone++)
                 {
+                    A = sizes[atlas]; groups = (A + 7) / 8;
+                    if (readback.width != A) { Object.DestroyImmediate(readback); readback = new Texture2D(A, A, TextureFormat.RGBAFloat, false, true); }
                     label = string.Format("Lightmap {0} of {1}", atlas + 1, atlasCount);
                     report(0);
                     RenderTexture pos = NewRT(A), nrm = NewRT(A), accum = NewRT(A), tmp = NewRT(A), direct = NewRT(A), dirAcc = NewRT(A), mask = NewRT(A), occ = NewRT(A);
@@ -2061,6 +2082,7 @@ namespace AnyBake
                     }
                 }
 
+                A = s.atlasSize;
                 // 7b. Light probes: one texel per probe and direction (light arriving from there), one per probe and light
                 // (its direct light). Unity's spherical harmonics take each as a small directional light.
                 var probeSet = LightmapSettings.lightProbes;
@@ -2309,13 +2331,13 @@ namespace AnyBake
             if (clipped.Sum() > filled.Sum() * 0.001f)
                 Debug.LogWarning(string.Format("AnyBake: {0:0.0}% of the lightmaps is brighter than {1:0.0}, the most the Lightmap Encoding of {2} keeps: it will look flat and too dark there. Raise Lightmap Encoding in Project Settings > Player > Other Settings, or dim the lights.",
                     100f * clipped.Sum() / filled.Sum(), limit, EditorUserBuildSettings.activeBuildTarget));
-            System.Threading.Tasks.Parallel.For(0, atlasCount, i => exr[i] = ImageConversion.EncodeArrayToEXR(rawPx[i], UnityEngine.Experimental.Rendering.GraphicsFormat.R32G32B32A32_SFloat, (uint)A, (uint)A, 0, Texture2D.EXRFlags.CompressZIP));
+            System.Threading.Tasks.Parallel.For(0, atlasCount, i => exr[i] = ImageConversion.EncodeArrayToEXR(rawPx[i], UnityEngine.Experimental.Rendering.GraphicsFormat.R32G32B32A32_SFloat, (uint)sizes[i], (uint)sizes[i], 0, Texture2D.EXRFlags.CompressZIP));
             for (int i = 0; i < atlasCount; i++)
             {
                 string path = outDir + "/Lightmap-" + i + ".exr";
                 if (keepRaw)
                 {
-                    raw[i] = new Texture2D(A, A, TextureFormat.RGBAFloat, false, true);
+                    raw[i] = new Texture2D(sizes[i], sizes[i], TextureFormat.RGBAFloat, false, true);
                     raw[i].SetPixels(rawPx[i]);
                 }
                 rawPx[i] = null;
@@ -2386,10 +2408,11 @@ namespace AnyBake
             RenderReflectionProbes(reflection, outDir);
 
             if (BakesOnLoad) Debug.LogWarning("AnyBake: Unity is set to bake this scene when it opens and will drop these lightmaps. Turn it off in the AnyBake window, or set Lightmapping.bakeOnSceneLoad to Never.");
-            LastSummary = string.Format("{0} lightmap(s) of {1}px, {2} light probes in {3:0.0}s ({4}, denoiser: {5})",
-                atlasCount, A, probeCount + voxels, clock.Elapsed.TotalSeconds, LastBackend, LastDenoiser);
-            Debug.Log(string.Format("AnyBake: {0} triangles ({11} alpha cutout), {1} renderers, {2} lightmap(s) of {3}px, {10} light probes ({12} inside geometry, filled from neighbours), {4} samples, {5} bounces in {6:0.00}s on {7} ({8}, denoiser: {9})",
-                triCount, receivers.Count, atlasCount, A, s.samples, s.bounces, clock.Elapsed.TotalSeconds, SystemInfo.graphicsDeviceName, LastBackend, LastDenoiser, probeCount, triCount - cutStart, buriedProbes));
+            string sizeText = sizes.Length > 0 && sizes[atlasCount - 1] < A ? A + "px (the last one " + sizes[atlasCount - 1] + "px)" : A + "px";
+            LastSummary = string.Format("{0} lightmap(s) of {1}, {2} light probes in {3:0.0}s ({4}, denoiser: {5})",
+                atlasCount, sizeText, probeCount + voxels, clock.Elapsed.TotalSeconds, LastBackend, LastDenoiser);
+            Debug.Log(string.Format("AnyBake: {0} triangles ({11} alpha cutout), {1} renderers, {2} lightmap(s) of {3}, {10} light probes ({12} inside geometry, filled from neighbours), {4} samples, {5} bounces in {6:0.00}s on {7} ({8}, denoiser: {9})",
+                triCount, receivers.Count, atlasCount, sizeText, s.samples, s.bounces, clock.Elapsed.TotalSeconds, SystemInfo.graphicsDeviceName, LastBackend, LastDenoiser, probeCount, triCount - cutStart, buriedProbes));
             return raw;
         }
 

@@ -43,6 +43,7 @@ static uint gGroup;                  // LOD group of the lower LOD the current r
 static float4 gMask;                 // Direct() adds the visibility of shadowmask lights here
 TextureCube<float4> _SkyCube;
 int _Samples, _Bounces;
+int _Planned; // samples each texel gets in all
 int _OriginX, _OriginY; // first texel of the tile this pass covers
 int _Probe; // above 0: texels are light probe samples, see BakeTexel; the number of directions a probe looks in
 float4 _SkyTop, _SkyMid, _SkyBot; // gradient sky; _SkyTop.a = the skybox's Intensity Multiplier
@@ -230,6 +231,9 @@ float3 Sky(float3 d)
 float3 TexelStep(uint2 id, int2 d, float r, float3 P, float3 N)
 {
     int2 q = int2(id) + (r < 0 ? -d : d);
+    int w, h;
+    _Pos.GetDimensions(w, h);
+    if (any(q < 0) || q.x >= w || q.y >= h) return 0; // only DirectX promises 0 for a read outside
     float4 Q = _Pos[q];
     float3 n = _Nrm[q].xyz, v = Q.xyz - P;
     bool same = Q.w != 0 && dot(n, n) > 1e-6 && dot(normalize(n), N) > 0.9 && abs(dot(v, N)) < 0.2 * length(v);
@@ -508,6 +512,8 @@ void BakeTexel(uint2 id)
     float4 Nw = _Nrm[id];
     float3 N = Nw.xyz;
     if (P.w == 0 || dot(N, N) < 1e-6) return;
+    // Already sure to be dropped (see Combine): most of all its samples hit back faces.
+    if (!_Probe && _Direct[id].a > 0.5 * _Planned) return;
     N = normalize(N);
     float4 acc = _Accum[id];
     uint done = (uint)acc.a, rng; // samples already accumulated
