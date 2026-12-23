@@ -845,20 +845,21 @@ namespace AnyBake
         }
 
         // Places for light probes along everything that is baked: the corners of the cells of a grid that surfaces pass through, but those
-        // inside geometry. spacing (meters) grows until there are at most max.
-        public static Vector3[] ProbePlaces(ref float spacing, int max)
+        // inside geometry. spacing (meters) grows until there are at most max. around: only along these objects and their children, null for all.
+        public static Vector3[] ProbePlaces(ref float spacing, int max, GameObject[] around = null)
         {
+            Func<Component, bool> chosen = c => GameObjectUtility.AreStaticEditorFlagsSet(c.gameObject, StaticEditorFlags.ContributeGI) && (around == null || around.Any(o => c.transform.IsChildOf(o.transform)));
             var tris = new List<Vector3>();
             foreach (var mr in All<MeshRenderer>())
             {
                 var mf = mr.GetComponent<MeshFilter>();
-                if (!mr.enabled || !mf || !mf.sharedMesh || !GameObjectUtility.AreStaticEditorFlagsSet(mr.gameObject, StaticEditorFlags.ContributeGI)) continue;
+                if (!mr.enabled || !mf || !mf.sharedMesh || !chosen(mr)) continue;
                 var v = mf.sharedMesh.vertices; var l2w = mr.localToWorldMatrix;
                 foreach (int i in Triangles(mf.sharedMesh, -1)) tris.Add(l2w.MultiplyPoint3x4(v[i]));
             }
             foreach (var t in All<Terrain>())
             {
-                if (!t.enabled || !t.terrainData || !GameObjectUtility.AreStaticEditorFlagsSet(t.gameObject, StaticEditorFlags.ContributeGI)) continue;
+                if (!t.enabled || !t.terrainData || !chosen(t)) continue;
                 Texture2D albedo; var mesh = TerrainMesh(t, out albedo);
                 var v = mesh.vertices; foreach (int i in mesh.triangles) tris.Add(v[i]);
                 Object.DestroyImmediate(mesh); Object.DestroyImmediate(albedo);
@@ -2284,7 +2285,11 @@ namespace AnyBake
                 setBuf("_SkyCdf", skyBuf); setInt("_SkyRes", skyCdf != null && !(probesOnly && probeNoSky) ? cube.width : 0);
                 setBuf("_Cookies", cookieBuf); setTex("_CookieTex", cookieArray);
                 setBuf("_LightCells", cellBuf); setBuf("_LightIds", idBuf); setVec("_LightGrid", lightGrid);
+#if UNITY_6000_0_OR_NEWER
+                setInt("_Bounces", s.bounces > 0 ? s.bounces : -1); // Unity 6 keeps the direct light of glowing surfaces with 0 bounces
+#else
                 setInt("_Bounces", s.bounces);
+#endif
                 setInt("_Probe", 0);
                 setVec("_GI", new Vector4(Mathf.Max(0, s.indirectIntensity), 1 / Mathf.Max(1, s.albedoBoost), s.samples / Mathf.Ceil(s.samples / 4f), s.directional && s.monoSH ? 1 : 0));
                 setVec("_AO", new Vector4(s.ambientOcclusion ? Mathf.Max(1e-4f, s.aoMaxDistance) : 0, 0, 0, 0));

@@ -404,7 +404,7 @@ namespace AnyBake
                 "\n\nTo bake them together, open them too first.", "Bake", "Cancel");
         }
 
-        // Light probes along everything that is baked, 2 m apart or more so that there are at most 8000.
+        // Light probes along the selected scenery, or everything that is baked, 2 m apart or more so that there are at most 8000.
         [MenuItem("GameObject/Light/AnyBake Light Probes", false, 20)]
         static void CreateProbes(MenuCommand command)
         {
@@ -412,7 +412,8 @@ namespace AnyBake
             try
             {
                 float spacing = 2;
-                var places = Baker.ProbePlaces(ref spacing, 8000);
+                var around = Selection.gameObjects.Where(o => o.GetComponentsInChildren<Component>().Any(c => (c is MeshRenderer || c is Terrain) && GameObjectUtility.AreStaticEditorFlagsSet(c.gameObject, StaticEditorFlags.ContributeGI))).ToArray();
+                var places = Baker.ProbePlaces(ref spacing, 8000, around.Length > 0 ? around : null);
                 var go = new GameObject("AnyBake Light Probes");
                 go.AddComponent<LightProbeGroup>().probePositions = places;
                 Undo.RegisterCreatedObjectUndo(go, "Create AnyBake Light Probes");

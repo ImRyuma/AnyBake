@@ -112,8 +112,8 @@ global one), the way Bakery's shaders do:
 - Light cookies, on every kind of light the render pipeline passes them for, with its size and offset: mostly within 0.5%
   of Unity's bake, area lights within 5%. They follow the project's baked cookies editor setting.
 - Cast Shadows and Receive Shadows of renderers, and Cast Shadows of terrains, count as in Unity's bake.
-- *GameObject > Light > AnyBake Light Probes* places light probes along everything that is baked, 2 m apart (more in big scenes, for at
-  most 8000), and none inside walls or under floors. Edit the group afterwards as any other.
+- *GameObject > Light > AnyBake Light Probes* places light probes along the selected scenery, or along everything that is baked
+  when none is selected, 2 m apart (more in big scenes, for at most 8000), and none inside walls or under floors. Edit the group afterwards as any other.
 - Light probes (L2 spherical harmonics, direct + bounced light + sky), traced on the GPU with the lightmaps. Remove
   Ringing (on by default on probe groups) softens them as Unity's bake does.
 - Adaptive Probe Volumes (Unity 6, URP and HDRP 17.0.4 or newer): Unity places the probes, AnyBake lights them and Unity's own
@@ -227,7 +227,7 @@ Each one is marked with a `shortcut:` comment in the code.
 - AnyBake Volumes: Unity's own shaders do not read them; shaders that read Bakery volumes do, and so does any shader
   that includes `Runtime/AnyBakeVolume.hlsl` (hand-written or Shader Graph). A local volume binds
   renderers through their MaterialPropertyBlock, keeping what other scripts put in it. Axis aligned, no rotation after the bake, no shadowmask channel.
-- With 0 bounces, glowing materials light nothing, as in Unity 2022.3; Unity 6 keeps their direct light.
+- With 0 bounces, glowing materials light nothing before Unity 6, and directly from it on, as in Unity's bakes.
 - HDRP: without a Static Lighting Sky the sky is black, as in Unity's bake. The Static Lighting Sky is read as HDRP last
   rendered it, so (as for Unity's own bake) render one frame in the Scene view after changing it. Tube lights are not
   baked (neither does Unity). Gamma color space projects get a warning: AnyBake always bakes in Linear.
