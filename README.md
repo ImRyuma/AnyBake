@@ -42,8 +42,9 @@ Or put the source folder in your project's `Packages/` folder, or add it with *A
    AnyBake writes nothing until the very end, so the previous lightmaps stay. **Clear** removes the baked lighting
    from the scene (the lightmap folder goes to the system trash, unless other scenes use it).
 
-Once a scene is baked, **Light Probes Only** (with the AnyBake Volumes) and **Reflection Probes Only** (Advanced and Expert modes)
-bake those again and keep the lightmaps: quick when only probes moved. After changing lights or objects, use **Bake**.
+Once a scene is baked, **Selected Only**, **Light Probes Only** (with the AnyBake Volumes) and **Reflection Probes Only** (Advanced and
+Expert modes) bake just that again. Selected objects keep their place in the lightmaps and are lit by the whole scene, but the shadows and
+bounced light they put on their neighbors change only with a full **Bake**, as do lights added since.
 
 The window has three modes, picked at the top (the choice is remembered):
 
@@ -91,7 +92,7 @@ Unity -batchmode -projectPath <project> -executeMethod AnyBake.Baker.BakeScenes 
 
 bakes and saves scenes one after the other, each with the settings it was last baked with (without `-scenes`: those of the Build
 Settings baked before). The exit code is 1 when one failed. It needs a graphics card: do not pass `-nographics`. From editor scripts:
-`Baker.Bake(settings, false)`, `BakeLightProbes`, `BakeReflectionProbes`, `KeepState`, `SaveToPrefab`, `Clear`, and the event `Baker.Baked`.
+`Baker.Bake(settings, false)`, `BakeSelected`, `BakeLightProbes`, `BakeReflectionProbes`, `KeepState`, `SaveToPrefab`, `Clear`, and the event `Baker.Baked`.
 
 ### Probe volumes in your own shaders
 
@@ -111,6 +112,8 @@ global one), the way Bakery's shaders do:
 - Light cookies, on every kind of light the render pipeline passes them for, with its size and offset: mostly within 0.5%
   of Unity's bake, area lights within 5%. They follow the project's baked cookies editor setting.
 - Cast Shadows and Receive Shadows of renderers, and Cast Shadows of terrains, count as in Unity's bake.
+- *GameObject > Light > AnyBake Light Probes* places light probes along the selected scenery, or along everything that is baked
+  when none is selected, 2 m apart (more in big scenes, for at most 8000), and none inside walls or under floors. Edit the group afterwards as any other.
 - Light probes (L2 spherical harmonics, direct + bounced light + sky), traced on the GPU with the lightmaps. Remove
   Ringing (on by default on probe groups) softens them as Unity's bake does.
 - Adaptive Probe Volumes (Unity 6, URP and HDRP 17.0.4 or newer): Unity places the probes, AnyBake lights them and Unity's own
@@ -224,7 +227,7 @@ Each one is marked with a `shortcut:` comment in the code.
 - AnyBake Volumes: Unity's own shaders do not read them; shaders that read Bakery volumes do, and so does any shader
   that includes `Runtime/AnyBakeVolume.hlsl` (hand-written or Shader Graph). A local volume binds
   renderers through their MaterialPropertyBlock, keeping what other scripts put in it. Axis aligned, no rotation after the bake, no shadowmask channel.
-- With 0 bounces, glowing materials light nothing, as in Unity 2022.3; Unity 6 keeps their direct light.
+- With 0 bounces, glowing materials light nothing before Unity 6, and directly from it on, as in Unity's bakes.
 - HDRP: without a Static Lighting Sky the sky is black, as in Unity's bake. The Static Lighting Sky is read as HDRP last
   rendered it, so (as for Unity's own bake) render one frame in the Scene view after changing it. Tube lights are not
   baked (neither does Unity). Gamma color space projects get a warning: AnyBake always bakes in Linear.

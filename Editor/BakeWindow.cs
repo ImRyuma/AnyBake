@@ -91,6 +91,7 @@ namespace AnyBake
             EditorSceneManager.activeSceneChangedInEditMode -= SceneChanged;
         }
         void OnFocus() { Rescan(); }
+        void OnSelectionChange() { Repaint(); }
         void Rescan() { noUv = null; lightmapped = -1; Repaint(); }
         void SceneChanged(UnityEngine.SceneManagement.Scene a, UnityEngine.SceneManagement.Scene b) { LoadSceneSettings(); Rescan(); }
 
@@ -311,6 +312,8 @@ namespace AnyBake
                     using (new EditorGUI.DisabledScope(!canBake))
                     using (new EditorGUILayout.HorizontalScope())
                     {
+                        using (new EditorGUI.DisabledScope(Selection.gameObjects.Length == 0))
+                            if (GUILayout.Button(new GUIContent("Selected Only", "Bakes the selected objects again, in the place they have in the lightmaps, and keeps everything else. For an object you moved or repainted: what it changes on its neighbors shows after a full bake."), EditorStyles.miniButton)) RunBake(() => Baker.BakeSelected(settings, Selection.gameObjects));
                         if (GUILayout.Button(new GUIContent("Light Probes Only", "Bakes the light probes and AnyBake Volumes again and keeps the lightmaps. For probes you moved or added; after changing lights or objects, use Bake."), EditorStyles.miniButton)) RunBake(() => Baker.BakeLightProbes(settings));
                         if (GUILayout.Button(new GUIContent("Reflection Probes Only", "Renders the baked reflection probes again and keeps everything else."), EditorStyles.miniButton)) RunBake(Baker.BakeReflectionProbes);
                     }
@@ -399,6 +402,26 @@ namespace AnyBake
             var others = dir != null && AssetDatabase.IsValidFolder(dir) ? Baker.OtherUsers(dir, Baker.OpenScenes()) : new string[0];
             return others.Length == 0 || EditorUtility.DisplayDialog("AnyBake", "Other scenes also use this scene's lightmaps, and will show wrong lighting until they are baked again:\n" + string.Join("\n", others.Take(8)) +
                 "\n\nTo bake them together, open them too first.", "Bake", "Cancel");
+        }
+
+        // Light probes along the selected scenery, or everything that is baked, 2 m apart or more so that there are at most 8000.
+        [MenuItem("GameObject/Light/AnyBake Light Probes", false, 20)]
+        static void CreateProbes(MenuCommand command)
+        {
+            if (command.context && command.context != Selection.objects.FirstOrDefault()) return; // once, as below
+            try
+            {
+                float spacing = 2;
+                var around = Selection.gameObjects.Where(o => o.GetComponentsInChildren<Component>().Any(c => (c is MeshRenderer || c is Terrain) && GameObjectUtility.AreStaticEditorFlagsSet(c.gameObject, StaticEditorFlags.ContributeGI))).ToArray();
+                var places = Baker.ProbePlaces(ref spacing, 8000, around.Length > 0 ? around : null);
+                var go = new GameObject("AnyBake Light Probes");
+                go.AddComponent<LightProbeGroup>().probePositions = places;
+                Undo.RegisterCreatedObjectUndo(go, "Create AnyBake Light Probes");
+                Selection.activeObject = go;
+                Debug.Log(string.Format("AnyBake: {0} light probes placed, {1:0.0} m apart. Bake to light them.", places.Length, spacing), go);
+            }
+            catch (InvalidOperationException e) { EditorUtility.DisplayDialog("AnyBake", e.Message, "OK"); }
+            catch (OperationCanceledException e) { Debug.Log(e.Message); }
         }
 
         // A global volume around everything that is baked, one voxel per 2 m (raised so no side exceeds 64 voxels).

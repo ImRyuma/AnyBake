@@ -844,6 +844,59 @@ namespace AnyBake
             return rt;
         }
 
+        // Places for light probes along everything that is baked: the corners of the cells of a grid that surfaces pass through, but those
+        // inside geometry. spacing (meters) grows until there are at most max. around: only along these objects and their children, null for all.
+        public static Vector3[] ProbePlaces(ref float spacing, int max, GameObject[] around = null)
+        {
+            Func<Component, bool> chosen = c => GameObjectUtility.AreStaticEditorFlagsSet(c.gameObject, StaticEditorFlags.ContributeGI) && (around == null || around.Any(o => c.transform.IsChildOf(o.transform)));
+            var tris = new List<Vector3>();
+            foreach (var mr in All<MeshRenderer>())
+            {
+                var mf = mr.GetComponent<MeshFilter>();
+                if (!mr.enabled || !mf || !mf.sharedMesh || !chosen(mr)) continue;
+                var v = mf.sharedMesh.vertices; var l2w = mr.localToWorldMatrix;
+                foreach (int i in Triangles(mf.sharedMesh, -1)) tris.Add(l2w.MultiplyPoint3x4(v[i]));
+            }
+            foreach (var t in All<Terrain>())
+            {
+                if (!t.enabled || !t.terrainData || !chosen(t)) continue;
+                Texture2D albedo; var mesh = TerrainMesh(t, out albedo);
+                var v = mesh.vertices; foreach (int i in mesh.triangles) tris.Add(v[i]);
+                Object.DestroyImmediate(mesh); Object.DestroyImmediate(albedo);
+            }
+            if (tris.Count == 0) throw new InvalidOperationException("Nothing to place light probes around: mark the scenery Contribute GI.");
+            Vector3 lo = tris[0], hi = tris[0];
+            foreach (var p in tris) { lo = Vector3.Min(lo, p); hi = Vector3.Max(hi, p); }
+            for (;; spacing *= 1.25f)
+            {
+                var cells = new HashSet<Vector3Int>();
+                // Half a cell under the lowest and past the outermost surface, so that floors get probes above them.
+                Vector3 origin = lo - Vector3.one * spacing * 0.5f;
+                bool many = false;
+                for (int t = 0; t < tris.Count && !many; t += 3)
+                {
+                    // Points on the triangle closer than half a cell find every cell it passes through, but corners it only clips.
+                    Vector3 a = tris[t], e = tris[t + 1] - a, f = tris[t + 2] - a;
+                    int n = Mathf.Max(1, Mathf.CeilToInt(Mathf.Max(e.magnitude, f.magnitude, (e - f).magnitude) / (spacing * 0.5f)));
+                    for (int i = 0; i <= n && !many; i++)
+                    {
+                        for (int j = 0; j <= n - i; j++) cells.Add(Vector3Int.FloorToInt((a + e * ((float)i / n) + f * ((float)j / n) - origin) / spacing));
+                        many = cells.Count > max * 2;
+                    }
+                }
+                if (many) continue;
+                var corners = new HashSet<Vector3Int>();
+                foreach (var c in cells) for (int k = 0; k < 8; k++) corners.Add(c + new Vector3Int(k & 1, k >> 1 & 1, k >> 2));
+                float step = spacing;
+                var places = corners.Select(c => origin + (Vector3)c * step).ToArray();
+                // Of its rays, a probe inside geometry sees back faces. One under the floor, or outside a closed level, does too.
+                SphericalHarmonicsL2[] direct; float[] validity;
+                BakeProbesAt(new BakeSettings { bounces = 0, probeDirections = 32, probeSamples = 2, atlasSize = 1024 }, places, out direct, out validity);
+                places = places.Where((p, i) => validity[i] <= 0.25f).ToArray();
+                if (places.Length <= max) return places;
+            }
+        }
+
         // Unity has no API to create the set of light probes a scene uses; only its own bake does. When the scene has probe
         // groups but no such set yet, run that bake once at its cheapest settings (only to place the probes), then fill it.
         // A set whose probes no longer match the probe groups (probes moved, added or removed since) is placed again.
@@ -1041,6 +1094,51 @@ namespace AnyBake
             for (int i = 0; i < probes.Length; i++) list.SetValue(probes[i], i);
             bake.Invoke(null, new object[] { list });
             return probes.Length;
+        }
+
+        // Writes the places of these receivers into the lightmap files they lie in.
+        static void SaveSelected(string dir, List<Receiver> receivers, int[] sizes, Color[][] raw, byte[][] dirPng, byte[][] maskPng)
+        {
+            for (int atlas = 0; atlas < sizes.Length; atlas++)
+            {
+                if (raw[atlas] == null) continue;
+                int A = sizes[atlas];
+                var mine = receivers.Where(r => r.atlas == atlas).ToList();
+                Action<Color[], Color[]> merge = (from, into) =>
+                {
+                    foreach (var r in mine)
+                    {
+                        int x0 = Mathf.RoundToInt((r.st.x * r.uvMin.x + r.st.z) * A) - 2, y0 = Mathf.RoundToInt((r.st.y * r.uvMin.y + r.st.w) * A) - 2;
+                        for (int y = Mathf.Max(0, y0); y < Mathf.Min(A, y0 + r.h + 4); y++)
+                            for (int x = Mathf.Max(0, x0); x < Mathf.Min(A, x0 + r.w + 4); x++) into[y * A + x] = from[y * A + x];
+                    }
+                };
+                // The other objects' light, from the file: imported on the side without compression, the only way to read an EXR in Unity 2021 and 2022.
+                string path = dir + "/Lightmap-" + atlas + ".exr", side = dir + "/Merge.exr";
+                File.Copy(path, side, true);
+                var old = ImportTexture(side, imp => { imp.textureType = TextureImporterType.Default; imp.sRGBTexture = false; imp.isReadable = true; imp.mipmapEnabled = false; imp.textureCompression = TextureImporterCompression.Uncompressed; imp.npotScale = TextureImporterNPOTScale.None; });
+                var px = old.GetPixels();
+                AssetDatabase.DeleteAsset(side);
+                if (px.Length != A * A) throw new InvalidOperationException(path + " is not the size it was baked at: bake the whole scene.");
+                merge(raw[atlas], px);
+                File.WriteAllBytes(path, ImageConversion.EncodeArrayToEXR(px, GraphicsFormat.R32G32B32A32_SFloat, (uint)A, (uint)A, 0, Texture2D.EXRFlags.CompressZIP));
+                ImportTexture(path, imp => { });
+                foreach (var (file, png) in new[] { (dir + "/Lightmap-" + atlas + "_dir.png", dirPng[atlas]), (dir + "/Shadowmask-" + atlas + ".png", atlas < maskPng.Length ? maskPng[atlas] : null) })
+                {
+                    if (png == null || !File.Exists(file)) continue;
+                    Texture2D now = new Texture2D(2, 2, TextureFormat.RGBA32, false, true), was = new Texture2D(2, 2, TextureFormat.RGBA32, false, true);
+                    now.LoadImage(png); was.LoadImage(File.ReadAllBytes(file));
+                    if (was.width == A)
+                    {
+                        var into = was.GetPixels();
+                        merge(now.GetPixels(), into);
+                        was.SetPixels(into);
+                        File.WriteAllBytes(file, was.EncodeToPNG());
+                    }
+                    Object.DestroyImmediate(now); Object.DestroyImmediate(was);
+                    ImportTexture(file, imp => { });
+                }
+            }
         }
 
         // Memory of a texture with its mipmaps, in its compressed format.
@@ -1375,6 +1473,28 @@ namespace AnyBake
         }
         static bool lightmapsKept; // while BakeLightProbes runs: no lightmap traced or saved, and the lights as the last bake left them
 
+        // Bakes only these objects (and their children) again, in the place they have in the lightmaps; the whole scene still shades and
+        // lights them. The rest of the lightmaps, light probes and reflections stay as they are.
+        public static void BakeSelected(BakeSettings s, GameObject[] objects)
+        {
+            var scene = EditorSceneManager.GetActiveScene();
+            foreach (var sc in OpenScenes()) AnyBakeStorage.Show("", sc);
+            CheckBaked(scene);
+            var known = new HashSet<Component>(Stores().SelectMany(x => x.renderers.Cast<Component>().Concat(x.terrains)).Where(x => x));
+            var wanted = objects.Where(o => o).SelectMany(o => o.GetComponentsInChildren<MeshRenderer>().Cast<Component>().Concat(o.GetComponentsInChildren<Terrain>()))
+                .Where(c => GameObjectUtility.AreStaticEditorFlagsSet(c.gameObject, StaticEditorFlags.ContributeGI)).Distinct().ToList();
+            var chosen = wanted.Where(known.Contains).ToList();
+            if (chosen.Count == 0) throw new InvalidOperationException(wanted.Count > 0 ? "The selected objects have no place in the lightmaps yet: bake the whole scene." : "Select objects marked Contribute GI.");
+            if (chosen.Count < wanted.Count) Debug.LogWarning("AnyBake: " + (wanted.Count - chosen.Count) + " selected object(s) have no place in the lightmaps yet and are left out: bake the whole scene for them.");
+            var own = JsonUtility.FromJson<BakeSettings>(JsonUtility.ToJson(s));
+            var last = SettingsOf(scene); // what the files must keep in common
+            own.directional = last.directional; own.monoSH = last.monoSH; own.atlasSize = last.atlasSize; own.lightProbes = false;
+            selected = new HashSet<Component>(chosen);
+            try { Bake(own, false); }
+            finally { selected = null; }
+        }
+        static HashSet<Component> selected; // while BakeSelected runs
+
         // Renders the baked reflection probes again, and leaves everything else as it is.
         public static void BakeReflectionProbes()
         {
@@ -1421,7 +1541,7 @@ namespace AnyBake
 
         public static Texture2D[] Bake(BakeSettings s, bool keepRaw = true)
         {
-            bool probesOnly = probeRequest != null, lightmaps = !lightmapsKept;
+            bool probesOnly = probeRequest != null, lightmaps = !lightmapsKept, partial = selected != null;
             var scene = EditorSceneManager.GetActiveScene();
             CheckNotPlaying();
             if (string.IsNullOrEmpty(scene.path)) throw new InvalidOperationException("Save the scene before baking.");
@@ -1460,7 +1580,7 @@ namespace AnyBake
                 apvBaked = ApvBaker.BakeIfUsed(s); // Unity 6 Adaptive Probe Volumes: Unity places them, AnyBake lights them
             }
             // Volumes are traced first and written with everything else: a cancel leaves the last bake whole.
-            var volumes = All<AnyBakeVolume>().Where(v => !probesOnly && v.isActiveAndEnabled).OrderBy(v => v.name).ToArray();
+            var volumes = All<AnyBakeVolume>().Where(v => !probesOnly && !partial && v.isActiveAndEnabled).OrderBy(v => v.name).ToArray();
             var volumeTex = volumes.Select(v => TraceVolume(s, v)).ToArray();
             bool traced = false;
             int A = s.atlasSize;
@@ -1677,7 +1797,7 @@ namespace AnyBake
                     }
                 }
                 // Scale In Lightmap 0: as in Unity's bake, no lightmap (light probes light it), but it still blocks and bounces light.
-                if (!lightmaps || !src.receives || area <= 0 || src.lmScale <= 0) continue;
+                if (!lightmaps || !src.receives || area <= 0 || src.lmScale <= 0 || partial && !selected.Contains(src.owner)) continue;
                 // Bounding box of the lightmap UVs: only that part of the UV square takes atlas space.
                 var luv = mesh.uv2.Length == local.Length ? mesh.uv2 : uv;
                 var all = Triangles(mesh, -1);
@@ -1744,11 +1864,28 @@ namespace AnyBake
             // 2. Atlas: each renderer gets the bounding box of its lightmap UVs plus a 2 texel border.
             // shortcut: one rectangle per renderer, never rotated (a renderer has one scale and offset), upgrade to packing by shape.
             receivers.Sort((a, b) => Mathf.Max(b.w, b.h).CompareTo(Mathf.Max(a.w, a.h)));
-            int atlasCount = Pack(receivers, A, 0, int.MaxValue);
+            int atlasCount = partial ? 0 : Pack(receivers, A, 0, int.MaxValue);
             var sizes = Enumerable.Repeat(A, atlasCount).ToArray();
+            if (partial)
+            {
+                // In the place and at the size they already have.
+                sizes = Stores()[0].lightmaps.Select(t => t.width).ToArray();
+                atlasCount = sizes.Length;
+                foreach (var r in receivers)
+                    foreach (var store in Stores())
+                    {
+                        int at = r.owner is Terrain ? Array.IndexOf(store.terrains, (Terrain)r.owner) : Array.IndexOf(store.renderers, (Renderer)r.owner);
+                        if (at < 0) continue;
+                        r.atlas = r.owner is Terrain ? store.terrainIndices[at] : store.indices[at];
+                        r.st = r.owner is Terrain ? store.terrainScaleOffsets[at] : store.scaleOffsets[at];
+                        float was = r.scale;
+                        r.scale = r.st.x * sizes[r.atlas];
+                        r.w = Mathf.CeilToInt(r.w * r.scale / was - 0.01f); r.h = Mathf.CeilToInt(r.h * r.scale / was - 0.01f); // rounding must not reach into a neighbor
+                    }
+            }
             // The last lightmap is often mostly empty: take the smallest size its objects fit in (half the side, a quarter of the memory).
             var tail = receivers.Where(r => r.atlas == atlasCount - 1).ToList();
-            while (atlasCount > 0 && sizes[atlasCount - 1] > 64 && Pack(tail, sizes[atlasCount - 1] / 2, atlasCount - 1, 1) == 1) sizes[atlasCount - 1] /= 2;
+            while (!partial && atlasCount > 0 && sizes[atlasCount - 1] > 64 && Pack(tail, sizes[atlasCount - 1] / 2, atlasCount - 1, 1) == 1) sizes[atlasCount - 1] /= 2;
             // Meshes without lightmap UVs fall back to their texture UVs, which often tile far past 0..1: each then fills a
             // whole lightmap. Say what that costs, since it is usually most of the atlas space.
             var withoutUv2 = receivers.Where(r => !r.mesh.HasVertexAttribute(VertexAttribute.TexCoord1)).ToList();
@@ -1762,7 +1899,7 @@ namespace AnyBake
             // 3. Lights. Mixed lights follow the scene's Lighting Mode: Baked Indirect bakes their bounced light only,
             // Subtractive their direct light too, Shadowmask their bounced light plus their shadows in a shadowmask channel.
             // Without lightmaps, a light the last bake did not have stays out: it is still drawn in realtime.
-            var lights = All<Light>().Where(l => l.isActiveAndEnabled && (lightmaps || l.bakingOutput.isBaked) && ModeOf(l) != LightmapBakeType.Realtime &&
+            var lights = All<Light>().Where(l => l.isActiveAndEnabled && (lightmaps && !partial || l.bakingOutput.isBaked) && ModeOf(l) != LightmapBakeType.Realtime &&
                 (l.type == LightType.Directional || l.type == LightType.Point || l.type == LightType.Spot || l.type == LightType.Rectangle || l.type == LightType.Disc
 #if UNITY_2023_1_OR_NEWER
                 || l.type == LightType.Pyramid || l.type == LightType.Box // HDRP's spot shapes
@@ -1776,7 +1913,7 @@ namespace AnyBake
                 mixedMode = MixedLightingMode.IndirectOnly;
             }
             var channel = ShadowmaskChannels(lights, mixedMode);
-            if (!lightmaps) foreach (var l in channel.Keys.ToArray()) channel[l] = l.bakingOutput.occlusionMaskChannel; // as in the shadowmasks that stay
+            if (!lightmaps || partial) foreach (var l in channel.Keys.ToArray()) channel[l] = l.bakingOutput.occlusionMaskChannel; // as in the shadowmasks that stay
             var lightData = new List<Vector4>();
             var bakedLights = new List<Light>();
             var outputs = new List<LightBakingOutput>();
@@ -2148,7 +2285,11 @@ namespace AnyBake
                 setBuf("_SkyCdf", skyBuf); setInt("_SkyRes", skyCdf != null && !(probesOnly && probeNoSky) ? cube.width : 0);
                 setBuf("_Cookies", cookieBuf); setTex("_CookieTex", cookieArray);
                 setBuf("_LightCells", cellBuf); setBuf("_LightIds", idBuf); setVec("_LightGrid", lightGrid);
+#if UNITY_6000_0_OR_NEWER
+                setInt("_Bounces", s.bounces > 0 ? s.bounces : -1); // Unity 6 keeps the direct light of glowing surfaces with 0 bounces
+#else
                 setInt("_Bounces", s.bounces);
+#endif
                 setInt("_Probe", 0);
                 setVec("_GI", new Vector4(Mathf.Max(0, s.indirectIntensity), 1 / Mathf.Max(1, s.albedoBoost), s.samples / Mathf.Ceil(s.samples / 4f), s.directional && s.monoSH ? 1 : 0));
                 setVec("_AO", new Vector4(s.ambientOcclusion ? Mathf.Max(1e-4f, s.aoMaxDistance) : 0, 0, 0, 0));
@@ -2212,6 +2353,7 @@ namespace AnyBake
 
                 for (int atlas = 0; atlas < (probesOnly ? 0 : atlasCount); atlas++, unitsDone++)
                 {
+                    if (partial && !receivers.Any(r => r.atlas == atlas)) continue;
                     A = sizes[atlas]; groups = (A + 7) / 8;
                     if (readback.width != A) { Object.DestroyImmediate(readback); readback = new Texture2D(A, A, TextureFormat.RGBAFloat, false, true); }
                     label = string.Format("Lightmap {0} of {1}", atlas + 1, atlasCount);
@@ -2548,6 +2690,15 @@ namespace AnyBake
             }
 
             if (probesOnly) return null;
+            if (partial)
+            {
+                SaveSelected(OutputFolder(scene), receivers, sizes, rawPx, dirPng, maskPng);
+                foreach (var store in Stores()) store.Apply();
+                LastSummary = string.Format("{0} selected object(s) in {1:0.0}s, the rest kept ({2}, denoiser: {3})", receivers.Count, clock.Elapsed.TotalSeconds, LastBackend, LastDenoiser);
+                Debug.Log("AnyBake: " + LastSummary);
+                if (Baked != null) Baked();
+                return null;
+            }
 
             // 8. Save, import as lightmaps, bind to the scene.
             string outDir = OutputFolder(scene);

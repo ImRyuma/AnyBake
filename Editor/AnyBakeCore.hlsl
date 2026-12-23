@@ -42,7 +42,7 @@ float4 _AO;                          // x: ambient occlusion max distance, 0: of
 static uint gGroup;                  // LOD group of the lower LOD the current ray leaves, 0 for none (see Cut)
 static float4 gMask;                 // Direct() adds the visibility of shadowmask lights here
 TextureCube<float4> _SkyCube;
-int _Samples, _Bounces;
+int _Samples, _Bounces; // _Bounces -1: none, but the light straight from glowing surfaces, as Unity 6 bakes 0 bounces
 // A texel is taken for one inside or behind geometry, and filled from its neighbors, when more than this share of its rays hit the back
 // of surfaces and no lamp reaches it. Under a ceiling made of one face, seen from behind, lamps are as real as anywhere.
 #define BURIED 0.5
@@ -594,6 +594,8 @@ void BakeTexel(uint2 id)
         if (any(Direct(p0, N, true, false, -1, rng, unusedDir) > 0) || any(gMask > 0)) back = -1e6; // a lamp reaches it: not inside anything
     }
     float occ = 0;
+    bool glowOnly = _Bounces < 0 && !_Probe;
+    int bounces = glowOnly ? 1 : max(_Bounces, 0);
     uint seed = MixBits(id.x + id.y * 8192u + 1);
     uint own = _Probe ? 0 : (uint)Nw.w >> 1; // LOD group of this texel
     for (int s = 0; s < _Samples; s++)
@@ -629,17 +631,17 @@ void BakeTexel(uint2 id)
             wd += wdl * every;
         }
         float3 d0 = 0, eL;
-        if (!_Probe && _Bounces > 0) // a probe's first ray goes one fixed way: nothing to aim
+        if (!_Probe && bounces > 0) // a probe's first ray goes one fixed way: nothing to aim
         {
             float3 e = Emitted(p, n, true, rng, eL);
             sum += e;
             wd += float4(eL, 1) * Lum(e) * _GI.x;
-            e = SkyLight(p, n, true, rng, eL);
+            e = glowOnly ? 0 : SkyLight(p, n, true, rng, eL);
             sum += e;
             wd += float4(eL, 1) * Lum(e) * _GI.x;
         }
         float3 before = sum;
-        for (int b = 0; b < _Bounces; b++)
+        for (int b = 0; b < bounces; b++)
         {
             float3 d;
             if (b > 0) d = CosDir(n, Sphere(rng));
@@ -656,6 +658,7 @@ void BakeTexel(uint2 id)
             float t = MISS;
             float2 bary;
             int h = Hit(p, d, t, false, bary);
+            if (h < 0 && glowOnly) break;
             if (h < 0)
             {
                 float ps = max(b == 0 ? FirstPdf(dot(n, d)) : dot(n, d) / 3.14159265, 1e-6); // never 0 / 0
@@ -672,7 +675,7 @@ void BakeTexel(uint2 id)
                 d0 = d;
                 t = MISS;
                 h = Hit(p, d, t, false, bary);
-                if (h < 0) { sum += thr * Sky(d); break; }
+                if (h < 0) { if (!glowOnly) sum += thr * Sky(d); break; }
                 tr = _Tris[h];
                 g = normalize(cross(tr.e1.xyz, tr.e2.xyz));
                 if (dot(g, d) < 0 && InPlane(p, tr)) break;
@@ -699,21 +702,22 @@ void BakeTexel(uint2 id)
                 float pb = b == 0 ? FirstPdf(dot(n, d)) : dot(n, d) / 3.14159265, pl = tu.uv2m.w * 2 / length(cross(tr.e1.xyz, tr.e2.xyz)) * t * t / -dot(gn, d);
                 sum += thr * emission * (_Probe && b == 0 || tu.uv2m.w == 0 ? 1 : pb / (pb + pl));
             }
+            if (glowOnly) break;
             thr *= albedo;
             gGroup = 0;
             p += d * t;
             p += gn * max(Eps(p), 1e-6 * max(length(tr.e1.xyz), length(tr.e2.xyz))); // a hit on a triangle kilometers wide is that much less exact
             n = gn;
             sum += thr * Direct(p, n, false, false, -1, rng, unusedDir);
-            if (b >= 1 && b + 1 < _Bounces) // Russian roulette: a dim path goes on less often, weighted up when it does
+            if (b >= 1 && b + 1 < bounces) // Russian roulette: a dim path goes on less often, weighted up when it does
             {
                 float q = saturate(max(thr.r, max(thr.g, thr.b)));
                 if (Rnd(rng) >= q) break;
                 thr /= q;
             }
-            if (b + 1 < _Bounces) sum += thr * (Emitted(p, n, false, rng, eL) + SkyLight(p, n, false, rng, eL)); // only where a next bounce ray could also find them
+            if (b + 1 < bounces) sum += thr * (Emitted(p, n, false, rng, eL) + SkyLight(p, n, false, rng, eL)); // only where a next bounce ray could also find them
         }
-        if (_Bounces == 0) // no bounce still needs the first ray: it tells whether the probe or texel sits inside geometry
+        if (bounces == 0) // no bounce still needs the first ray: it tells whether the probe or texel sits inside geometry
         {
             float t = MISS;
             float2 bary;
