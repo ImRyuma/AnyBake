@@ -2081,7 +2081,7 @@ namespace AnyBake
                 // the editor crashes) when one pass runs over 2 s, and how long a sample takes depends on the scene.
                 // On the software backend one sample of a whole lightmap can take that long on a slow GPU: it starts in tiles, and
                 // goes on in tiles unless the whole lightmap fits in a pass.
-                bool compiled = false; // the first pass also waits for the driver to compile the shader, for seconds: not a measure
+                bool warm = false;
                 // Progress: one unit per lightmap, one for all light probes. Cancel throws, and the finally blocks free the GPU;
                 // AnyBake writes nothing before step 8 (only the one-time probe placement may already have run).
                 var probesToBake = LightmapSettings.lightProbes;
@@ -2101,6 +2101,15 @@ namespace AnyBake
                 Action<RenderTexture, int, Action<float>> trace = (waitOn, total, at) =>
                 {
                     int perPass = 1, tile = Mathf.Min(rt ? 1024 : 256, A); // the next target may cost far more per sample than the last one
+                    if (!warm)
+                    {
+                        // An empty first pass: the driver compiles the shader then, for seconds, and in Unity 6 the first hardware pass of a session
+                        // stops at alpha cutout and transparent surfaces.
+                        setInt("_Samples", 0); setInt("_OriginX", 0); setInt("_OriginY", 0);
+                        dispatch(1);
+                        RenderTexture.active = waitOn; sync.ReadPixels(new Rect(0, 0, 1, 1), 0, 0);
+                        warm = true;
+                    }
                     for (int done = 0; done < total;)
                     {
                         int n = Mathf.Min(perPass, total - done);
@@ -2114,8 +2123,7 @@ namespace AnyBake
                                 dispatch(tile);
                                 RenderTexture.active = waitOn; // reading a texel back waits for the GPU
                                 sync.ReadPixels(new Rect(0, 0, 1, 1), 0, 0);
-                                if (compiled || tile == A) ms = Math.Max(ms, passClock.Elapsed.TotalMilliseconds);
-                                compiled = true;
+                                ms = Math.Max(ms, passClock.Elapsed.TotalMilliseconds);
                                 if (tile < A) at(done / (float)total);
                             }
                         done += n;

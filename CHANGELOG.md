@@ -9,6 +9,8 @@
 - **Scenes baked in a row**, also from the command line, with an exit code; an event when a bake is done.
 - The last lightmap shrinks to the smallest size its objects fit in: down to a quarter of its memory, or less. The bake log says how much
   memory the lightmaps take and which objects use the most.
+- Unity 6, hardware ray tracing: the first pass of the first bake after opening the editor took cutout and transparent surfaces for
+  solid ones, which darkened what is behind them (6% in a 64 sample bake).
 - The system check also tests a cutout and a bounce, which it could pass while they were broken, and its results can be copied for a
   bug report. A scene with more triangles than the graphics card takes gets a clear message.
 - **MonoSH lightmaps** (Advanced mode, *Directional*): sharper relief from normal maps, and highlights from baked light, in the format of
