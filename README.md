@@ -256,6 +256,8 @@ Each one is marked with a `shortcut:` comment in the code.
 - HDRP: without a Static Lighting Sky the sky is black, as in Unity's bake. The Static Lighting Sky is read as HDRP last
   rendered it, so (as for Unity's own bake) render one frame in the Scene view after changing it. Tube lights are not
   baked (neither does Unity). Gamma color space projects get a warning: AnyBake always bakes in Linear.
+- Unity 2021.3 with Direct3D 12 can lose the graphics device during a hardware ray tracing bake, and close: 4 of 19 runs of the self-test
+  (dozens of bakes each). Save before baking, or start the editor in Direct3D 11. Not seen in 2022.3 or Unity 6.
 - Built-in pipeline spot lights: the outer 10% of the cone can come out 5-15% darker than Unity's bake.
 - Light probes: Unity 2021.3's and 2022.3's bakes put about 6% less light in legacy probes than the light that reaches them
   (every light type, every band; its lightmaps match the exact light). Unity 6's does not, and AnyBake's probes match
