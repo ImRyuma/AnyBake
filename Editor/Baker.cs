@@ -726,10 +726,11 @@ namespace AnyBake
 
         // Places receivers on lightmaps of this size: guillotine packing, biggest first, into the tightest free rectangle of the first
         // lightmap that has room; the rest of that rectangle is cut in two and stays free. Returns the number of lightmaps used, or 0
-        // when more than max are needed.
+        // when more than max are needed (the receivers then stay where they were).
         static int Pack(List<Receiver> receivers, int size, int first, int max)
         {
             var free = new List<List<RectInt>>(); // per lightmap
+            var place = new List<Vector3Int>(receivers.Count); // x, y, lightmap
             foreach (var r in receivers)
             {
                 int tw = r.w + 4, th = r.h + 4, at = -1, slot = -1;
@@ -754,8 +755,13 @@ namespace AnyBake
                 var top = new RectInt(spot.x, spot.y + th, wide ? tw : spot.width, spot.height - th);
                 if (right.width > 0 && right.height > 0) free[at].Add(right);
                 if (top.width > 0 && top.height > 0) free[at].Add(top);
-                r.atlas = first + at;
-                r.st = new Vector4(r.scale, r.scale, spot.x + 2 - r.uvMin.x * r.scale, spot.y + 2 - r.uvMin.y * r.scale) / size;
+                place.Add(new Vector3Int(spot.x, spot.y, first + at));
+            }
+            for (int i = 0; i < place.Count; i++)
+            {
+                var r = receivers[i];
+                r.atlas = place[i].z;
+                r.st = new Vector4(r.scale, r.scale, place[i].x + 2 - r.uvMin.x * r.scale, place[i].y + 2 - r.uvMin.y * r.scale) / size;
             }
             return free.Count;
         }
@@ -1143,6 +1149,7 @@ namespace AnyBake
 
         internal static AnyBakeStorage[] States(UnityEngine.SceneManagement.Scene scene)
         {
+            if (!scene.isLoaded) return new AnyBakeStorage[0]; // in the Hierarchy, but unloaded
             return scene.GetRootGameObjects().SelectMany(g => g.GetComponentsInChildren<AnyBakeStorage>(true)).Where(x => x.kind == AnyBakeStorage.Kind.State).OrderBy(x => x.stateName).ToArray();
         }
 

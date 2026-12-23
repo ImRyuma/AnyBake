@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Lighting states**: keep bakes under a name (day, night, power off) and switch between them in the game with
+  `AnyBakeStorage.Show("Night")`: lightmaps, light probes, volumes and reflection probes.
+- **Prefabs that keep their lighting** (*GameObject > Light > Save AnyBake Lighting Into Prefab*): rooms and props made while the
+  game runs are lit by their baked lightmaps.
+- **Scenes baked in a row**, also from the command line, with an exit code; an event when a bake is done.
+- The last lightmap shrinks to the smallest size its objects fit in: down to a quarter of its memory, or less. The bake log says how much
+  memory the lightmaps take and which objects use the most.
+- The system check also tests a cutout and a bounce, which it could pass while they were broken, and its results can be copied for a
+  bug report. A scene with more triangles than the graphics card takes gets a clear message.
 - **MonoSH lightmaps** (Advanced mode, *Directional*): sharper relief from normal maps, and highlights from baked light, in the format of
   Bakery's MonoSH, which many VRChat shaders read (Bakery, Mochie, VRChat's own Standard Lite). As many textures as Dominant Direction.
 - **Light Probes Only** and **Reflection Probes Only** (Advanced and Expert modes): bake those again and keep the lightmaps (HordeVR's 7861 light probes: 6 s, a whole bake 39 s). From scripts:

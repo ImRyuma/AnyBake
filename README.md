@@ -36,7 +36,7 @@ Or put the source folder in your project's `Packages/` folder, or add it with *A
    features, video memory and RAM, the denoiser, and a tiny test bake with the real shaders on each ray tracing
    backend, about 0.1 s). A failed check blocks baking and says why; a hardware ray tracing test that fails only
    switches to software ray tracing. The check runs again by itself when the GPU, graphics API or Unity version
-   changes; **Re-run** runs it on demand (after a driver update, say).
+   changes; **Re-run** runs it on demand (after a driver update, say), and **Copy Report** copies its results for a bug report.
 4. Press **Bake**. The scene is saved at the end (AnyBake asks first if it had unsaved changes). A progress bar shows the
    lightmap being baked and the time left; **Cancel** stops the bake;
    AnyBake writes nothing until the very end, so the previous lightmaps stay. **Clear** removes the baked lighting
@@ -62,6 +62,36 @@ Scene Load in Unity 6 (they would replace AnyBake's lightmaps: a button turns th
 Lightmaps are written next to the scene in `<SceneName>_AnyBake/` (**Show Lightmaps** finds them). An `AnyBake Storage`
 object is added to the scene; it re-applies the lightmaps on load and keeps the settings they were baked with, which the
 window picks up again when the scene is opened. Keep it.
+
+### Lighting states: day, night, power off
+
+Bake the scene, type a name under **Lighting States** (Advanced and Expert modes) and press **Keep Last Bake**. Change the lights,
+bake again, keep that one too. In the game:
+
+```csharp
+AnyBake.AnyBakeStorage.Show("Night"); // "" for the scene's last bake
+```
+
+Lightmaps, light probes, volumes and baked reflection probes change at once (no fading). A light that only other states were baked with
+stays dark. Each state is a full set of files in a folder of its own, `<SceneName>_AnyBake_<State>/`. Limits: Mixed lights that use
+Shadowmask must be the same in all states, and with several scenes loaded the light probes do not change.
+
+### Rooms and props made while the game runs
+
+Place the prefab in a scene, bake, then right-click it: *Light > Save AnyBake Lighting Into Prefab*. The lightmaps it uses are copied to
+`<Prefab>_AnyBake/` next to it, and every copy made in the game is lit by them; copies share the same textures. Bake prefabs in a
+scene of their own, or each takes along whole lightmaps that other objects use too. Light probes stay with the scene. If no scene
+of the build has lightmaps, set *Project Settings > Graphics > Lightmap Modes* to Custom, or Unity strips them from the shaders.
+
+### Many scenes, and scripts
+
+```
+Unity -batchmode -projectPath <project> -executeMethod AnyBake.Baker.BakeScenes [-scenes "Assets/A.unity;Assets/B.unity"]
+```
+
+bakes and saves scenes one after the other, each with the settings it was last baked with (without `-scenes`: those of the Build
+Settings baked before). The exit code is 1 when one failed. It needs a graphics card: do not pass `-nographics`. From editor scripts:
+`Baker.Bake(settings, false)`, `BakeLightProbes`, `BakeReflectionProbes`, `KeepState`, `SaveToPrefab`, `Clear`, and the event `Baker.Baked`.
 
 ### Probe volumes in your own shaders
 
@@ -92,6 +122,8 @@ global one), the way Bakery's shaders do:
   Bakery volumes (common in VRChat worlds) light by them per pixel; your own shaders can read them too (see below).
   Voxels buried in geometry take their open neighbours' light. A global volume lights everything; a local one, the
   renderers inside it, and moving objects that carry an **AnyBake Volume Receiver** (as Bakery's volume trigger).
+- Memory: the last lightmap shrinks to the smallest size its objects fit in, and the bake log says how much the lightmaps take,
+  how full they are and which objects use most of them.
 - Builds: the AnyBake Storage component applies the lightmaps and tells Unity which lights are baked when the scene
   loads, so a player looks the same as the editor, with or without static batching (Windows builds of a test scene,
   2021.3, 2022.3 and 6000.0, built-in pipeline and URP: identical pixels). Shadowmask and Subtractive with directional lightmaps

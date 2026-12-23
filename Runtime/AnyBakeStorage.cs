@@ -40,11 +40,12 @@ namespace AnyBake
         static readonly List<AnyBakeStorage> live = new List<AnyBakeStorage>(); // storages with applied lightmaps; two may share them
 
         // Shows a lighting state kept from the AnyBake window (day, night, power off...), "" for the scene's own last bake. Lightmaps,
-        // light probes, volumes and baked reflection probes change at once. False when the scene has no such state.
+        // light probes, volumes and baked reflection probes change at once, and lights baked in other states only go dark. False when the scene has no such state.
         // shortcut: how much probes see each Shadowmask light stays as last baked (Unity keeps it to itself): use the same Mixed lights in all states.
         public static bool Show(string state) { return Show(state, SceneManager.GetActiveScene()); }
         public static bool Show(string state, Scene scene)
         {
+            if (!scene.isLoaded) return false;
             AnyBakeStorage target = null;
             var all = new List<AnyBakeStorage>();
             foreach (var root in scene.GetRootGameObjects())
@@ -63,6 +64,10 @@ namespace AnyBake
                 s.gameObject.SetActive(false);
             }
             target.gameObject.SetActive(true);
+            // A light only other states have stays dark: marked as baked, it is not drawn in realtime.
+            foreach (var s in all)
+                foreach (var l in s.lights)
+                    if (l && System.Array.IndexOf(target.lights, l) < 0) l.bakingOutput = new LightBakingOutput { isBaked = true, lightmapBakeType = LightmapBakeType.Baked, occlusionMaskChannel = -1, probeOcclusionLightIndex = -1 };
             if (target.probes && !target.probes.Apply()) Debug.LogWarning("AnyBake: the light probes of state '" + state + "' do not match the loaded ones and stay as they are.", target);
             return true;
         }

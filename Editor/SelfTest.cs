@@ -752,20 +752,20 @@ namespace AnyBake
                     Func<Texture2D[], Texture2D[], float> rough = (m, direct) =>
                     {
                         Color[] p = m[floorR.lightmapIndex].GetPixels(), d = direct[floorR.lightmapIndex].GetPixels();
-                        int x0 = (int)(so.z * 256) + 2, y0 = (int)(so.w * 256) + 2, n = (int)(so.x * 256) - 4;
+                        int W = m[floorR.lightmapIndex].width, x0 = (int)(so.z * W) + 2, y0 = (int)(so.w * W) + 2, n = (int)(so.x * W) - 4;
                         float sum = 0;
                         for (int y = y0; y < y0 + n; y++)
                             for (int x = x0; x < x0 + n - 1; x++)
-                                sum += Mathf.Abs((p[y * 256 + x + 1].r - d[y * 256 + x + 1].r) - (p[y * 256 + x].r - d[y * 256 + x].r));
+                                sum += Mathf.Abs((p[y * W + x + 1].r - d[y * W + x + 1].r) - (p[y * W + x].r - d[y * W + x].r));
                         return sum;
                     };
                     Func<Texture2D[], Texture2D[], bool, float> total = (m, direct, far) =>
                     {
                         Color[] p = m[floorR.lightmapIndex].GetPixels(), d = direct[floorR.lightmapIndex].GetPixels();
-                        int x0 = (int)(so.z * 256) + 2, y0 = (int)(so.w * 256) + 2, n = (int)(so.x * 256) - 4;
+                        int W = m[floorR.lightmapIndex].width, x0 = (int)(so.z * W) + 2, y0 = (int)(so.w * W) + 2, n = (int)(so.x * W) - 4;
                         float sum = 0;
                         for (int y = y0; y < y0 + n; y++)
-                            for (int x = x0; x < x0 + (far ? n / 2 : n); x++) sum += p[y * 256 + x].r - d[y * 256 + x].r; // far: only the half away from the cube
+                            for (int x = x0; x < x0 + (far ? n / 2 : n); x++) sum += p[y * W + x].r - d[y * W + x].r; // far: only the half away from the cube
                         return sum;
                     };
                     s.samples = 16; s.bounces = 0;
@@ -878,6 +878,10 @@ namespace AnyBake
                     // The closed one still uses them: Clear must not throw them away.
                     Baker.Clear();
                     Check(AssetDatabase.IsValidFolder(Baker.OutputFolder(scene)), "Clear keeps lightmaps that another scene uses");
+                    var unloaded = EditorSceneManager.OpenScene("Assets/AnyBakeTest/Second.unity", OpenSceneMode.AdditiveWithoutLoading);
+                    Baker.Bake(new BakeSettings { texelsPerUnit = 4, atlasSize = 256, samples = 1, bounces = 0 });
+                    Check(Baker.Stores().Length == 1, "a scene in the Hierarchy that is not loaded does not stop a bake");
+                    EditorSceneManager.CloseScene(unloaded, true);
                     AssetDatabase.DeleteAsset("Assets/AnyBakeTest/Second.unity");
                     Baker.Bake(new BakeSettings { texelsPerUnit = 4, atlasSize = 256, samples = 1, bounces = 0 });
                 }
