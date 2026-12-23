@@ -73,6 +73,8 @@ namespace AnyBake
         Light[] realtime = new Light[0];
         [SerializeField] string settingsFrom; // the scene the settings were loaded for: a script reload keeps the user's edits
         bool hasStorage;
+        AnyBakeStorage[] states = new AnyBakeStorage[0]; // lighting states kept in the active scene
+        string stateName = "";
         float scannedTexels; // the texel density tinyEmitters was found for
 
         void OnEnable()
@@ -97,8 +99,7 @@ namespace AnyBake
         {
             var scene = EditorSceneManager.GetActiveScene();
             settingsFrom = scene.path;
-            foreach (var store in Baker.All<AnyBakeStorage>().OrderBy(x => x.gameObject.scene == scene ? 0 : 1))
-                if (!string.IsNullOrEmpty(store.settings)) { settings = new BakeSettings(); JsonUtility.FromJsonOverwrite(store.settings, settings); return; }
+            if (Baker.Stores().Any(x => !string.IsNullOrEmpty(x.settings))) settings = Baker.SettingsOf(scene);
         }
 
         void Scan()
@@ -114,7 +115,8 @@ namespace AnyBake
             foreach (var l in Baker.All<Light>())
                 if (l.isActiveAndEnabled && Baker.ModeOf(l) != LightmapBakeType.Realtime) bakedLights++;
             realtime = Baker.All<Light>().Where(l => l.isActiveAndEnabled && Baker.ModeOf(l) == LightmapBakeType.Realtime).ToArray();
-            hasStorage = Baker.All<AnyBakeStorage>().Length > 0;
+            hasStorage = Baker.Stores().Length > 0;
+            states = Baker.States(EditorSceneManager.GetActiveScene());
         }
 
         // Things in the scene that stop a good bake, each with its fix when there is one.
@@ -306,6 +308,7 @@ namespace AnyBake
                         if (GUILayout.Button(new GUIContent("Light Probes Only", "Bakes the light probes and AnyBake Volumes again and keeps the lightmaps. For probes you moved or added; after changing lights or objects, use Bake."), EditorStyles.miniButton)) RunBake(() => Baker.BakeLightProbes(settings));
                         if (GUILayout.Button(new GUIContent("Reflection Probes Only", "Renders the baked reflection probes again and keeps everything else."), EditorStyles.miniButton)) RunBake(Baker.BakeReflectionProbes);
                     }
+                if (mode != Mode.Simple && (hasStorage || states.Length > 0)) StatesGUI(idle);
                 if (Baker.LastSummary != null)
                 {
                     EditorGUILayout.Space(4);
@@ -317,6 +320,49 @@ namespace AnyBake
             }
             EditorGUILayout.EndScrollView();
         }
+
+        // Lighting states: bakes kept under a name, to switch between in the game (AnyBakeStorage.Show).
+        void StatesGUI(bool idle)
+        {
+            EditorGUILayout.Space(6);
+            GUILayout.Label(new GUIContent("Lighting States", "Keep a bake under a name (day, night, power off), change the lights and bake again. In the game: AnyBake.AnyBakeStorage.Show(\"Night\"), and Show(\"\") for the last bake."), EditorStyles.boldLabel);
+            using (new EditorGUI.DisabledScope(!idle))
+            {
+                bool shown = states.Any(s => s && s.gameObject.activeSelf);
+                if (states.Length > 0)
+                    using (new EditorGUILayout.HorizontalScope())
+                    {
+                        GUILayout.Label("Last bake");
+                        using (new EditorGUI.DisabledScope(!shown)) if (GUILayout.Button("Show", EditorStyles.miniButton, GUILayout.Width(60))) RunBake(() => Baker.ShowState(""));
+                        GUILayout.Space(64);
+                    }
+                foreach (var s in states)
+                {
+                    if (!s) continue;
+                    using (new EditorGUILayout.HorizontalScope())
+                    {
+                        GUILayout.Label(s.stateName);
+                        using (new EditorGUI.DisabledScope(s.gameObject.activeSelf)) if (GUILayout.Button("Show", EditorStyles.miniButton, GUILayout.Width(60))) RunBake(() => Baker.ShowState(s.stateName));
+                        if (GUILayout.Button("Remove", EditorStyles.miniButton, GUILayout.Width(60)) && EditorUtility.DisplayDialog("AnyBake", "Remove the lighting state '" + s.stateName + "'? Its lightmap folder goes to the system trash.", "Remove", "Cancel")) RunBake(() => Baker.RemoveState(s.stateName));
+                    }
+                }
+                using (new EditorGUILayout.HorizontalScope())
+                {
+                    stateName = EditorGUILayout.TextField(stateName);
+                    using (new EditorGUI.DisabledScope(stateName.Trim().Length == 0 || !hasStorage && !shown))
+                        if (GUILayout.Button(new GUIContent("Keep Last Bake", "Keeps the scene's last bake under this name, replacing a state of the same name."), EditorStyles.miniButton, GUILayout.Width(124))) RunBake(() => { Baker.KeepState(stateName); stateName = ""; });
+                }
+            }
+        }
+
+        [MenuItem("GameObject/Light/Save AnyBake Lighting Into Prefab", false, 21)]
+        static void SaveToPrefab()
+        {
+            try { Baker.SaveToPrefab(Selection.activeGameObject); }
+            catch (InvalidOperationException e) { EditorUtility.DisplayDialog("AnyBake", e.Message, "OK"); }
+        }
+        [MenuItem("GameObject/Light/Save AnyBake Lighting Into Prefab", true)]
+        static bool CanSaveToPrefab() { return Selection.activeGameObject && PrefabUtility.IsPartOfPrefabInstance(Selection.activeGameObject); }
 
         void RunBake(Action bake)
         {

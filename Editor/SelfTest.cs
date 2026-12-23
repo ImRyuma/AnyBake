@@ -73,6 +73,12 @@ namespace AnyBake
                     Check((flat - Vector3.up).magnitude < 1e-4f && (Baker.NormalMatrix(skewed).GetColumn(1) - skewed.inverse.transpose.GetColumn(1)).magnitude < 1e-5f, "a flattened object keeps its normals (" + flat + ")");
                 }
 
+                {
+                    var t = new Texture2D(256, 256, TextureFormat.BC7, true);
+                    Check(Mathf.Abs((float)Baker.TextureBytes(t) - 87408) < 100, "texture memory counts blocks and mipmaps (" + Baker.TextureBytes(t) + ")");
+                    UnityEngine.Object.DestroyImmediate(t);
+                }
+
                 // Triangle tree: 4096 clusters of triangles that shrink towards a corner used to make it deeper than the path tracer's stack.
                 {
                     var soup = new System.Collections.Generic.List<Vector3>();
@@ -810,6 +816,50 @@ namespace AnyBake
                 var stored = new BakeSettings();
                 JsonUtility.FromJsonOverwrite(Baker.All<AnyBakeStorage>()[0].settings, stored);
                 Check(stored.samples == 64 && stored.texelsPerUnit == 10 && stored.denoise, "bake settings are saved with the scene");
+                // Lighting states: a bake kept under a name comes back with Show, lightmaps and light probes, and so does the last bake.
+                // Then a prefab that takes its lighting along: a copy made later is lit by lightmaps of its own.
+                {
+                    var bs = new BakeSettings { texelsPerUnit = 4, atlasSize = 256, samples = 16, bounces = 0 };
+                    var turn = light.transform.rotation; light.transform.rotation = Quaternion.Euler(90, 0, 0);
+                    var kit = new GameObject("Kit"); var tile = new GameObject("Tile", typeof(MeshFilter), typeof(MeshRenderer)); tile.transform.SetParent(kit.transform);
+                    tile.GetComponent<MeshFilter>().sharedMesh = mesh; tile.GetComponent<MeshRenderer>().sharedMaterial = white; tile.transform.localScale = Vector3.one * 0.3f; kit.transform.position = new Vector3(0, 0, 60);
+                    GameObjectUtility.SetStaticEditorFlags(tile, StaticEditorFlags.ContributeGI);
+                    AssetDatabase.CreateAsset(UnityEngine.Object.Instantiate(mesh), "Assets/AnyBakeTest/Tile.asset"); tile.GetComponent<MeshFilter>().sharedMesh = AssetDatabase.LoadAssetAtPath<Mesh>("Assets/AnyBakeTest/Tile.asset");
+                    PrefabUtility.SaveAsPrefabAssetAndConnect(kit, "Assets/AnyBakeTest/Kit.prefab", InteractionMode.AutomatedAction);
+                    // The brightest texel of the file a renderer is bound to, and the first probe.
+                    Func<Renderer, float> bright = r =>
+                    {
+                        var map = LightmapSettings.lightmaps[r.lightmapIndex].lightmapColor; var rt = RenderTexture.GetTemporary(64, 64, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear);
+                        Graphics.Blit(map, rt); var px = new Texture2D(64, 64, TextureFormat.RGBAFloat, false, true); RenderTexture.active = rt; px.ReadPixels(new Rect(0, 0, 64, 64), 0, 0); RenderTexture.active = null; RenderTexture.ReleaseTemporary(rt);
+                        float v = px.GetPixels().Max(c => c.r * (map.format == TextureFormat.BC6H ? 1 : c.a)); UnityEngine.Object.DestroyImmediate(px); return v;
+                    };
+                    Func<float> firstProbe = () => LightmapSettings.lightProbes && LightmapSettings.lightProbes.count > 0 ? LightmapSettings.lightProbes.bakedProbes[0][0, 0] : 0;
+                    Baker.Bake(bs); Baker.KeepState("Day");
+                    float day = bright(floorR), dayProbe = firstProbe();
+                    light.enabled = false; Baker.Bake(bs); light.enabled = true;
+                    float night = bright(floorR), nightProbe = firstProbe();
+                    bool shown = AnyBakeStorage.Show("Day"); float day2 = bright(floorR), dayProbe2 = firstProbe();
+                    bool back = AnyBakeStorage.Show(""); float night2 = bright(floorR), nightProbe2 = firstProbe();
+                    Check(shown && back && !AnyBakeStorage.Show("Dusk") && day > night + 0.2f && Mathf.Abs(day2 - day) < 0.01f && Mathf.Abs(night2 - night) < 0.01f && Mathf.Abs(dayProbe2 - dayProbe) < 1e-4f && Mathf.Abs(nightProbe2 - nightProbe) < 1e-4f
+                        && (dayProbe == 0 || dayProbe != nightProbe), "lighting states switch lightmaps and probes (day " + day + ", " + dayProbe + "; night " + night + ", " + nightProbe + ")");
+                    AnyBakeStorage.Show("Day"); Baker.Bake(bs);
+                    Check(Baker.Stores().Length == 1 && Baker.States(scene).Length == 1 && !Baker.States(scene)[0].gameObject.activeSelf, "a bake while a state is shown goes to the scene, not to the state");
+
+                    Baker.SaveToPrefab(kit);
+                    bool own = !kit.GetComponent<AnyBakeStorage>().enabled && LightmapSettings.lightmaps.Length == 1;
+                    var copy = (GameObject)UnityEngine.Object.Instantiate(AssetDatabase.LoadAssetAtPath<GameObject>("Assets/AnyBakeTest/Kit.prefab")); var copyR = copy.GetComponentInChildren<MeshRenderer>();
+                    bool lit = copyR.lightmapIndex >= 0 && AssetDatabase.GetAssetPath(LightmapSettings.lightmaps[copyR.lightmapIndex].lightmapColor).StartsWith("Assets/AnyBakeTest/Kit_AnyBake/") && copyR.lightmapScaleOffset == tile.GetComponent<MeshRenderer>().lightmapScaleOffset;
+                    var second2 = (GameObject)UnityEngine.Object.Instantiate(AssetDatabase.LoadAssetAtPath<GameObject>("Assets/AnyBakeTest/Kit.prefab"));
+                    int withTwo = LightmapSettings.lightmaps.Length; UnityEngine.Object.DestroyImmediate(second2);
+                    bool stays = LightmapSettings.lightmaps.Length == withTwo && LightmapSettings.lightmaps[copyR.lightmapIndex].lightmapColor;
+                    UnityEngine.Object.DestroyImmediate(copy);
+                    Check(own && lit && withTwo == 2 && stays && LightmapSettings.lightmaps.Length == 1, "a prefab takes its lighting along (" + own + ", " + lit + ", " + withTwo + ", " + stays + ", " + LightmapSettings.lightmaps.Length + ")");
+                    UnityEngine.Object.DestroyImmediate(kit);
+                    Baker.RemoveState("Day");
+                    Check(Baker.States(scene).Length == 0 && !AssetDatabase.IsValidFolder(Baker.OutputFolder(scene) + "_Day"), "a lighting state is removed with its folder");
+                    light.transform.rotation = turn;
+                }
+
                 // Two open scenes baked at once: each keeps its own objects in its own storage.
                 {
                     var second = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
@@ -1038,6 +1088,8 @@ namespace AnyBake
                     Lightmapping.lightingSettings = before;
                     if (LightmapSettings.lightProbes && LightmapSettings.lightProbes.count > 0)
                         Check(probesBaked, "AnyBake bakes the light probes after Unity's own bake in the same session, twice over");
+                    EditorSceneManager.SaveOpenScenes();
+                    Check(Baker.BakeScenes(new[] { "Assets/AnyBakeTest/UnityThenAnyBake.unity" }) && Baker.Stores().Length == 1 && !EditorSceneManager.GetActiveScene().isDirty, "scenes bake one after the other from a script and are saved");
                 }
             }
             catch (Exception e)

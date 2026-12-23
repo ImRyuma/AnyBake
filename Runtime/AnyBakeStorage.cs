@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 
 namespace AnyBake
 {
@@ -25,10 +26,46 @@ namespace AnyBake
         // without it, a player draws baked lights in realtime on top of their lightmaps.
         public Light[] lights = new Light[0];
         public Vector4[] lightOutputs = new Vector4[0];
+        // Scene: the scene's last bake. State: one kept under a name, inactive until Show. Prefab: the part of a bake a prefab takes along.
+        public enum Kind { Scene, State, Prefab }
+        [HideInInspector] public Kind kind;
+        [HideInInspector] public string stateName = "";
+        public AnyBakeProbes probes; // light probes to put back when states are switched; empty in scenes without states
+        public AnyBakeVolume[] volumes = new AnyBakeVolume[0];
+        public Texture3D[] volumeTextures = new Texture3D[0]; // three per volume
+
         [HideInInspector] public string settings; // the bake settings used, as JSON, so the AnyBake window reopens with them
 
         [System.NonSerialized] Texture2D[] applied; // the lightmaps this storage put in LightmapSettings
         static readonly List<AnyBakeStorage> live = new List<AnyBakeStorage>(); // storages with applied lightmaps; two may share them
+
+        // Shows a lighting state kept from the AnyBake window (day, night, power off...), "" for the scene's own last bake. Lightmaps,
+        // light probes, volumes and baked reflection probes change at once. False when the scene has no such state.
+        // shortcut: how much probes see each Shadowmask light stays as last baked (Unity keeps it to itself): use the same Mixed lights in all states.
+        public static bool Show(string state) { return Show(state, SceneManager.GetActiveScene()); }
+        public static bool Show(string state, Scene scene)
+        {
+            AnyBakeStorage target = null;
+            var all = new List<AnyBakeStorage>();
+            foreach (var root in scene.GetRootGameObjects())
+                foreach (var s in root.GetComponentsInChildren<AnyBakeStorage>(true))
+                {
+                    if (s.kind == Kind.Prefab) continue;
+                    all.Add(s);
+                    if ((s.kind == Kind.Scene ? "" : s.stateName) == (state ?? "")) target = s;
+                }
+            if (!target) return false;
+            foreach (var s in all)
+            {
+                if (s == target || !s.gameObject.activeSelf) continue;
+                foreach (var r in s.renderers) if (r) r.lightmapIndex = -1;
+                foreach (var t in s.terrains) if (t) t.lightmapIndex = -1;
+                s.gameObject.SetActive(false);
+            }
+            target.gameObject.SetActive(true);
+            if (target.probes && !target.probes.Apply()) Debug.LogWarning("AnyBake: the light probes of state '" + state + "' do not match the loaded ones and stay as they are.", target);
+            return true;
+        }
 
         void OnEnable() { Apply(); }
         void OnDisable() { Release(); }
@@ -95,6 +132,13 @@ namespace AnyBake
                     };
             for (int i = 0; i < reflectionProbes.Length && i < reflectionTextures.Length; i++)
                 if (reflectionProbes[i] && reflectionTextures[i]) reflectionProbes[i].bakedTexture = reflectionTextures[i];
+            for (int i = 0; i < volumes.Length && i * 3 + 2 < volumeTextures.Length; i++)
+            {
+                var v = volumes[i];
+                if (!v || !volumeTextures[i * 3] || v.bakedTexture0 == volumeTextures[i * 3]) continue;
+                v.bakedTexture0 = volumeTextures[i * 3]; v.bakedTexture1 = volumeTextures[i * 3 + 1]; v.bakedTexture2 = volumeTextures[i * 3 + 2];
+                if (v.isActiveAndEnabled) v.Apply();
+            }
         }
     }
 }

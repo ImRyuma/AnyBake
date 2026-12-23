@@ -851,7 +851,7 @@ namespace AnyBake
             {
                 ownBake = false; Lightmapping.lightingSettings = old; Object.DestroyImmediate(off);
                 // Unity bound its placeholder lightmaps: put the last bake back, in case this one is canceled.
-                var stores = All<AnyBakeStorage>();
+                var stores = Stores();
                 if (stores.Length > 0)
                 {
                     foreach (var r in All<MeshRenderer>()) r.lightmapIndex = -1;
@@ -967,6 +967,16 @@ namespace AnyBake
             return probes.Length;
         }
 
+        // Memory of a texture with its mipmaps, in its compressed format.
+        internal static double TextureBytes(Texture2D t)
+        {
+            if (!t) return 0;
+            uint w = GraphicsFormatUtility.GetBlockWidth(t.graphicsFormat), h = GraphicsFormatUtility.GetBlockHeight(t.graphicsFormat);
+            double bytes = 0;
+            for (int m = 0; m < t.mipmapCount; m++) bytes += Math.Ceiling(Math.Max(1, t.width >> m) / (double)w) * Math.Ceiling(Math.Max(1, t.height >> m) / (double)h) * GraphicsFormatUtility.GetBlockSize(t.graphicsFormat);
+            return bytes;
+        }
+
         // Imports a texture just written, with the given import settings. A re-bake finds them already set: one import, not
         // two (the second, which compresses the texture again, took most of the save time).
         static Texture2D ImportTexture(string path, Action<TextureImporter> set)
@@ -1026,9 +1036,184 @@ namespace AnyBake
         internal static string[] OtherUsers(string dir, params UnityEngine.SceneManagement.Scene[] but)
         {
             var skip = new HashSet<string>(but.Select(x => x.path));
-            var open = All<AnyBakeStorage>().Where(x => x.lightmaps.Any(t => AssetDatabase.GetAssetPath(t).StartsWith(dir + "/"))).Select(x => x.gameObject.scene.path); // maybe not saved yet
+            var open = Stores().Where(x => x.lightmaps.Any(t => AssetDatabase.GetAssetPath(t).StartsWith(dir + "/"))).Select(x => x.gameObject.scene.path); // maybe not saved yet
             return AssetDatabase.FindAssets("t:Scene", new[] { "Assets" }).Select(AssetDatabase.GUIDToAssetPath)
                 .Where(p => AssetDatabase.GetDependencies(p, false).Any(f => f.StartsWith(dir + "/"))).Concat(open).Distinct().Where(p => !skip.Contains(p)).ToArray();
+        }
+
+        // The storages of the open scenes' own bakes: not those of kept states and prefabs.
+        internal static AnyBakeStorage[] Stores() { return All<AnyBakeStorage>().Where(x => x.kind == AnyBakeStorage.Kind.Scene).ToArray(); }
+
+        // The settings a scene was last baked with, the defaults if it was not.
+        internal static BakeSettings SettingsOf(UnityEngine.SceneManagement.Scene scene)
+        {
+            var settings = new BakeSettings();
+            var store = Stores().Where(x => !string.IsNullOrEmpty(x.settings)).OrderBy(x => x.gameObject.scene == scene ? 0 : 1).FirstOrDefault();
+            if (store) JsonUtility.FromJsonOverwrite(store.settings, settings);
+            return settings;
+        }
+
+        // Raised after a bake, also of probes or reflections alone, when everything is saved and bound.
+        public static event Action Baked;
+
+        // Bakes scenes one after the other, each with the settings it was last baked with, and saves them:
+        //   Unity -batchmode -projectPath <project> -executeMethod AnyBake.Baker.BakeScenes [-scenes "Assets/A.unity;Assets/B.unity"]
+        // Without -scenes: the scenes of the Build Settings that were baked with AnyBake before. The editor's exit code is 1 if one failed.
+        // It needs a graphics card: do not pass -nographics.
+        public static void BakeScenes()
+        {
+            var args = Environment.GetCommandLineArgs();
+            int at = Array.IndexOf(args, "-scenes");
+            var asked = at >= 0 && at + 1 < args.Length ? args[at + 1].Split(';').Select(p => p.Trim()).Where(p => p.Length > 0).ToArray() : null;
+            bool ok = BakeScenes(asked);
+            if (Application.isBatchMode) EditorApplication.Exit(ok ? 0 : 1);
+        }
+
+        // paths: null for the scenes of the Build Settings baked before. False when one failed (the others are baked all the same).
+        public static bool BakeScenes(string[] paths)
+        {
+            bool ok = true;
+            int done = 0;
+            foreach (string path in paths ?? EditorBuildSettings.scenes.Where(x => x.enabled).Select(x => x.path).ToArray())
+            {
+                try
+                {
+                    if (!File.Exists(path)) throw new InvalidOperationException("there is no such scene");
+                    var scene = EditorSceneManager.OpenScene(path);
+                    if (paths == null && Stores().Length == 0) continue;
+                    Bake(SettingsOf(scene), false);
+                    if (!EditorSceneManager.SaveOpenScenes()) throw new InvalidOperationException("the scene could not be saved");
+                    done++;
+                    Debug.Log("AnyBake: baked " + path + ": " + LastSummary);
+                }
+                catch (Exception e) { ok = false; Debug.LogError("AnyBake: " + path + " was not baked: " + e.Message); }
+            }
+            Debug.Log("AnyBake: " + done + " scene(s) baked" + (ok ? "" : ", with errors"));
+            return ok;
+        }
+
+        // Keeps the active scene's last bake as a lighting state (see AnyBakeStorage.Show), in a folder of its own.
+        public static void KeepState(string name)
+        {
+            CheckNotPlaying();
+            var scene = EditorSceneManager.GetActiveScene();
+            name = (name ?? "").Trim();
+            if (name.Length == 0 || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) throw new InvalidOperationException("Give the state a name that can be a folder name.");
+            AnyBakeStorage.Show("", scene);
+            CheckBaked(scene);
+            var own = Stores().First(x => x.gameObject.scene == scene);
+            RemoveState(name);
+            string from = OutputFolder(scene), dir = from + "_" + name;
+            SaveProbes(own, from);
+            if (!AssetDatabase.CopyAsset(from, dir)) throw new InvalidOperationException("Could not copy the lightmaps to " + dir + ".");
+            var go = new GameObject("AnyBake State " + name);
+            go.SetActive(false);
+            UnityEngine.SceneManagement.SceneManager.MoveGameObjectToScene(go, scene);
+            var state = go.AddComponent<AnyBakeStorage>();
+            EditorUtility.CopySerialized(own, state);
+            state.kind = AnyBakeStorage.Kind.State; state.stateName = name;
+            state.lightmaps = Copies(own.lightmaps, from, dir); state.directions = Copies(own.directions, from, dir); state.shadowMasks = Copies(own.shadowMasks, from, dir);
+            state.reflectionTextures = Copies(own.reflectionTextures, from, dir); state.volumeTextures = Copies(own.volumeTextures, from, dir);
+            state.probes = Copies(new[] { own.probes }, from, dir)[0];
+            EditorSceneManager.MarkSceneDirty(scene);
+        }
+
+        // Shows a state of the active scene in the editor.
+        internal static void ShowState(string name)
+        {
+            // Writing into a probe set Unity's own bake left crashes the editor (see EnsureProbeSet).
+            if (SessionState.GetBool(UnityBakedKey, false)) throw new InvalidOperationException("Unity baked lighting in this session. Bake with AnyBake once, or restart the editor, before switching states.");
+            AnyBakeStorage.Show(name, EditorSceneManager.GetActiveScene());
+        }
+
+        // Removes a state from the active scene. Its folder goes to the system trash.
+        public static void RemoveState(string name)
+        {
+            CheckNotPlaying();
+            var scene = EditorSceneManager.GetActiveScene();
+            foreach (var s in States(scene).Where(x => x.stateName == name))
+            {
+                if (s.gameObject.activeSelf) AnyBakeStorage.Show("", scene);
+                Object.DestroyImmediate(s.gameObject);
+                EditorSceneManager.MarkSceneDirty(scene);
+            }
+            string dir = OutputFolder(scene) + "_" + name;
+            if (AssetDatabase.IsValidFolder(dir) && OtherUsers(dir, scene).Length == 0) AssetDatabase.MoveAssetToTrash(dir);
+        }
+
+        internal static AnyBakeStorage[] States(UnityEngine.SceneManagement.Scene scene)
+        {
+            return scene.GetRootGameObjects().SelectMany(g => g.GetComponentsInChildren<AnyBakeStorage>(true)).Where(x => x.kind == AnyBakeStorage.Kind.State).OrderBy(x => x.stateName).ToArray();
+        }
+
+        // The copies, in folder dir, of assets that lie in folder from; others as they are.
+        static T[] Copies<T>(T[] assets, string from, string dir) where T : Object
+        {
+            return assets.Select(a =>
+            {
+                string p = a ? AssetDatabase.GetAssetPath(a) : "";
+                return p.StartsWith(from + "/") ? AssetDatabase.LoadAssetAtPath<T>(dir + p.Substring(from.Length)) : a;
+            }).ToArray();
+        }
+
+        // The light probes as they are now, next to the lightmaps, so that states can be switched.
+        static void SaveProbes(AnyBakeStorage store, string dir)
+        {
+            var set = LightmapSettings.lightProbes;
+            if (!set || set.count == 0) { store.probes = null; return; }
+            string path = dir + "/Probes.asset";
+            var asset = AssetDatabase.LoadAssetAtPath<AnyBakeProbes>(path);
+            if (!asset) { asset = ScriptableObject.CreateInstance<AnyBakeProbes>(); AssetDatabase.CreateAsset(asset, path); }
+            asset.Set(set.bakedProbes);
+            EditorUtility.SetDirty(asset);
+            AssetDatabase.SaveAssetIfDirty(asset);
+            store.probes = asset;
+        }
+
+        // Saves the baked lighting of a prefab placed in a baked scene into the prefab, so that copies made while the game runs are lit.
+        // The lightmaps it uses are copied next to the prefab: a later bake of the scene does not touch them.
+        public static void SaveToPrefab(GameObject instance)
+        {
+            CheckNotPlaying();
+            var root = PrefabUtility.GetOutermostPrefabInstanceRoot(instance);
+            if (!root) throw new InvalidOperationException("Select a prefab placed in the scene.");
+            AnyBakeStorage.Show("", root.scene);
+            var own = Stores().FirstOrDefault(x => x.gameObject.scene == root.scene);
+            var mine = own ? Enumerable.Range(0, own.renderers.Length).Where(i => own.renderers[i] && own.renderers[i].transform.IsChildOf(root.transform)).ToArray() : new int[0];
+            if (mine.Length == 0) throw new InvalidOperationException("Nothing in '" + root.name + "' has a lightmap: bake the scene first, with its objects marked Contribute GI.");
+            string prefab = PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(root);
+            if (AssetImporter.GetAtPath(prefab) is ModelImporter) throw new InvalidOperationException("'" + root.name + "' is a model: make a prefab of it first.");
+            string dir = Path.GetDirectoryName(prefab).Replace('\\', '/') + "/" + Path.GetFileNameWithoutExtension(prefab) + "_AnyBake";
+            if (AssetDatabase.IsValidFolder(dir)) AssetDatabase.DeleteAsset(dir);
+            AssetDatabase.CreateFolder(Path.GetDirectoryName(dir).Replace('\\', '/'), Path.GetFileName(dir));
+            var used = mine.Select(i => own.indices[i]).Distinct().ToArray();
+            Func<Texture2D[], Texture2D[]> copy = maps => maps.Length == 0 ? maps : used.Select(i =>
+            {
+                string p = AssetDatabase.GetAssetPath(maps[i]), to = dir + "/" + Path.GetFileName(p);
+                AssetDatabase.CopyAsset(p, to);
+                return AssetDatabase.LoadAssetAtPath<Texture2D>(to);
+            }).ToArray();
+            var store = root.GetComponent<AnyBakeStorage>();
+            bool added = !store;
+            if (added) store = root.AddComponent<AnyBakeStorage>();
+            store.enabled = false; // here, the scene's own storage lights it
+            store.kind = AnyBakeStorage.Kind.Prefab;
+            store.lightmaps = copy(own.lightmaps); store.directions = copy(own.directions); store.shadowMasks = copy(own.shadowMasks);
+            store.renderers = mine.Select(i => own.renderers[i]).ToArray();
+            store.indices = mine.Select(i => Array.IndexOf(used, own.indices[i])).ToArray();
+            store.scaleOffsets = mine.Select(i => own.scaleOffsets[i]).ToArray();
+            var lit = Enumerable.Range(0, own.lights.Length).Where(i => own.lights[i] && own.lights[i].transform.IsChildOf(root.transform)).ToArray();
+            store.lights = lit.Select(i => own.lights[i]).ToArray(); store.lightOutputs = lit.Select(i => own.lightOutputs[i]).ToArray();
+            if (added) PrefabUtility.ApplyAddedComponent(store, prefab, InteractionMode.AutomatedAction);
+            else PrefabUtility.ApplyObjectOverride(store, prefab, InteractionMode.AutomatedAction);
+            // On in the prefab, off in this scene.
+            var asset = AssetDatabase.LoadAssetAtPath<GameObject>(prefab);
+            asset.GetComponent<AnyBakeStorage>().enabled = true;
+            PrefabUtility.SavePrefabAsset(asset);
+            store.enabled = false;
+            PrefabUtility.RecordPrefabInstancePropertyModifications(store);
+            own.Apply();
+            EditorSceneManager.MarkSceneDirty(root.scene);
         }
 
         internal static UnityEngine.SceneManagement.Scene[] OpenScenes()
@@ -1052,7 +1237,8 @@ namespace AnyBake
         {
             CheckNotPlaying();
             var scene = EditorSceneManager.GetActiveScene();
-            foreach (var store in All<AnyBakeStorage>().Where(x => x.gameObject.scene == scene))
+            AnyBakeStorage.Show("", scene);
+            foreach (var store in Stores().Where(x => x.gameObject.scene == scene))
             {
                 foreach (var r in store.renderers) if (r) { r.lightmapIndex = -1; r.lightmapScaleOffset = new Vector4(1, 1, 0, 0); }
                 foreach (var t in store.terrains) if (t) { t.lightmapIndex = -1; t.lightmapScaleOffset = new Vector4(1, 1, 0, 0); }
@@ -1061,7 +1247,7 @@ namespace AnyBake
                 Object.DestroyImmediate(store.gameObject);
             }
             LightmapSettings.lightmaps = new LightmapData[0];
-            foreach (var store in All<AnyBakeStorage>()) store.Apply(); // the other open scenes keep theirs
+            foreach (var store in Stores()) store.Apply(); // the other open scenes keep theirs
             foreach (var v in All<AnyBakeVolume>().Where(x => x.gameObject.scene == scene))
             {
                 bool on = v.enabled;
@@ -1121,12 +1307,13 @@ namespace AnyBake
             var probes = BakedReflectionProbes();
             if (probes.Length == 0 && !Hdrp) throw new InvalidOperationException("No active reflection probe of this scene has its Type set to Baked.");
             RenderReflectionProbes(probes, OutputFolder(scene));
-            foreach (var store in All<AnyBakeStorage>()) EditorSceneManager.MarkSceneDirty(store.gameObject.scene);
+            foreach (var store in Stores()) EditorSceneManager.MarkSceneDirty(store.gameObject.scene);
+            if (Baked != null) Baked();
         }
 
         static void CheckBaked(UnityEngine.SceneManagement.Scene scene)
         {
-            if (!All<AnyBakeStorage>().Any(x => x.gameObject.scene == scene) || !AssetDatabase.IsValidFolder(OutputFolder(scene))) throw new InvalidOperationException("Bake the whole scene once first.");
+            if (!Stores().Any(x => x.gameObject.scene == scene) || !AssetDatabase.IsValidFolder(OutputFolder(scene))) throw new InvalidOperationException("Bake the whole scene once first.");
         }
 
         static ReflectionProbe[] BakedReflectionProbes()
@@ -1146,7 +1333,7 @@ namespace AnyBake
                 string path = outDir + "/ReflectionProbe-" + i + ".exr";
                 if (Lightmapping.BakeReflectionProbe(reflection[i], path)) reflectionTex[i] = AssetDatabase.LoadAssetAtPath<Texture>(path);
             }
-            foreach (var store in All<AnyBakeStorage>())
+            foreach (var store in Stores())
             {
                 var own = Enumerable.Range(0, reflection.Length).Where(i => reflection[i].gameObject.scene == store.gameObject.scene).ToArray();
                 store.reflectionProbes = own.Select(i => reflection[i]).ToArray();
@@ -1161,6 +1348,7 @@ namespace AnyBake
             var scene = EditorSceneManager.GetActiveScene();
             CheckNotPlaying();
             if (string.IsNullOrEmpty(scene.path)) throw new InvalidOperationException("Save the scene before baking.");
+            if (!probesOnly) foreach (var sc in OpenScenes()) AnyBakeStorage.Show("", sc); // a state on show is not what gets baked over
             if (!lightmaps) CheckBaked(scene);
             if (!probesOnly)
             {
@@ -2292,18 +2480,20 @@ namespace AnyBake
             if (!lightmaps)
             {
                 // The probes store Shadowmask lights by number, and this bake numbered them anew.
-                foreach (var store in All<AnyBakeStorage>())
+                foreach (var store in Stores())
                 {
                     for (int i = 0; i < store.lights.Length; i++)
                     {
                         int at = bakedLights.IndexOf(store.lights[i]);
                         store.lightOutputs[i].w = at >= 0 ? outputs[at].probeOcclusionLightIndex : -1;
                     }
+                    if (States(store.gameObject.scene).Length > 0) SaveProbes(store, OutputFolder(scene));
                     store.Apply();
                     EditorSceneManager.MarkSceneDirty(store.gameObject.scene);
                 }
                 LastSummary = string.Format("{0} light probes in {1:0.0}s, lightmaps kept ({2})", probeCount + voxels, clock.Elapsed.TotalSeconds, LastBackend);
                 Debug.Log("AnyBake: " + LastSummary);
+                if (Baked != null) Baked();
                 return null;
             }
             // A smaller bake than the last one leaves its extra lightmaps and reflection probe textures behind: remove them
@@ -2363,11 +2553,13 @@ namespace AnyBake
                 dirMaps[i] = ImportTexture(path, imp => { imp.textureType = TextureImporterType.DirectionalLightmap; imp.wrapMode = TextureWrapMode.Clamp; });
             }
 
+            // Prefabs that bring their own lighting get this bake's here.
+            foreach (var p in All<AnyBakeStorage>()) if (p.kind == AnyBakeStorage.Kind.Prefab && p.enabled) { p.enabled = false; PrefabUtility.RecordPrefabInstancePropertyModifications(p); }
             // One storage per open scene, since a scene cannot keep references to another's objects. They share the lightmaps.
             var bound = new HashSet<Component>(receivers.Select(r => r.owner));
             // Renderers left without a lightmap must not keep an index from an earlier bake: it would point at one of these lightmaps.
             foreach (var src in sources) if (!bound.Contains(src.owner) && src.owner is Renderer) ((Renderer)src.owner).lightmapIndex = -1;
-            foreach (var old in All<AnyBakeStorage>())
+            foreach (var old in Stores())
             {
                 foreach (var r in old.renderers) if (r && !bound.Contains(r)) r.lightmapIndex = -1;
                 foreach (var t in old.terrains) if (t && !bound.Contains(t)) t.lightmapIndex = -1;
@@ -2375,11 +2567,11 @@ namespace AnyBake
             }
             foreach (var l in All<Light>()) if (l.bakingOutput.isBaked && !bakedLights.Contains(l)) Unbake(l); // baked last time, realtime now
             var bakedScenes = receivers.Select(r => r.owner.gameObject.scene).Concat(bakedLights.Select(l => l.gameObject.scene)).Concat(reflection.Select(p => p.gameObject.scene)).Concat(new[] { scene }).Distinct().ToArray();
-            foreach (var old in All<AnyBakeStorage>()) if (!bakedScenes.Contains(old.gameObject.scene)) { EditorSceneManager.MarkSceneDirty(old.gameObject.scene); Object.DestroyImmediate(old.gameObject); }
+            foreach (var old in Stores()) if (!bakedScenes.Contains(old.gameObject.scene)) { EditorSceneManager.MarkSceneDirty(old.gameObject.scene); Object.DestroyImmediate(old.gameObject); }
             LightmapSettings.lightmaps = new LightmapData[0]; // the bake covers every loaded scene: drop the lightmaps of earlier bakes
             foreach (var sc in bakedScenes)
             {
-                var store = All<AnyBakeStorage>().FirstOrDefault(x => x.gameObject.scene == sc);
+                var store = Stores().FirstOrDefault(x => x.gameObject.scene == sc);
                 if (!store)
                 {
                     var go = new GameObject("AnyBake Storage");
@@ -2402,6 +2594,9 @@ namespace AnyBake
                 store.lights = own.Select(i => bakedLights[i]).ToArray();
                 store.lightOutputs = own.Select(i => outputs[i]).Select(o => new Vector4((int)o.lightmapBakeType, (int)o.mixedLightingMode, o.occlusionMaskChannel, o.probeOcclusionLightIndex)).ToArray();
                 store.settings = JsonUtility.ToJson(s);
+                store.volumes = volumes.Where(v => v.gameObject.scene == sc).ToArray();
+                store.volumeTextures = store.volumes.SelectMany(v => new[] { v.bakedTexture0, v.bakedTexture1, v.bakedTexture2 }).ToArray();
+                if (States(sc).Length > 0) SaveProbes(store, outDir);
                 store.Apply();
                 EditorSceneManager.MarkSceneDirty(sc);
             }
@@ -2413,6 +2608,14 @@ namespace AnyBake
                 atlasCount, sizeText, probeCount + voxels, clock.Elapsed.TotalSeconds, LastBackend, LastDenoiser);
             Debug.Log(string.Format("AnyBake: {0} triangles ({11} alpha cutout), {1} renderers, {2} lightmap(s) of {3}, {10} light probes ({12} inside geometry, filled from neighbours), {4} samples, {5} bounces in {6:0.00}s on {7} ({8}, denoiser: {9})",
                 triCount, receivers.Count, atlasCount, sizeText, s.samples, s.bounces, clock.Elapsed.TotalSeconds, SystemInfo.graphicsDeviceName, LastBackend, LastDenoiser, probeCount, triCount - cutStart, buriedProbes));
+            if (atlasCount > 0)
+            {
+                double area = sizes.Sum(n => (double)n * n), used = receivers.Sum(r => (double)(r.w + 4) * (r.h + 4));
+                Debug.Log(string.Format("AnyBake: the lightmaps take {0:0.0} MB in {1} builds, {2:0}% of their surface is used. Biggest: {3}. Lower Scale In Lightmap on what matters least to save memory.",
+                    maps.Concat(dirMaps).Concat(masks).Sum(t => TextureBytes(t)) / 1048576, EditorUserBuildSettings.activeBuildTarget, 100 * used / area,
+                    string.Join(", ", receivers.OrderByDescending(r => (r.w + 4) * (r.h + 4)).Take(5).Select(r => string.Format("{0} {1:0.0}%", r.owner.name, 100 * (r.w + 4) * (double)(r.h + 4) / area)).ToArray())));
+            }
+            if (Baked != null) Baked();
             return raw;
         }
 
