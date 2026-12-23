@@ -935,6 +935,15 @@ namespace AnyBake
                     light.transform.rotation = turn;
                 }
 
+                // Light probes placed along the scenery: some near the open floor, none inside the cube or under the floor.
+                {
+                    float apart = 1;
+                    var places = Baker.ProbePlaces(ref apart, 4000);
+                    var inCube = cube.GetComponent<Renderer>().bounds; inCube.Expand(-0.02f);
+                    Check(places.Length > 50 && places.Length <= 4000 && places.Any(p => (p - new Vector3(-3, p.y, -2)).magnitude < 1 && p.y > 0 && p.y < 1.5f) && !places.Any(p => inCube.Contains(p)) && !places.Any(p => p.y < 0 && Mathf.Abs(p.x) < 3 && Mathf.Abs(p.z) < 3),
+                        "light probes are placed along surfaces, not inside them (" + places.Length + ", " + apart + " m apart)");
+                }
+
                 // Two open scenes baked at once: each keeps its own objects in its own storage.
                 {
                     var second = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);

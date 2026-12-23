@@ -404,6 +404,25 @@ namespace AnyBake
                 "\n\nTo bake them together, open them too first.", "Bake", "Cancel");
         }
 
+        // Light probes along everything that is baked, 2 m apart or more so that there are at most 8000.
+        [MenuItem("GameObject/Light/AnyBake Light Probes", false, 20)]
+        static void CreateProbes(MenuCommand command)
+        {
+            if (command.context && command.context != Selection.objects.FirstOrDefault()) return; // once, as below
+            try
+            {
+                float spacing = 2;
+                var places = Baker.ProbePlaces(ref spacing, 8000);
+                var go = new GameObject("AnyBake Light Probes");
+                go.AddComponent<LightProbeGroup>().probePositions = places;
+                Undo.RegisterCreatedObjectUndo(go, "Create AnyBake Light Probes");
+                Selection.activeObject = go;
+                Debug.Log(string.Format("AnyBake: {0} light probes placed, {1:0.0} m apart. Bake to light them.", places.Length, spacing), go);
+            }
+            catch (InvalidOperationException e) { EditorUtility.DisplayDialog("AnyBake", e.Message, "OK"); }
+            catch (OperationCanceledException e) { Debug.Log(e.Message); }
+        }
+
         // A global volume around everything that is baked, one voxel per 2 m (raised so no side exceeds 64 voxels).
         [MenuItem("GameObject/Light/AnyBake Volume", false, 20)]
         static void CreateVolume(MenuCommand command)

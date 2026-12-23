@@ -112,6 +112,8 @@ global one), the way Bakery's shaders do:
 - Light cookies, on every kind of light the render pipeline passes them for, with its size and offset: mostly within 0.5%
   of Unity's bake, area lights within 5%. They follow the project's baked cookies editor setting.
 - Cast Shadows and Receive Shadows of renderers, and Cast Shadows of terrains, count as in Unity's bake.
+- *GameObject > Light > AnyBake Light Probes* places light probes along everything that is baked, 2 m apart (more in big scenes, for at
+  most 8000), and none inside walls or under floors. Edit the group afterwards as any other.
 - Light probes (L2 spherical harmonics, direct + bounced light + sky), traced on the GPU with the lightmaps. Remove
   Ringing (on by default on probe groups) softens them as Unity's bake does.
 - Adaptive Probe Volumes (Unity 6, URP and HDRP 17.0.4 or newer): Unity places the probes, AnyBake lights them and Unity's own

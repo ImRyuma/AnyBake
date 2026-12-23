@@ -844,6 +844,58 @@ namespace AnyBake
             return rt;
         }
 
+        // Places for light probes along everything that is baked: the corners of the cells of a grid that surfaces pass through, but those
+        // inside geometry. spacing (meters) grows until there are at most max.
+        public static Vector3[] ProbePlaces(ref float spacing, int max)
+        {
+            var tris = new List<Vector3>();
+            foreach (var mr in All<MeshRenderer>())
+            {
+                var mf = mr.GetComponent<MeshFilter>();
+                if (!mr.enabled || !mf || !mf.sharedMesh || !GameObjectUtility.AreStaticEditorFlagsSet(mr.gameObject, StaticEditorFlags.ContributeGI)) continue;
+                var v = mf.sharedMesh.vertices; var l2w = mr.localToWorldMatrix;
+                foreach (int i in Triangles(mf.sharedMesh, -1)) tris.Add(l2w.MultiplyPoint3x4(v[i]));
+            }
+            foreach (var t in All<Terrain>())
+            {
+                if (!t.enabled || !t.terrainData || !GameObjectUtility.AreStaticEditorFlagsSet(t.gameObject, StaticEditorFlags.ContributeGI)) continue;
+                Texture2D albedo; var mesh = TerrainMesh(t, out albedo);
+                var v = mesh.vertices; foreach (int i in mesh.triangles) tris.Add(v[i]);
+                Object.DestroyImmediate(mesh); Object.DestroyImmediate(albedo);
+            }
+            if (tris.Count == 0) throw new InvalidOperationException("Nothing to place light probes around: mark the scenery Contribute GI.");
+            Vector3 lo = tris[0], hi = tris[0];
+            foreach (var p in tris) { lo = Vector3.Min(lo, p); hi = Vector3.Max(hi, p); }
+            for (;; spacing *= 1.25f)
+            {
+                var cells = new HashSet<Vector3Int>();
+                // Half a cell under the lowest and past the outermost surface, so that floors get probes above them.
+                Vector3 origin = lo - Vector3.one * spacing * 0.5f;
+                bool many = false;
+                for (int t = 0; t < tris.Count && !many; t += 3)
+                {
+                    // Points on the triangle closer than half a cell find every cell it passes through, but corners it only clips.
+                    Vector3 a = tris[t], e = tris[t + 1] - a, f = tris[t + 2] - a;
+                    int n = Mathf.Max(1, Mathf.CeilToInt(Mathf.Max(e.magnitude, f.magnitude, (e - f).magnitude) / (spacing * 0.5f)));
+                    for (int i = 0; i <= n && !many; i++)
+                    {
+                        for (int j = 0; j <= n - i; j++) cells.Add(Vector3Int.FloorToInt((a + e * ((float)i / n) + f * ((float)j / n) - origin) / spacing));
+                        many = cells.Count > max * 2;
+                    }
+                }
+                if (many) continue;
+                var corners = new HashSet<Vector3Int>();
+                foreach (var c in cells) for (int k = 0; k < 8; k++) corners.Add(c + new Vector3Int(k & 1, k >> 1 & 1, k >> 2));
+                float step = spacing;
+                var places = corners.Select(c => origin + (Vector3)c * step).ToArray();
+                // Of its rays, a probe inside geometry sees back faces. One under the floor, or outside a closed level, does too.
+                SphericalHarmonicsL2[] direct; float[] validity;
+                BakeProbesAt(new BakeSettings { bounces = 0, probeDirections = 32, probeSamples = 2, atlasSize = 1024 }, places, out direct, out validity);
+                places = places.Where((p, i) => validity[i] <= 0.25f).ToArray();
+                if (places.Length <= max) return places;
+            }
+        }
+
         // Unity has no API to create the set of light probes a scene uses; only its own bake does. When the scene has probe
         // groups but no such set yet, run that bake once at its cheapest settings (only to place the probes), then fill it.
         // A set whose probes no longer match the probe groups (probes moved, added or removed since) is placed again.
