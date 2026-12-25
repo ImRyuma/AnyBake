@@ -89,10 +89,14 @@ namespace AnyBake
                     while (todo.Count > 0)
                     {
                         int i = todo.Pop();
-                        if (tree[i].count > 0) { held += tree[i].count; continue; }
-                        for (int k = 0; k < 2; k++) { depth[tree[i].leftFirst + k] = depth[i] + 1; todo.Push(tree[i].leftFirst + k); }
+                        for (int k = 0; k < 4; k++)
+                        {
+                            int child = tree[i].child[k];
+                            if (child < 0) held += (~child & 3) + 1;
+                            else if (child > 0) { depth[child] = depth[i] + 1; todo.Push(child); }
+                        }
                     }
-                    Check(depth.Max() <= 48 && held == soup.Count / 3 && slots.Distinct().Count() == held, "the triangle tree fits the path tracer's stack and holds every triangle (" + depth.Max() + " levels, " + held + " triangles)");
+                    Check((depth.Max() + 1) * 3 <= 64 && held == soup.Count / 3 && slots.Distinct().Count() == held, "the triangle tree fits the path tracer's stack and holds every triangle (" + depth.Max() + " levels of 4, " + held + " triangles)");
                 }
                 {
                     float android = Baker.EncodingLimit(BuildTarget.Android);

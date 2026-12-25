@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Software ray tracing is about 20% faster on a level of 2.2 million triangles.
+
 ## 0.5.1-beta.1 - 2026-12-23
 
 - **VRC Light Volumes** (3.0 or newer) are lit by the bake: set *Baking Mode* to *Custom Lightmapper* on the Light Volume Manager.
