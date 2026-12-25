@@ -225,13 +225,19 @@ int HitOnce(float3 o, float3 d, inout float t, int any, uint cut, out float2 bar
 #endif
 int Hit(float3 o, float3 d, inout float t, int any, out float2 bary)
 {
-    int h = HitOnce(o, d, t, any, CutRay(any), bary);
-    // Looking for the nearest hit, the ray also tried glass behind it: once more, up to the hit only.
-    [branch] if (_Glass > 0 && h >= 0 && (!any || any == SOLID_RAY))
+    // Looking for the nearest hit, the ray also tries glass behind it: once more then, up to the hit only. A loop, since each HitOnce
+    // written here is compiled a dozen times over.
+    int h = -1;
+    bary = 0;
+    float reach = t;
+    [loop] for (int turn = 0; turn < 2; turn++)
     {
-        float before = t * 0.99999;
-        float2 unused;
-        HitOnce(o, d, before, true, CutRay(any), unused);
+        float2 at;
+        int found = HitOnce(o, d, reach, turn > 0 ? 1 : any, CutRay(any), at);
+        if (turn > 0) break;
+        h = found; bary = at; t = reach;
+        if (_Glass == 0 || h < 0 || any && any != SOLID_RAY) break;
+        reach = t * 0.99999;
     }
     return h;
 }
