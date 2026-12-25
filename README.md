@@ -13,7 +13,7 @@ It runs on NVIDIA, AMD and Intel GPUs. No CUDA, no OptiX, no native plugin. Two 
 The backend is picked automatically and printed in the bake log. To get the hardware backend, set DX12 as the
 first graphics API in *Project Settings > Player > Other Settings* (or start the editor with `-force-d3d12`).
 
-Status: **beta** (0.5.1-beta.1). It bakes real scenes and matches Unity's own baker closely (see *Self-test* below), but
+Status: **beta** (0.6.0-beta.1). It bakes real scenes and matches Unity's own baker closely (see *Self-test* below), but
 expect rough edges: back up your scene before baking, and please report problems in the issues.
 
 ## Install
@@ -21,7 +21,7 @@ expect rough edges: back up your scene before baking, and please report problems
 Unity 2021.3 or newer (tested: 2021.3, 2022.3, 6000.0). In *Window > Package Manager > + > Add package from git URL*, enter:
 
 ```
-https://github.com/ImRyuma/AnyBake.git#v0.5.1-beta.1
+https://github.com/ImRyuma/AnyBake.git#v0.6.0-beta.1
 ```
 
 **VRChat Creator Companion:** press *Add to VCC* on the [listing page](https://imryuma.github.io/vpm-listing/), then turn on

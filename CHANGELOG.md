@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0-beta.1 - 2026-12-25
 
 - **Switch from Bakery**: one button takes over a scene set up for Bakery, with its lights, sky, glowing meshes, volumes, settings and materials. The lights
   keep their brightness, falloff and shadow softness (within 3% of Bakery's own bakes in most cases).
@@ -11,6 +11,7 @@
 - **Hundreds of lamps** bake faster: a room with 1200 lamps takes about a quarter of the time, for the same light.
 - Less grain in the light of area lights, and in their soft shadows.
 - Fixed: the bounced color of a material was wrong when its shader's Meta pass has no name. It is now found by its tag, as in Unity.
+- The first bake with software ray tracing after this update compiles its shader for longer: about a minute and a half on a fast laptop, once.
 
 ## 0.5.1-beta.1 - 2026-12-23
 
