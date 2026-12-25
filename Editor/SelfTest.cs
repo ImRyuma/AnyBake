@@ -414,6 +414,7 @@ namespace AnyBake
                         var paneMat = new Material(stained); paneMat.SetTexture("_TransparencyLM", color);
                         pane.GetComponent<MeshRenderer>().sharedMaterial = paneMat; pane.GetComponent<MeshRenderer>().receiveGI = ReceiveGI.LightProbes;
                         GameObjectUtility.SetStaticEditorFlags(pane, StaticEditorFlags.ContributeGI);
+                        Check(Baker.MetaPass(paneMat) == 0, "a META pass without a name is found by its tag");
                         var set = new BakeSettings { texelsPerUnit = 10, atlasSize = 256, samples = 256, bounces = 0, hardwareRT = hw };
                         var stainedRaw = Baker.Bake(set);
                         Color sun = Color.clear;
@@ -603,7 +604,15 @@ namespace AnyBake
                         Light one = lampAt(new Vector3(-0.8f, 0.5f, 0.3f), LightType.Point), two = lampAt(new Vector3(0.7f, -0.2f, -1), LightType.Spot);
                         two.enabled = false; float first = glow(4); two.enabled = true; one.enabled = false; float other = glow(4); one.enabled = true; float both = glow(4);
                         Check(first > 0.01f && other > 0.01f && Mathf.Abs(both - first - other) < 0.01f * both, "two lamps give the sum of each alone (" + first + " + " + other + " = " + both + ")");
-                        UnityEngine.Object.DestroyImmediate(one.gameObject); UnityEngine.Object.DestroyImmediate(two.gameObject); UnityEngine.Object.DestroyImmediate(room);
+                        UnityEngine.Object.DestroyImmediate(one.gameObject); UnityEngine.Object.DestroyImmediate(two.gameObject);
+                        // 160 lamps, where only some are looked at for each point: as much light as 10 bakes of 16, where all are.
+                        var spots = new System.Random(3); Func<float, float> off = m => ((float)spots.NextDouble() * 2 - 1) * m;
+                        var lamps = Enumerable.Range(0, 160).Select(i => { var l = lampAt(new Vector3(off(1), off(1), off(1)), i % 3 == 0 ? LightType.Spot : LightType.Point); l.intensity *= 0.01f + 0.1f * (i % 7); l.transform.eulerAngles = new Vector3(off(180), off(180), 0); return l; }).ToArray();
+                        float crowd = glow(2), parts = 0;
+                        for (int g = 0; g < 10; g++) { for (int i = 0; i < 160; i++) lamps[i].enabled = i % 10 == g; parts += glow(2); }
+                        Check(parts > 0.01f && Mathf.Abs(crowd / parts - 1) < 0.015f, "160 lamps give the sum of 10 groups of 16 (" + crowd + ", " + parts + ")");
+                        foreach (var l in lamps) UnityEngine.Object.DestroyImmediate(l.gameObject);
+                        UnityEngine.Object.DestroyImmediate(room);
                     }
 
                     // Three kilometers from the origin, a panel 2 cm in front of a surface hides what is behind it, and no darkness leaks out past its edge.
