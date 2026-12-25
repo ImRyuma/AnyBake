@@ -76,8 +76,9 @@ Open the scene and press **Switch from Bakery** in the window (or **Bake**, whic
 - Bakery's direct, point, cone, cookie and area lights become Unity lights that give the same light. Its Sky Light and Light Meshes are read as they are.
 - Its settings are copied: texels per unit, bounces, samples, lightmap size, directional mode, denoising, seams, ambient occlusion.
 - Its volumes become AnyBake Volumes, which the same shaders read.
-- Materials set to SH or RNM are set to MonoSH, the format of the three that AnyBake bakes: Bakery's own shaders, Mochie, Poiyomi, Filamented, z3y. Only
-  Bakery's and Mochie's were tried. A Poiyomi material that is locked has to be unlocked first.
+- SH, RNM and MonoSH scenes stay in their format, and their materials are left as they are. In a VRChat world, SH and RNM become MonoSH, on the materials
+  too (Bakery's own shaders, Mochie, Poiyomi, Filamented, z3y; only Bakery's and Mochie's were tried), since VRChat removes the script that binds
+  them. A Poiyomi material that is locked has to be unlocked first.
 
 What has no equivalent is listed at the end: IES files, light bitmasks, lightmap groups, volumes that turn. The scene as it was is kept in a copy named
 `(Bakery)`, and Bakery's components stay in the scene, switched off. From scripts: `BakeryImport.Switch(settings, notes)`.
@@ -194,6 +195,10 @@ global one), the way Bakery's shaders do:
   Direction** is Unity's format, for any shader. **MonoSH** (L1 spherical harmonics, monochrome direction) is Bakery's format, for
   shaders that read it: turn it on in the material (Bakery Standard: *Enable MonoSH*, Mochie Standard: *Bakery Mode* MONOSH, VRChat
   Standard Lite: *Lightmap Type* MonoSH). Shaders without it still show these lightmaps, through Unity's own decoding.
+- **SH** and **RNM**, Bakery's other two formats, with 3 and 2 more textures per lightmap. SH is MonoSH with a direction for each color: the best one where lights of
+  different colors meet. RNM is older, for shaders that read nothing else. The maps are within 0.015 of Bakery's for lamps and the sun, SH also for
+  skies (RNM: 0.07). Turn SH or RNM on in every material: others look wrong with these lightmaps, and the bake says how many there are. The
+  `AnyBake Storage` binds the maps to each renderer (`_RNM0`, `_RNM1`, `_RNM2`, `bakeryLightmapMode`), so they do not work in VRChat worlds.
 - Seam fixing: along every UV seam, the lightmap read through one chart must match the read through the other, the
   way the GPU filters it. Solved by least squares over all the texels those reads touch, so texels move only as much
   as the seams need; the self-test seam goes from 0.375 to 0.013. Skipped where the texels are not on the seam's own
@@ -242,7 +247,7 @@ global one), the way Bakery's shaders do:
 
 Each one is marked with a `shortcut:` comment in the code.
 
-- MonoSH is the only spherical harmonics lightmap format (no color directions, no RNM), and baked highlights need a shader that reads it (see above). Light cookies: as Unity's bake, their alpha, or their color without an alpha
+- Baked highlights need a shader that reads it (see above). Light cookies: as Unity's bake, their alpha, or their color without an alpha
   channel; the sun's is not baked in HDRP 17.
 - Light probes: Unity has no API to create a scene's probe set, so the first bake of a scene without one runs Unity's own
   bake once at its cheapest settings to place the probes (10 - 35 s on the level below), and again whenever probes were

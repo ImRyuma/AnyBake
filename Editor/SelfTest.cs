@@ -532,6 +532,38 @@ namespace AnyBake
                     baked = new Vector3(dc.r, dc.g, dc.b) * 2 - Vector3.one;
                     float l0 = at(sh, -3, -2), readByUnity = l0 * (baked.y * 0.5f + 0.5f) / dc.a;
                     Check(Mathf.Abs(l0 - 0.25f) < 0.01f && (baked - toSun).magnitude < 0.03f && Mathf.Abs(readByUnity - 0.62f) < 0.03f, "MonoSH holds the sun's average light and direction (" + l0 + ", " + baked + ", as Unity reads it " + readByUnity + ")");
+                    // SH: the same average light, and the sun's direction in each color. RNM: the share of the sun's light on the floor that the first of the three
+                    // directions takes, which leans along the tangent. Both reach the shaders through the renderer.
+                    var bound = new MaterialPropertyBlock();
+                    Func<string> boundMaps = () =>
+                    {
+                        floor.GetComponent<MeshRenderer>().GetPropertyBlock(bound);
+                        return bound.GetFloat("bakeryLightmapMode") + string.Join("", Enumerable.Range(0, 3).Select(i => bound.GetTexture("_RNM" + i)).Select(t => t ? " " + t.name : " none").ToArray());
+                    };
+                    s.Format = 3;
+                    sh = Baker.Bake(s);
+                    var axis = new Vector3();
+                    float gray = 0;
+                    for (int i = 0; i < 3; i++)
+                    {
+                        dirMap.LoadImage(File.ReadAllBytes("Assets/AnyBakeTest/Test_AnyBake/Lightmap-0_L1" + "xyz"[i] + ".png"));
+                        dc = dirMap.GetPixelBilinear((-3 / 10f + 0.5f) * so.x + so.z, (-2 / 10f + 0.5f) * so.y + so.w);
+                        axis[i] = dc.g * 2 - 1; gray = Mathf.Max(gray, Mathf.Abs(dc.r - dc.b));
+                    }
+                    l0 = at(sh, -3, -2);
+                    string names = boundMaps();
+                    Check(Mathf.Abs(l0 - 0.25f) < 0.01f && (axis - toSun).magnitude < 0.03f && gray < 0.01f && names == "3 Lightmap-0_L1x Lightmap-0_L1y Lightmap-0_L1z", "SH holds the sun's average light and direction (" + l0 + ", " + axis + "), bound: " + names);
+                    s.Format = 4;
+                    var rnm = Baker.Bake(s);
+                    names = boundMaps();
+                    Vector3 along = Vector3.Cross(floor.transform.up, Vector3.forward); // this mesh has no tangents: Unity's terrain shaders make this one
+                    Vector3 across = -Vector3.Cross(floor.transform.up, along);
+                    Func<float, float, float> look = (x, y) => Mathf.Max(0, Vector3.Dot(along * x + across * y + floor.transform.up * 0.5774f, toSun));
+                    float wanted = look(0.8165f, 0) * toSun.y / (0.5774f * (look(0.8165f, 0) + look(-0.4082f, 0.7071f) + look(-0.4082f, -0.7071f))), rnm0 = at(rnm, -3, -2);
+                    Check(Mathf.Abs(rnm0 - wanted) < 0.02f && names == "2 Lightmap-0 Lightmap-0_RNM1 Lightmap-0_RNM2" && !File.Exists("Assets/AnyBakeTest/Test_AnyBake/Lightmap-0_L1x.png"), "RNM holds the sun along its first direction (" + rnm0 + " for " + wanted + "), bound: " + names);
+                    s.Format = 0;
+                    Baker.Bake(s);
+                    Check(boundMaps().StartsWith("0"), "a plain bake turns SH and RNM off on the renderers");
                     // The floor takes the 45 degree sun with its cosine (0.71), so does what it bounces up to the probe: about 0.6
                     // (0.85 when the cosine at the floor was left out).
                     if (legacyProbes) Check(probeWith > 0.5f && probeWith < 0.7f && probe(Vector3.down) < 0.15f, "light probe gets the floor's bounced light from below (" + probe(Vector3.down) + " -> " + probeWith + ")");
@@ -991,6 +1023,32 @@ namespace AnyBake
                     bool stays = LightmapSettings.lightmaps.Length == withTwo && LightmapSettings.lightmaps[copyR.lightmapIndex].lightmapColor;
                     UnityEngine.Object.DestroyImmediate(copy);
                     Check(own && lit && withTwo == 2 && stays && LightmapSettings.lightmaps.Length == 1, "a prefab takes its lighting along (" + own + ", " + lit + ", " + withTwo + ", " + stays + ", " + LightmapSettings.lightmaps.Length + ")");
+                    // The same with the extra maps of SH and RNM: an object baked alone, a state, a prefab.
+                    foreach (int format in new[] { 3, 4 })
+                    {
+                        int formatWas = bs.Format;
+                        bs.Format = format;
+                        Baker.Bake(bs); Baker.KeepState("Maps");
+                        string folder = Baker.OutputFolder(scene), extra = folder + "/Lightmap-0" + (format == 3 ? "_L1y.png" : "_RNM2.exr"), slot = format == 3 ? "_RNM1" : "_RNM2";
+                        var tileOf = tile.GetComponent<MeshRenderer>(); var was = File.ReadAllBytes(extra);
+                        Func<Renderer, string> where = r => { var b = new MaterialPropertyBlock(); r.GetPropertyBlock(b); var t = b.GetTexture(slot); return b.GetFloat("bakeryLightmapMode") + " " + (t ? AssetDatabase.GetAssetPath(t) : "none"); };
+                        Quaternion turned = light.transform.rotation; light.transform.rotation = Quaternion.Euler(30, 30, 0);
+                        Baker.BakeSelected(bs, new[] { kit });
+                        light.transform.rotation = turned;
+                        bool redone = !was.SequenceEqual(File.ReadAllBytes(extra));
+                        AnyBakeStorage.Show("Maps"); string inState = where(tileOf);
+                        AnyBakeStorage.Show(""); string inScene = where(tileOf);
+                        Baker.SaveToPrefab(kit);
+                        var made = (GameObject)UnityEngine.Object.Instantiate(AssetDatabase.LoadAssetAtPath<GameObject>("Assets/AnyBakeTest/Kit.prefab"));
+                        string inPrefab = where(made.GetComponentInChildren<MeshRenderer>()), file = "/" + Path.GetFileName(extra);
+                        UnityEngine.Object.DestroyImmediate(made);
+                        Baker.RemoveState("Maps");
+                        int mode = format == 3 ? 3 : 2;
+                        Check(redone && inState == mode + " " + folder + "_Maps" + file && inScene == mode + " " + extra && inPrefab == mode + " Assets/AnyBakeTest/Kit_AnyBake" + file,
+                            (format == 3 ? "SH" : "RNM") + " maps follow objects baked alone, states and prefabs (" + redone + ", " + inState + ", " + inScene + ", " + inPrefab + ")");
+                        bs.Format = formatWas;
+                    }
+                    Baker.Bake(bs);
                     UnityEngine.Object.DestroyImmediate(kit);
                     Baker.RemoveState("Day");
                     Check(Baker.States(scene).Length == 0 && !AssetDatabase.IsValidFolder(Baker.OutputFolder(scene) + "_Day"), "a lighting state is removed with its folder");

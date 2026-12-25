@@ -35,8 +35,10 @@ float4 _LightGrid; // x: 1 / cell size (0: no grid), y: table size - 1
 StructuredBuffer<float2> _Emit; // emissive triangles: (triangle, running sum of their chance to be picked)
 int _EmitCount;
 Texture2D<float4> _Pos, _Nrm;
+Texture2D<float4> _Tan; // RNM only: the mesh's tangent, w: which side the bitangent is on
 RWTexture2D<float4> _Accum, _Direct; // bounced light (sum, sample count); light straight from the lamps (sum, back-face hits)
 RWTexture2D<float4> _DirAcc;         // directions light arrives from, weighted by brightness (sum, total weight)
+RWTexture2DArray<float4> _Axes;      // SH and RNM: the light once per axis, times how much it comes along it (rgb, 3 slices); alpha: all of the light, r, g, b
 RWTexture2D<float4> _Mask;           // shadowmask: how much of each mixed light's channel reaches the texel (sum)
 RWTexture2D<float4> _Occ;            // ambient occlusion: rays blocked within _AO.x (sum in r)
 float4 _AO;                          // x: ambient occlusion max distance, 0: off
@@ -55,7 +57,7 @@ float4 _SkyTop, _SkyMid, _SkyBot; // gradient sky; _SkyTop.a = the skybox's Inte
 int _UseSkyCube;
 StructuredBuffer<float> _SkyCdf; // running sum of the chance to aim at each texel of the sky cube (its light), face after face
 int _SkyRes;                     // texels along the side of a face, 0: the sky is even enough to be found by bounce rays alone
-float4 _GI; // x: indirect intensity, y: 1 / albedo boost (Unity's Lighting settings of the same names), z: samples per direct light sample, w: 1 = MonoSH
+float4 _GI; // x: indirect intensity, y: 1 / albedo boost (Unity's Lighting settings of the same names), z: samples per direct light sample, w: 1 = MonoSH, 2 = SH, 3 = RNM
 
 #define MISS 1e30
 
@@ -108,11 +110,30 @@ float3 CosDir(float3 n, float3 onSphere)
     return dot(v, v) < 1e-8 ? n : normalize(v);
 }
 
-// How much light arriving at an angle of this cosine counts in a lightmap texel. MonoSH lightmaps hold the average light instead,
+float Lum(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
+// Where a texel's light comes from. mean: as in _DirAcc; x, y, z, all: as in _Axes.
+struct From { float4 mean; float3 x, y, z, all; };
+static float3x3 gRnm; // the three directions RNM lightmaps look in (Half-Life 2's basis), in world space
+void Came(inout From f, float3 light, float3 L)
+{
+    f.mean += float4(L, 1) * Lum(light);
+    if (_GI.w < 2) return;
+    float3 w = L;
+    if (_GI.w > 2)
+    {
+        // RNM: the light's cosine to each direction, scaled so that a flat surface, which reads all three alike, gets the light it should
+        // (as Bakery's: within 0.015 of its maps for lamps, 0.07 for skies). The surface's own cosine over TexelCos puts back what that took off.
+        w = max(0, mul(gRnm, L));
+        w *= max(4 * dot(gRnm[0] + gRnm[1] + gRnm[2], L) * 0.57735027, 1) / max(0.57735027 * (w.x + w.y + w.z), 1e-6);
+    }
+    f.x += light * w.x; f.y += light * w.y; f.z += light * w.z; f.all += light;
+}
+
+// How much light arriving at an angle of this cosine counts in a lightmap texel. MonoSH, SH and RNM lightmaps hold the average light instead,
 // from whatever direction (a quarter of it: L0), as Bakery's do; its cap makes it fade out at grazing angles rather than stop.
 float TexelCos(float c) { return _GI.w > 0 ? min(c, 0.25) : c; }
 
-// Direction of a texel's first ray, spread over the hemisphere like the light it looks for: by the cosine, or evenly for MonoSH.
+// Direction of a texel's first ray, spread over the hemisphere like the light it looks for: by the cosine, or evenly for MonoSH, SH and RNM.
 float3 FirstDir(float3 n, uint i, uint seed)
 {
     float3 s = Sphere(Sobol(i, seed));
@@ -275,7 +296,6 @@ float3 TexelStep(uint2 id, int2 d, float r, float3 P, float3 N)
 }
 
 // Lightmap-space lighting: the value a white diffuse surface would show.
-float Lum(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 
 // wdir collects where the light comes from: direction * brightness, total brightness.
 // Unity's baked spot cone in the built-in pipeline at angle fractions 0.76, 0.77 ... 1.0 of the half angle (measured).
@@ -359,7 +379,7 @@ float3 Cookie(Light l, float3 p, float3 L, float dist)
 // one: the only light to take, -1 for all of them.
 // unshadowed: a texel of a renderer with Receive Shadows off. As in Unity's bake, only its own direct light ignores shadows,
 // not the light it bounces.
-float3 Direct(float3 p, float3 n, bool first, bool unshadowed, int one, inout uint rng, inout float4 wdir)
+float3 Direct(float3 p, float3 n, bool first, bool unshadowed, int one, inout uint rng, inout From from)
 {
     float3 sum = 0;
     // At bounces, one light per call, picked in proportion to its unshadowed light here (weighted reservoir): one shadow ray.
@@ -500,7 +520,7 @@ float3 Direct(float3 p, float3 n, bool first, bool unshadowed, int one, inout ui
             c *= gTint;
             float w = !first ? ndl : _Probe ? 1 : TexelCos(ndl);
             sum += c * w;
-            wdir += float4(L, 1) * Lum(c * w);
+            Came(from, c * w, L);
         }
     }
     if (rW > 0)
@@ -605,7 +625,14 @@ void BakeTexel(uint2 id)
     float eps = Eps(P.xyz);
     float3 p0 = P.xyz + N * eps;
     float3 sum = 0, dsum = 0;
-    float4 wd = 0, unusedDir = 0, msum = 0;
+    float4 msum = 0;
+    From from = (From)0, unusedDir = (From)0;
+    if (_GI.w > 2 && !_Probe)
+    {
+        float4 t = _Tan[id];
+        float3 T = t.xyz, B = cross(N, T) * t.w;
+        gRnm = float3x3(T * 0.81649658 + N * 0.57735027, T * -0.40824829 + B * 0.70710678 + N * 0.57735027, T * -0.40824829 - B * 0.70710678 + N * 0.57735027);
+    }
     // Light probes reuse this function. A probe texel holds the probe position and a direction: the light arriving from
     // that direction (first ray goes straight along it), or, with a light number in Nw.w, that one light's direct light.
     if (_Probe && Nw.w > 0)
@@ -617,10 +644,10 @@ void BakeTexel(uint2 id)
             if (k % reps == 0) rng = Seed(id, done + k / reps);
             gMask = 0;
             // From a slightly different point each time: a transparent surface picks the rays it lets through by where they hit it.
-            dsum += Direct(P.xyz + Sphere(rng) * eps, N, true, false, (int)Nw.w - 1, rng, wd) / reps;
+            dsum += Direct(P.xyz + Sphere(rng) * eps, N, true, false, (int)Nw.w - 1, rng, from) / reps;
             msum += gMask / reps;
         }
-        _DirAcc[id] = _DirAcc[id] + wd; // where the light came from on average: the probe puts it there, not at the light's centre
+        _DirAcc[id] = _DirAcc[id] + from.mean; // where the light came from on average: the probe puts it there, not at the light's centre
         _Accum[id] = acc + float4(0, 0, 0, _Samples);
         _Direct[id] = _Direct[id] + float4(dsum, 0);
         _Mask[id] = _Mask[id] + msum; // a Shadowmask light's visibility from the probe: Unity's probe occlusion
@@ -663,22 +690,22 @@ void BakeTexel(uint2 id)
             // Not ?:, which HLSL always runs in full: at a chart's edge pv is 0, and a ray without direction visits every triangle.
             [branch] if (pl > 1e-6) ph = Hit(p0, pv / pl, pt, SOLID_RAY, pb); // solid: a rounded transparent object would let the spot inside itself
             if (ph >= 0 && dot(cross(_Tris[ph].e1.xyz, _Tris[ph].e2.xyz), pv) < 0) pj = p0;
-            float4 wdl = 0;
+            From lamps = (From)0;
             float every = _GI.z;
             gMask = 0;
-            dsum += Direct(pj, N, true, ((uint)Nw.w & 1) != 0, -1, rng, wdl) * every;
+            dsum += Direct(pj, N, true, ((uint)Nw.w & 1) != 0, -1, rng, lamps) * every;
             msum += gMask * every;
-            wd += wdl * every;
+            from.mean += lamps.mean * every; from.x += lamps.x * every; from.y += lamps.y * every; from.z += lamps.z * every; from.all += lamps.all * every;
         }
         float3 d0 = 0, eL;
         if (!_Probe && bounces > 0) // a probe's first ray goes one fixed way: nothing to aim
         {
             float3 e = Emitted(p, n, true, rng, eL);
             sum += e;
-            wd += float4(eL, 1) * Lum(e) * _GI.x;
+            Came(from, e * _GI.x, eL);
             e = glowOnly ? 0 : SkyLight(p, n, true, rng, eL);
             sum += e;
-            wd += float4(eL, 1) * Lum(e) * _GI.x;
+            Came(from, e * _GI.x, eL);
         }
         float3 before = sum;
         for (int b = 0; b < bounces; b++)
@@ -769,9 +796,15 @@ void BakeTexel(uint2 id)
             if (h >= 0 && dot(cross(_Tris[h].e1.xyz, _Tris[h].e2.xyz), d) > 0 && !((uint)_Mats[(int)_TriUVs[h].uv2m.z].emission.w & 1)) back++;
         }
         if (!_Probe && _GI.w > 0) sum = before + (sum - before) * 2 * TexelCos(dot(N, d0)); // the first ray's cosine over pi, over its density
-        wd += float4(d0, 1) * Lum(sum - before) * _GI.x; // bounced light arrives along the first ray
+        Came(from, (sum - before) * _GI.x, d0); // bounced light arrives along the first ray
     }
-    if (!_Probe) { _DirAcc[id] = _DirAcc[id] + wd; _Mask[id] = _Mask[id] + msum; }
+    if (!_Probe) { _DirAcc[id] = _DirAcc[id] + from.mean; _Mask[id] = _Mask[id] + msum; }
+    if (!_Probe && _GI.w >= 2)
+    {
+        _Axes[uint3(id, 0)] = _Axes[uint3(id, 0)] + float4(from.x, from.all.r);
+        _Axes[uint3(id, 1)] = _Axes[uint3(id, 1)] + float4(from.y, from.all.g);
+        _Axes[uint3(id, 2)] = _Axes[uint3(id, 2)] + float4(from.z, from.all.b);
+    }
     // alpha: samples of the texel, 0 where it is mostly inside geometry, so the AO filter does not spread its darkness
     if (!_Probe && _AO.x > 0) _Occ[id] = _Occ[id] + float4(occ, 0, 0, back <= BURIED * _Samples ? _Samples : 0);
     _Accum[id] = acc + float4(sum * _GI.x, _Samples);

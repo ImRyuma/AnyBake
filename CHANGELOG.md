@@ -4,6 +4,9 @@
 
 - **Switch from Bakery**: one button takes over a scene set up for Bakery, with its lights, sky, glowing meshes, volumes, settings and materials. The lights
   keep their brightness, falloff and shadow softness (within 3% of Bakery's own bakes in most cases).
+- **SH and RNM lightmaps** (Advanced mode, *Directional*), in Bakery's formats, for the shaders that read them: SH keeps the direction of each color,
+  so lights of different colors shape a normal map apart. For games; VRChat worlds keep MonoSH, since VRChat removes the script that binds the others.
+- Fixed: saving a bake into the same prefab a second time was not applied, and left the prefab without its lightmaps.
 - Software ray tracing is about 20% faster on a level of 2.2 million triangles.
 
 ## 0.5.1-beta.1 - 2026-12-23

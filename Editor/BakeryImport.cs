@@ -43,16 +43,39 @@ namespace AnyBake
 
         public static string Describe()
         {
-            int materials = Materials().Count;
+            int format = Format(), materials = Materials(format).Count;
             return string.Format("{0} light(s), {1} glowing mesh(es), {2} sky light(s), {3} volume(s){4}", Waiting().Length, Find("BakeryLightMesh").Count(c => c.isActiveAndEnabled && c.GetComponent<MeshRenderer>()),
-                Find("BakerySkyLight").Count(c => c.isActiveAndEnabled), Find("BakeryVolume").Count(c => c.isActiveAndEnabled), materials > 0 ? ", " + materials + " material(s) to set to MonoSH" : "");
+                Find("BakerySkyLight").Count(c => c.isActiveAndEnabled), Find("BakeryVolume").Count(c => c.isActiveAndEnabled), materials > 0 ? ", " + materials + " material(s) to set to " + FormatName(format) : "");
         }
 
-        // Materials of the scene that read Bakery's SH or RNM lightmaps. MonoSH is the one format of the three that AnyBake bakes.
-        static List<Material> Materials()
+        // Which directional format the scene is to be baked in (see BakeSettings.Format): Bakery's own; MonoSH in VRChat worlds, where no script can bind the others.
+        static int Format()
         {
-            return Baker.All<Renderer>().SelectMany(r => r.sharedMaterials).Where(m => m && m.shaderKeywords.Any(k => ModeKeyword(k, "SH") || ModeKeyword(k, "RNM"))
-                || m && !m.shaderKeywords.Any(k => k.EndsWith("BAKERY_MONOSH")) && ModeProperty(m) != null && (m.GetFloat(ModeProperty(m)) == 1 || m.GetFloat(ModeProperty(m)) == 2)).Distinct().ToList();
+            var storage = Find("ftLightmapsStorage").FirstOrDefault(c => c.gameObject.scene == EditorSceneManager.GetActiveScene());
+            int dir = storage ? (int)Number(storage, "renderSettingsRenderDirMode") : 0; // 2 dominant direction, 3 RNM, 4 SH, 6 MonoSH
+            var read = Baker.All<Renderer>().SelectMany(r => r.sharedMaterials).Where(m => m).Select(Reads).ToArray();
+            int format = dir == 3 ? 4 : dir == 4 ? 3 : dir == 6 ? 2 : read.Contains(3) ? 3 : read.Contains(4) ? 4 : dir >= 2 ? 1 : 0;
+            return format > 2 && VRChat ? 2 : format;
+        }
+        static string FormatName(int format) { return format == 3 ? "SH" : format == 4 ? "RNM" : "MonoSH"; }
+        internal static bool VRChat { get { return Find("VRCSceneDescriptor").Any(); } }
+
+        // Materials of the scene that read SH or RNM lightmaps, when it is to be baked in another format.
+        static List<Material> Materials(int format)
+        {
+            return Baker.All<Renderer>().SelectMany(r => r.sharedMaterials).Where(m => m && Reads(m) > 2 && Reads(m) != format).Distinct().ToList();
+        }
+        internal static int NotReading(IEnumerable<Renderer> renderers, int format) { return renderers.SelectMany(r => r.sharedMaterials).Where(m => m && Reads(m) != format).Distinct().Count(); }
+
+        // The format a material is set to read: 2 MonoSH, 3 SH, 4 RNM, 0 none of them.
+        static int Reads(Material m)
+        {
+            var keys = m.shaderKeywords;
+            if (keys.Any(k => ModeKeyword(k, "SH"))) return 3;
+            if (keys.Any(k => ModeKeyword(k, "RNM"))) return 4;
+            if (keys.Any(k => k.EndsWith("BAKERY_MONOSH"))) return 2;
+            float mode = ModeProperty(m) != null ? m.GetFloat(ModeProperty(m)) : 0;
+            return mode == 1 ? 3 : mode == 2 ? 4 : mode == 3 ? 2 : 0;
         }
         static bool ModeKeyword(string k, string mode) { return k == "BAKERY_" + mode || k == "_BAKERY_" + mode; }
         // Mochie and Poiyomi, Filamented, z3y: 0 none, 1 SH, 2 RNM, 3 MonoSH.
@@ -66,7 +89,7 @@ namespace AnyBake
             var scene = EditorSceneManager.GetActiveScene();
             int undo = Undo.GetCurrentGroup();
             var storage = Find("ftLightmapsStorage").FirstOrDefault(c => c.gameObject.scene == scene);
-            int renderMode = 0;
+            int renderMode = 0, format = Format();
             if (storage)
             {
                 renderMode = (int)Number(storage, "renderSettingsUserRenderMode");
@@ -76,7 +99,6 @@ namespace AnyBake
                 s.samples = Mathf.Clamp(n * n, 64, 1024); // Bakery's number is the side of a square of rays
                 s.atlasSize = Mathf.ClosestPowerOfTwo(Mathf.Clamp((int)Number(storage, "renderSettingsMaxAutoResolution", 4096), 256, 4096));
                 int dir = (int)Number(storage, "renderSettingsRenderDirMode"); // 2 dominant direction, 3 RNM, 4 SH, 6 MonoSH
-                s.directional = dir >= 2; s.monoSH = dir > 2;
                 s.denoise = Number(storage, "renderSettingsDenoise", 1) > 0; s.fixSeams = Number(storage, "renderSettingsFixSeams", 1) > 0;
                 s.indirectIntensity = Number(storage, "renderSettingsHackIndirectBoost", 1);
                 s.ambientOcclusion = Number(storage, "renderSettingsHackAOIntensity") > 0;
@@ -84,6 +106,7 @@ namespace AnyBake
                 if (Number(storage, "renderSettingsHackEmissiveBoost", 1) != 1) notes.Add("Bakery's Emissive Boost has no equivalent: raise the emission of the materials.");
                 if (dir == 1) notes.Add("Bakery's Baked Normal Maps has no equivalent: Directional shows normal maps instead.");
             }
+            if (storage || format > 0) s.Format = format;
             s.bakeryScene = true;
 
             if (Baker.Hdrp) notes.Add("HDRP gives lights other units: check their brightness.");
@@ -165,17 +188,17 @@ namespace AnyBake
                 r.GetPropertyBlock(block);
                 if (block.GetFloat("bakeryLightmapMode") > 0) r.SetPropertyBlock(null);
             }
-            foreach (var m in Materials())
+            string name = FormatName(format).ToUpperInvariant();
+            foreach (var m in Materials(format))
             {
                 Undo.RecordObject(m, "Switch from Bakery");
                 foreach (var k in m.shaderKeywords)
-                    if (ModeKeyword(k, "SH") || ModeKeyword(k, "RNM")) { m.DisableKeyword(k); m.EnableKeyword(k.StartsWith("_") ? "_BAKERY_MONOSH" : "BAKERY_MONOSH"); }
+                    if (ModeKeyword(k, "SH") || ModeKeyword(k, "RNM")) { m.DisableKeyword(k); m.EnableKeyword((k.StartsWith("_") ? "_BAKERY_" : "BAKERY_") + name); }
                 string mode = ModeProperty(m);
-                if (mode != null) m.SetFloat(mode, 3);
+                if (mode != null) m.SetFloat(mode, format == 3 ? 1 : format == 4 ? 2 : 3);
                 foreach (var toggle in new[] { "_BAKERY_SH", "_BAKERY_RNM" }) if (m.HasProperty(toggle)) m.SetFloat(toggle, 0);
-                if (m.HasProperty("_BAKERY_MONOSH")) m.SetFloat("_BAKERY_MONOSH", 1);
+                if (m.HasProperty("_BAKERY_" + name)) m.SetFloat("_BAKERY_" + name, 1);
                 EditorUtility.SetDirty(m);
-                s.directional = s.monoSH = true;
             }
 
             if (masked > 0) notes.Add(masked + " light(s) use Bakery's Bitmask: AnyBake lets every light reach every object.");

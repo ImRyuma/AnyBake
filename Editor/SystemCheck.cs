@@ -47,7 +47,7 @@ namespace AnyBake
         // Video memory a bake at this lightmap size needs, roughly: six float render targets plus readbacks, plus the scene.
         public static string MemoryProblem(BakeSettings s)
         {
-            long need = (long)s.atlasSize * s.atlasSize * 16 * 9 / (1024 * 1024) + 512;
+            long need = (long)s.atlasSize * s.atlasSize * 16 * (s.Format > 2 ? 13 : 9) / (1024 * 1024) + 512;
             int have = SystemInfo.graphicsMemorySize;
             if (have > 0 && have < need)
                 return string.Format("{0} MB of video memory may not be enough for {1}px lightmaps (about {2} MB needed).{3}", have, s.atlasSize, need, s.atlasSize > 256 ? " If the bake fails, use a smaller Lightmap Size." : "");
@@ -235,6 +235,8 @@ namespace AnyBake
                 var idBuf = buffer(2, 4); idBuf.SetData(new uint[] { 1, 0 }); // one light, tested everywhere
                 setBuf("_Cookies", buffer(1, 48)); setTex("_CookieTex", tex);
                 setBuf("_SkyCdf", buffer(1, 4)); setInt("_SkyRes", 0); setBuf("_LightIds", idBuf); setBuf("_LightCells", buffer(1, 16)); setVec("_LightGrid", Vector4.zero);
+                var axes = Baker.NewRT(4, 3); dispose.Add(() => { axes.Release(); Object.DestroyImmediate(axes); });
+                setTex("_Axes", axes); setTex("_Tan", pos); // only read and written for SH and RNM
                 setTex("_Tex", tex); setTex("_SkyCube", cube); setTex("_Pos", pos); setTex("_Nrm", nrm);
                 setTex("_Accum", accum); setTex("_Direct", direct); setTex("_DirAcc", dirAcc); setTex("_Mask", mask); setTex("_Occ", occ);
                 setVec("_SkyTop", Vector4.one); setVec("_SkyMid", Vector4.one); setVec("_SkyBot", Vector4.one); setVec("_GI", new Vector4(1, 1, 4, 0)); setVec("_AO", Vector4.zero);

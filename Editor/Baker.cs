@@ -21,6 +21,7 @@ namespace AnyBake
         public int bounces = 3;
         public bool directional = false; // also bake the dominant light direction, so normal maps show in baked light (one more texture per lightmap)
         public bool monoSH = false;      // with directional: L1 spherical harmonics in the same two textures, as Bakery's MonoSH, for shaders that read it
+        public bool sh = false, rnm = false; // with directional, instead of monoSH: Bakery's SH (a direction per color) or RNM (light along three directions), which materials read through AnyBakeStorage
         public bool fixSeams = true;     // match lightmap texels on both sides of UV seams
         public bool denoise = true;    // edge-aware filter on bounced light
         public bool oidn = true;       // denoise with the Open Image Denoise shipped in the Unity editor; off or missing: built-in filter
@@ -39,6 +40,13 @@ namespace AnyBake
         public int probeSamples = 64;       // paths per probe direction
         public int materialTextureSize = 256; // material textures are resampled to this size for bounce color
         public bool bakeryScene = false;    // set by BakeryImport.Switch: the sky and the glow of Bakery's Light Meshes come from its components
+
+        // Directional format. 0: none, 1: Dominant Direction, 2: MonoSH, 3: SH, 4: RNM.
+        internal int Format
+        {
+            get { return !directional ? 0 : sh ? 3 : rnm ? 4 : monoSH ? 2 : 1; }
+            set { directional = value > 0; monoSH = value == 2; sh = value == 3; rnm = value == 4; }
+        }
     }
 
     public static class Baker
@@ -891,10 +899,11 @@ namespace AnyBake
             }
         }
 
-        static RenderTexture NewRT(int size)
+        internal static RenderTexture NewRT(int size, int slices = 0)
         {
             var rt = new RenderTexture(size, size, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear)
             { enableRandomWrite = true, filterMode = FilterMode.Point };
+            if (slices > 0) { rt.dimension = TextureDimension.Tex2DArray; rt.volumeDepth = slices; }
             if (!rt.Create()) { Object.DestroyImmediate(rt); throw new InvalidOperationException("Not enough video memory for " + size + "px lightmaps: use a smaller Lightmap Size."); }
             return rt;
         }
@@ -1152,7 +1161,8 @@ namespace AnyBake
         }
 
         // Writes the places of these receivers into the lightmap files they lie in.
-        static void SaveSelected(string dir, List<Receiver> receivers, int[] sizes, Color[][] raw, byte[][] dirPng, byte[][] maskPng)
+        static readonly string[] ShFiles = { "_L1x.png", "_L1y.png", "_L1z.png" }, RnmFiles = { "_RNM1.exr", "_RNM2.exr" };
+        static void SaveSelected(string dir, List<Receiver> receivers, int[] sizes, Color[][] raw, byte[][] dirPng, byte[][] maskPng, byte[][] axisPng, Color[][] axisPx)
         {
             for (int atlas = 0; atlas < sizes.Length; atlas++)
             {
@@ -1169,16 +1179,23 @@ namespace AnyBake
                     }
                 };
                 // The other objects' light, from the file: imported on the side without compression, the only way to read an EXR in Unity 2021 and 2022.
-                string path = dir + "/Lightmap-" + atlas + ".exr", side = dir + "/Merge.exr";
-                File.Copy(path, side, true);
-                var old = ImportTexture(side, imp => { imp.textureType = TextureImporterType.Default; imp.sRGBTexture = false; imp.isReadable = true; imp.mipmapEnabled = false; imp.textureCompression = TextureImporterCompression.Uncompressed; imp.npotScale = TextureImporterNPOTScale.None; });
-                var px = old.GetPixels();
-                AssetDatabase.DeleteAsset(side);
-                if (px.Length != A * A) throw new InvalidOperationException(path + " is not the size it was baked at: bake the whole scene.");
-                merge(raw[atlas], px);
-                File.WriteAllBytes(path, ImageConversion.EncodeArrayToEXR(px, GraphicsFormat.R32G32B32A32_SFloat, (uint)A, (uint)A, 0, Texture2D.EXRFlags.CompressZIP));
-                ImportTexture(path, imp => { });
-                foreach (var (file, png) in new[] { (dir + "/Lightmap-" + atlas + "_dir.png", dirPng[atlas]), (dir + "/Shadowmask-" + atlas + ".png", atlas < maskPng.Length ? maskPng[atlas] : null) })
+                var pngs = new List<(string file, byte[] png)> { (dir + "/Lightmap-" + atlas + "_dir.png", dirPng[atlas]), (dir + "/Shadowmask-" + atlas + ".png", atlas < maskPng.Length ? maskPng[atlas] : null) };
+                for (int k = 0; k < 3 && axisPng.Length > 0; k++) pngs.Add((dir + "/Lightmap-" + atlas + ShFiles[k], axisPng[atlas * 3 + k]));
+                var exrs = new List<(string file, Color[] now)> { (dir + "/Lightmap-" + atlas + ".exr", raw[atlas]) };
+                for (int k = 0; k < 2 && axisPx.Length > 0; k++) exrs.Add((dir + "/Lightmap-" + atlas + RnmFiles[k], axisPx[atlas * 2 + k]));
+                foreach (var (path, light) in exrs)
+                {
+                    string side = dir + "/Merge.exr";
+                    File.Copy(path, side, true);
+                    var old = ImportTexture(side, imp => { imp.textureType = TextureImporterType.Default; imp.sRGBTexture = false; imp.isReadable = true; imp.mipmapEnabled = false; imp.textureCompression = TextureImporterCompression.Uncompressed; imp.npotScale = TextureImporterNPOTScale.None; });
+                    var px = old.GetPixels();
+                    AssetDatabase.DeleteAsset(side);
+                    if (px.Length != A * A) throw new InvalidOperationException(path + " is not the size it was baked at: bake the whole scene.");
+                    merge(light, px);
+                    File.WriteAllBytes(path, ImageConversion.EncodeArrayToEXR(px, GraphicsFormat.R32G32B32A32_SFloat, (uint)A, (uint)A, 0, Texture2D.EXRFlags.CompressZIP));
+                    ImportTexture(path, imp => { });
+                }
+                foreach (var (file, png) in pngs)
                 {
                     if (png == null || !File.Exists(file)) continue;
                     Texture2D now = new Texture2D(2, 2, TextureFormat.RGBA32, false, true), was = new Texture2D(2, 2, TextureFormat.RGBA32, false, true);
@@ -1341,7 +1358,7 @@ namespace AnyBake
             var state = go.AddComponent<AnyBakeStorage>();
             EditorUtility.CopySerialized(own, state);
             state.kind = AnyBakeStorage.Kind.State; state.stateName = name;
-            state.lightmaps = Copies(own.lightmaps, from, dir); state.directions = Copies(own.directions, from, dir); state.shadowMasks = Copies(own.shadowMasks, from, dir);
+            state.lightmaps = Copies(own.lightmaps, from, dir); state.directions = Copies(own.directions, from, dir); state.harmonics = Copies(own.harmonics, from, dir); state.shadowMasks = Copies(own.shadowMasks, from, dir);
             state.reflectionTextures = Copies(own.reflectionTextures, from, dir); state.volumeTextures = Copies(own.volumeTextures, from, dir);
             state.probes = Copies(new[] { own.probes }, from, dir)[0];
             EditorSceneManager.MarkSceneDirty(scene);
@@ -1417,9 +1434,9 @@ namespace AnyBake
             if (AssetDatabase.IsValidFolder(dir)) AssetDatabase.DeleteAsset(dir);
             AssetDatabase.CreateFolder(Path.GetDirectoryName(dir).Replace('\\', '/'), Path.GetFileName(dir));
             var used = mine.Select(i => own.indices[i]).Distinct().ToArray();
-            Func<Texture2D[], Texture2D[]> copy = maps => maps.Length == 0 ? maps : used.Select(i =>
+            Func<Texture2D[], Texture2D[]> copy = maps => maps.Length == 0 ? maps : used.SelectMany(i => maps.Skip(i * (maps.Length / own.lightmaps.Length)).Take(maps.Length / own.lightmaps.Length)).Select(map =>
             {
-                string p = AssetDatabase.GetAssetPath(maps[i]), to = dir + "/" + Path.GetFileName(p);
+                string p = AssetDatabase.GetAssetPath(map), to = dir + "/" + Path.GetFileName(p);
                 AssetDatabase.CopyAsset(p, to);
                 return AssetDatabase.LoadAssetAtPath<Texture2D>(to);
             }).ToArray();
@@ -1428,14 +1445,18 @@ namespace AnyBake
             if (added) store = root.AddComponent<AnyBakeStorage>();
             store.enabled = false; // here, the scene's own storage lights it
             store.kind = AnyBakeStorage.Kind.Prefab;
-            store.lightmaps = copy(own.lightmaps); store.directions = copy(own.directions); store.shadowMasks = copy(own.shadowMasks);
+            store.lightmaps = copy(own.lightmaps); store.directions = copy(own.directions); store.harmonics = copy(own.harmonics); store.shadowMasks = copy(own.shadowMasks);
             store.renderers = mine.Select(i => own.renderers[i]).ToArray();
             store.indices = mine.Select(i => Array.IndexOf(used, own.indices[i])).ToArray();
             store.scaleOffsets = mine.Select(i => own.scaleOffsets[i]).ToArray();
             var lit = Enumerable.Range(0, own.lights.Length).Where(i => own.lights[i] && own.lights[i].transform.IsChildOf(root.transform)).ToArray();
             store.lights = lit.Select(i => own.lights[i]).ToArray(); store.lightOutputs = lit.Select(i => own.lightOutputs[i]).ToArray();
             if (added) PrefabUtility.ApplyAddedComponent(store, prefab, InteractionMode.AutomatedAction);
-            else PrefabUtility.ApplyObjectOverride(store, prefab, InteractionMode.AutomatedAction);
+            else
+            {
+                PrefabUtility.RecordPrefabInstancePropertyModifications(store); // or there is nothing to apply
+                PrefabUtility.ApplyObjectOverride(store, prefab, InteractionMode.AutomatedAction);
+            }
             // On in the prefab, off in this scene.
             var asset = AssetDatabase.LoadAssetAtPath<GameObject>(prefab);
             asset.GetComponent<AnyBakeStorage>().enabled = true;
@@ -1543,7 +1564,7 @@ namespace AnyBake
             if (chosen.Count < wanted.Count) Debug.LogWarning("AnyBake: " + (wanted.Count - chosen.Count) + " selected object(s) have no place in the lightmaps yet and are left out: bake the whole scene for them.");
             var own = JsonUtility.FromJson<BakeSettings>(JsonUtility.ToJson(s));
             var last = SettingsOf(scene); // what the files must keep in common
-            own.directional = last.directional; own.monoSH = last.monoSH; own.atlasSize = last.atlasSize; own.lightProbes = false;
+            own.Format = last.Format; own.atlasSize = last.atlasSize; own.lightProbes = false;
             selected = new HashSet<Component>(chosen);
             try { Bake(own, false); }
             finally { selected = null; }
@@ -2228,6 +2249,8 @@ namespace AnyBake
             var rawPx = new Color[atlasCount][];
             var readback = new Texture2D(A, A, TextureFormat.RGBAFloat, false, true);
             var dirPng = new byte[atlasCount][];
+            // SH: L1x, L1y, L1z of each lightmap. RNM: its second and third map.
+            var axisPng = new byte[s.Format == 3 ? atlasCount * 3 : 0][]; var axisPx = new Color[s.Format == 4 ? atlasCount * 2 : 0][];
             var overlaps = new List<(Component owner, float share)>();
             bool useMask = mixedMode == MixedLightingMode.Shadowmask && channel.Count > 0;
             var maskPng = new byte[useMask ? atlasCount : 0][];
@@ -2391,7 +2414,7 @@ namespace AnyBake
                 setInt("_Bounces", s.bounces);
 #endif
                 setInt("_Probe", 0); setInt("_Glass", glass ? 1 : 0);
-                setVec("_GI", new Vector4(Mathf.Max(0, s.indirectIntensity), 1 / Mathf.Max(1, s.albedoBoost), s.samples / Mathf.Ceil(s.samples / 4f), s.directional && s.monoSH ? 1 : 0));
+                setVec("_GI", new Vector4(Mathf.Max(0, s.indirectIntensity), 1 / Mathf.Max(1, s.albedoBoost), s.samples / Mathf.Ceil(s.samples / 4f), Mathf.Max(0, s.Format - 1)));
                 setVec("_AO", new Vector4(s.ambientOcclusion ? Mathf.Max(1e-4f, s.aoMaxDistance) : 0, 0, 0, 0));
 
                 // Runs `total` samples per texel in GPU passes of about 200 ms, timed as they go: Windows resets the GPU (and
@@ -2459,10 +2482,11 @@ namespace AnyBake
                     label = string.Format("Lightmap {0} of {1}", atlas + 1, atlasCount);
                     report(0);
                     RenderTexture pos = NewRT(A), nrm = NewRT(A), accum = NewRT(A), tmp = NewRT(A), direct = NewRT(A), dirAcc = NewRT(A), mask = NewRT(A), occ = NewRT(A);
+                    RenderTexture axes = NewRT(s.Format > 2 ? A : 4, 3), tan = NewRT(s.Format == 4 ? A : 4);
                     try
                     {
                         // 5. World position + normal of every lightmap texel.
-                        Graphics.SetRenderTarget(new[] { pos.colorBuffer, nrm.colorBuffer }, pos.depthBuffer);
+                        Graphics.SetRenderTarget(s.Format == 4 ? new[] { pos.colorBuffer, nrm.colorBuffer, tan.colorBuffer } : new[] { pos.colorBuffer, nrm.colorBuffer }, pos.depthBuffer);
                         GL.Clear(false, true, Color.clear);
                         foreach (var r in receivers)
                         {
@@ -2472,6 +2496,7 @@ namespace AnyBake
                             rasterMat.SetFloat("_UseUV0", noUv2 ? 1 : 0);
                             rasterMat.SetFloat("_Flags", r.texelFlags);
                             rasterMat.SetMatrix("_N2W", r.n2w);
+                            rasterMat.SetFloat("_Mirror", !r.mesh.HasVertexAttribute(VertexAttribute.Tangent) ? 0 : r.l2w.determinant < 0 ? -1 : 1);
                             // Conservative: draw nudged by half a texel in 8 directions first, so thin triangles that cover no
                             // texel center still get texels; the exact draw comes last and wins wherever it covers.
                             for (int k = 8; k >= 0; k--)
@@ -2485,13 +2510,15 @@ namespace AnyBake
                         }
                         FindOverlaps(receivers, atlas, rasterMat, tmp, readback, overlaps);
                         foreach (var target in new[] { accum, direct, dirAcc, mask, occ }) { Graphics.SetRenderTarget(target); GL.Clear(false, true, Color.clear); }
+                        for (int k = 0; k < 3; k++) { Graphics.SetRenderTarget(axes, 0, CubemapFace.Unknown, k); GL.Clear(false, true, Color.clear); }
 
                         // 6. Path trace.
-                        setTex("_Pos", pos); setTex("_Nrm", nrm); setTex("_Accum", accum); setTex("_Direct", direct); setTex("_DirAcc", dirAcc); setTex("_Mask", mask); setTex("_Occ", occ);
+                        setTex("_Pos", pos); setTex("_Nrm", nrm); setTex("_Accum", accum); setTex("_Direct", direct); setTex("_DirAcc", dirAcc); setTex("_Mask", mask); setTex("_Occ", occ); setTex("_Axes", axes); setTex("_Tan", tan);
                         trace(accum, s.samples, report);
 
                         // 7. Resolve, denoise the noisy part, add exact direct light, dilate.
                         RenderTexture src = accum, dst = tmp;
+                        Color[] first = null;
                         Action<string> pass = kernel =>
                         {
                             int k = cs.FindKernel(kernel);
@@ -2574,7 +2601,38 @@ namespace AnyBake
                             Object.DestroyImmediate(mtex);
                         }
 
-                        if (s.directional)
+                        for (int axis = 0; axis < 3 && s.Format > 2; axis++)
+                        {
+                            // As the direction map below, per axis: the share of the light that comes along it, which RNM multiplies by the finished light.
+                            src = accum; dst = tmp;
+                            int resolve = cs.FindKernel("AxisResolve"), filter = cs.FindKernel("Filter");
+                            cs.SetTexture(resolve, "_AxesIn", axes); cs.SetTexture(resolve, "_DirectIn", direct); cs.SetTexture(resolve, "_Pos", pos); cs.SetInt("_Axis", axis);
+                            pass("AxisResolve");
+                            if (s.denoise)
+                            {
+                                cs.SetTexture(filter, "_Pos", pos); cs.SetTexture(filter, "_Nrm", nrm);
+                                cs.SetFloat("_TexelSize", 1f / s.texelsPerUnit);
+                                foreach (int step in new[] { 1, 2, 4 }) { cs.SetInt("_Step", step); pass("Filter"); }
+                            }
+                            for (int i = 0; i < 8; i++) pass("Dilate");
+                            RenderTexture.active = src;
+                            readback.ReadPixels(new Rect(0, 0, A, A), 0, 0);
+                            var px = readback.GetPixels();
+                            if (s.Format == 4)
+                            {
+                                var light = rawPx[atlas];
+                                for (int i = 0; i < px.Length; i++) px[i] = new Color(px[i].r * light[i].r, px[i].g * light[i].g, px[i].b * light[i].b, light[i].a);
+                                if (axis == 0) first = px; else axisPx[atlas * 2 + axis - 1] = px;
+                                if (axis == 2) rawPx[atlas] = first; // the lightmap itself is the first of the three
+                                continue;
+                            }
+                            for (int i = 0; i < px.Length; i++) px[i] = new Color(px[i].r * 0.5f + 0.5f, px[i].g * 0.5f + 0.5f, px[i].b * 0.5f + 0.5f);
+                            var atex = new Texture2D(A, A, TextureFormat.RGB24, false, true);
+                            atex.SetPixels(px);
+                            axisPng[atlas * 3 + axis] = atex.EncodeToPNG();
+                            Object.DestroyImmediate(atex);
+                        }
+                        if (s.Format == 1 || s.Format == 2)
                         {
                             // Direction map: average, smooth with the built-in filter (it is cheap and directions vary slowly), encode, dilate.
                             src = dirAcc; dst = tmp;
@@ -2600,7 +2658,7 @@ namespace AnyBake
                     finally
                     {
                         RenderTexture.active = prevActive;
-                        foreach (var target in new[] { pos, nrm, accum, tmp, direct, dirAcc, mask, occ }) { target.Release(); Object.DestroyImmediate(target); }
+                        foreach (var target in new[] { pos, nrm, accum, tmp, direct, dirAcc, mask, occ, axes, tan }) { target.Release(); Object.DestroyImmediate(target); }
                     }
                 }
 
@@ -2633,13 +2691,13 @@ namespace AnyBake
                     var posTex = new Texture2D(A, A, TextureFormat.RGBAFloat, false, true);
                     var nrmTex = new Texture2D(A, A, TextureFormat.RGBAFloat, false, true);
                     var read = new Texture2D(A, A, TextureFormat.RGBAFloat, false, true);
-                    RenderTexture accum = NewRT(A), direct = NewRT(A), lightDir = NewRT(A), occ = NewRT(A), noOcc = NewRT(4); // one texture bound twice loses one of the two on DX11
+                    RenderTexture accum = NewRT(A), direct = NewRT(A), lightDir = NewRT(A), occ = NewRT(A), noOcc = NewRT(4), noAxes = NewRT(4, 3); // one texture bound twice loses one of the two on DX11
                     // Probe occlusion (Shadowmask): per probe, up to 4 (light slot, visibility, channel), as Unity's bake stores it.
                     var occlusion = new List<Vector3>[pp.Length];
                     try
                     {
                         setInt("_Probe", ProbeDirs);
-                        setTex("_Pos", posTex); setTex("_Nrm", nrmTex); setTex("_Accum", accum); setTex("_Direct", direct); setTex("_DirAcc", lightDir); setTex("_Mask", occ); setTex("_Occ", noOcc); // probes take no ambient occlusion: never written
+                        setTex("_Pos", posTex); setTex("_Nrm", nrmTex); setTex("_Accum", accum); setTex("_Direct", direct); setTex("_DirAcc", lightDir); setTex("_Mask", occ); setTex("_Occ", noOcc); setTex("_Axes", noAxes); setTex("_Tan", nrmTex); // probes take no ambient occlusion, SH nor RNM: never written
                         label = string.Format("Light probes ({0})", pp.Length);
                         for (int start = 0; start < pp.Length; start += cap)
                         {
@@ -2792,7 +2850,7 @@ namespace AnyBake
             if (probesOnly) return null;
             if (partial)
             {
-                SaveSelected(OutputFolder(scene), receivers, sizes, rawPx, dirPng, maskPng);
+                SaveSelected(OutputFolder(scene), receivers, sizes, rawPx, dirPng, maskPng, axisPng, axisPx);
                 foreach (var store in Stores()) store.Apply();
                 LastSummary = string.Format("{0} selected object(s) in {1:0.0}s, the rest kept ({2}, denoiser: {3})", receivers.Count, clock.Elapsed.TotalSeconds, LastBackend, LastDenoiser);
                 Debug.Log("AnyBake: " + LastSummary);
@@ -2850,14 +2908,23 @@ namespace AnyBake
                 string f = Path.GetFileNameWithoutExtension(old), num = new string(f.SkipWhile(c => !char.IsDigit(c)).TakeWhile(char.IsDigit).ToArray());
                 int n;
                 if (!old.EndsWith(".meta") && int.TryParse(num, out n) && ((f.StartsWith("Lightmap-") || f.StartsWith("Shadowmask-"))
-                    && (n >= atlasCount || (f.EndsWith("_dir") && !s.directional) || (f.StartsWith("Shadowmask-") && !useMask)) || f.StartsWith("ReflectionProbe-") && n >= reflection.Length))
+                    && (n >= atlasCount || (f.EndsWith("_dir") && s.Format != 1 && s.Format != 2) || (s.Format != 3 && ShFiles.Any(old.EndsWith)) || (s.Format != 4 && RnmFiles.Any(old.EndsWith)) || (f.StartsWith("Shadowmask-") && !useMask)) || f.StartsWith("ReflectionProbe-") && n >= reflection.Length))
                     stale.Add(outDir + "/" + Path.GetFileName(old));
             }
             var failed = new List<string>();
             if (stale.Count > 0) AssetDatabase.DeleteAssets(stale.ToArray(), failed);
             var raw = new Texture2D[keepRaw ? atlasCount : 0];
             var maps = new Texture2D[atlasCount];
-            var dirMaps = new Texture2D[s.directional ? atlasCount : 0];
+            var dirMaps = new Texture2D[s.Format == 1 || s.Format == 2 ? atlasCount : 0];
+            var axisMaps = new Texture2D[Math.Max(axisPng.Length, axisPx.Length)];
+            Action<TextureImporter> asLightmap = imp =>
+            {
+                imp.textureType = TextureImporterType.Lightmap;
+                imp.wrapMode = TextureWrapMode.Clamp;
+                imp.textureCompression = s.compression == LightmapCompression.None ? TextureImporterCompression.Uncompressed
+                    : s.compression == LightmapCompression.HighQuality ? TextureImporterCompression.CompressedHQ
+                    : s.compression == LightmapCompression.LowQuality ? TextureImporterCompression.CompressedLQ : TextureImporterCompression.Compressed;
+            };
             var masks = new Texture2D[useMask ? atlasCount : 0];
             var exr = new byte[atlasCount][];
             float limit = EncodingLimit(EditorUserBuildSettings.activeBuildTarget);
@@ -2878,21 +2945,27 @@ namespace AnyBake
                 rawPx[i] = null;
                 File.WriteAllBytes(path, exr[i]);
                 exr[i] = null;
-                maps[i] = ImportTexture(path, imp =>
-                {
-                    imp.textureType = TextureImporterType.Lightmap;
-                    imp.wrapMode = TextureWrapMode.Clamp;
-                    imp.textureCompression = s.compression == LightmapCompression.None ? TextureImporterCompression.Uncompressed
-                        : s.compression == LightmapCompression.HighQuality ? TextureImporterCompression.CompressedHQ
-                        : s.compression == LightmapCompression.LowQuality ? TextureImporterCompression.CompressedLQ : TextureImporterCompression.Compressed;
-                });
+                maps[i] = ImportTexture(path, asLightmap);
                 if (useMask)
                 {
                     path = outDir + "/Shadowmask-" + i + ".png";
                     File.WriteAllBytes(path, maskPng[i]);
                     masks[i] = ImportTexture(path, imp => { imp.textureType = TextureImporterType.Shadowmask; imp.sRGBTexture = false; imp.wrapMode = TextureWrapMode.Clamp; });
                 }
-                if (!s.directional) continue;
+                for (int k = 0; k < 3 && s.Format == 3; k++)
+                {
+                    path = outDir + "/Lightmap-" + i + ShFiles[k];
+                    File.WriteAllBytes(path, axisPng[i * 3 + k]);
+                    axisMaps[i * 3 + k] = ImportTexture(path, imp => { imp.sRGBTexture = false; imp.wrapMode = TextureWrapMode.Clamp; imp.textureCompression = TextureImporterCompression.CompressedHQ; });
+                }
+                for (int k = 0; k < 2 && s.Format == 4; k++)
+                {
+                    path = outDir + "/Lightmap-" + i + RnmFiles[k];
+                    File.WriteAllBytes(path, ImageConversion.EncodeArrayToEXR(axisPx[i * 2 + k], GraphicsFormat.R32G32B32A32_SFloat, (uint)sizes[i], (uint)sizes[i], 0, Texture2D.EXRFlags.CompressZIP));
+                    axisPx[i * 2 + k] = null;
+                    axisMaps[i * 2 + k] = ImportTexture(path, asLightmap);
+                }
+                if (dirMaps.Length == 0) continue;
                 path = outDir + "/Lightmap-" + i + "_dir.png";
                 File.WriteAllBytes(path, dirPng[i]);
                 dirMaps[i] = ImportTexture(path, imp => { imp.textureType = TextureImporterType.DirectionalLightmap; imp.wrapMode = TextureWrapMode.Clamp; });
@@ -2925,6 +2998,7 @@ namespace AnyBake
                 }
                 store.lightmaps = maps;
                 store.directions = dirMaps;
+                store.harmonics = axisMaps;
                 store.shadowMasks = masks;
                 var meshes = receivers.Where(r => r.owner is Renderer && r.owner.gameObject.scene == sc).ToList();
                 var terrains = receivers.Where(r => r.owner is Terrain && r.owner.gameObject.scene == sc).ToList();
@@ -2953,6 +3027,12 @@ namespace AnyBake
                 atlasCount, sizeText, probeCount + voxels, clock.Elapsed.TotalSeconds, LastBackend, LastDenoiser);
             Debug.Log(string.Format("AnyBake: {0} triangles ({11} alpha cutout), {1} renderers, {2} lightmap(s) of {3}, {10} light probes ({12} inside geometry, filled from neighbours), {4} samples, {5} bounces in {6:0.00}s on {7} ({8}, denoiser: {9})",
                 triCount, receivers.Count, atlasCount, sizeText, s.samples, s.bounces, clock.Elapsed.TotalSeconds, SystemInfo.graphicsDeviceName, LastBackend, LastDenoiser, probeCount, triCount - cutStart, buriedProbes));
+            if (s.Format > 2)
+            {
+                int blind = BakeryImport.NotReading(receivers.Select(r => r.owner).OfType<Renderer>(), s.Format);
+                if (blind > 0) Debug.LogWarning("AnyBake: " + blind + " lightmapped material(s) are not set to read " + (s.Format == 3 ? "SH" : "RNM") + " lightmaps and will not look right. Turn it on in each, or bake with Directional set to MonoSH or Dominant Direction.");
+                if (BakeryImport.VRChat) Debug.LogWarning("AnyBake: VRChat removes the script that binds SH and RNM lightmaps: set Directional to MonoSH for this world.");
+            }
             LastOverlaps = overlaps.OrderByDescending(o => o.share).Select(o => o.owner).ToArray();
             if (overlaps.Count > 0)
                 Debug.LogWarning(string.Format("AnyBake: the lightmap UVs of {0} object(s) overlap, so light and shadows of one part show on another. Turn on Generate Lightmap UVs on their models, or unwrap them again. Worst: {1}.",
@@ -2961,7 +3041,7 @@ namespace AnyBake
             {
                 double area = sizes.Sum(n => (double)n * n), used = receivers.Sum(r => (double)(r.w + 4) * (r.h + 4));
                 Debug.Log(string.Format("AnyBake: the lightmaps take {0:0.0} MB in {1} builds, {2:0}% of their surface is used. Biggest: {3}. Lower Scale In Lightmap on what matters least to save memory.",
-                    maps.Concat(dirMaps).Concat(masks).Sum(t => TextureBytes(t)) / 1048576, EditorUserBuildSettings.activeBuildTarget, 100 * used / area,
+                    maps.Concat(dirMaps).Concat(axisMaps).Concat(masks).Sum(t => TextureBytes(t)) / 1048576, EditorUserBuildSettings.activeBuildTarget, 100 * used / area,
                     string.Join(", ", receivers.OrderByDescending(r => (r.w + 4) * (r.h + 4)).Take(5).Select(r => string.Format("{0} {1:0.0}%", r.owner.name, 100 * (r.w + 4) * (double)(r.h + 4) / area)).ToArray())));
             }
             if (Baked != null) Baked();
