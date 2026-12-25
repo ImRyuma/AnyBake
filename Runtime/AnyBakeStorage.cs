@@ -12,6 +12,8 @@ namespace AnyBake
     {
         public Texture2D[] lightmaps = new Texture2D[0];
         public Texture2D[] directions = new Texture2D[0]; // empty, or one dominant-direction map per lightmap
+        // SH lightmaps: L1x, L1y, L1z of each lightmap. RNM: the second and third map of each (the first is the lightmap). Empty for others.
+        public Texture2D[] harmonics = new Texture2D[0];
         public Texture2D[] shadowMasks = new Texture2D[0]; // empty, or one shadowmask per lightmap (Shadowmask lighting mode)
         public Renderer[] renderers = new Renderer[0];
         public int[] indices = new int[0];
@@ -93,6 +95,25 @@ namespace AnyBake
             applied = null;
         }
 
+        // Unity has two textures per lightmap: SH and RNM shaders read theirs from each renderer, under the names Bakery gave them. False: nothing to change.
+        bool BindHarmonics(MaterialPropertyBlock block, int map)
+        {
+            int per = lightmaps.Length > 0 && harmonics != null ? harmonics.Length / lightmaps.Length : 0; // 3: SH, 2: RNM, which are also the numbers Bakery's shaders know them by
+            if (per < 2 || map < 0 || map >= lightmaps.Length)
+            {
+                if (block.GetFloat("bakeryLightmapMode") == 0) return false;
+                block.SetFloat("bakeryLightmapMode", 0); // left by another bake
+                return true;
+            }
+            block.SetFloat("bakeryLightmapMode", per);
+            for (int k = 0; k < 3; k++)
+            {
+                var t = per == 3 ? harmonics[map * 3 + k] : k == 0 ? lightmaps[map] : harmonics[map * 2 + k - 1];
+                if (t) block.SetTexture("_RNM" + k, t);
+            }
+            return true;
+        }
+
         static bool Empty(LightmapData d) { return d == null || (!d.lightmapColor && !d.lightmapDir && !d.shadowMask); }
 
         public void Apply()
@@ -116,15 +137,20 @@ namespace AnyBake
             LightmapSettings.lightmaps = all.ToArray();
             applied = (Texture2D[])lightmaps.Clone();
             live.Add(this);
+            var block = new MaterialPropertyBlock();
             for (int i = 0; i < renderers.Length; i++)
             {
                 if (!renderers[i]) continue;
+                renderers[i].GetPropertyBlock(block);
+                if (BindHarmonics(block, indices[i])) renderers[i].SetPropertyBlock(block);
                 renderers[i].lightmapIndex = indices[i] >= 0 && indices[i] < slot.Length ? slot[indices[i]] : indices[i];
                 renderers[i].lightmapScaleOffset = scaleOffsets[i];
             }
             for (int i = 0; i < terrains.Length; i++)
             {
                 if (!terrains[i]) continue;
+                terrains[i].GetSplatMaterialPropertyBlock(block);
+                if (BindHarmonics(block, terrainIndices[i])) terrains[i].SetSplatMaterialPropertyBlock(block);
                 terrains[i].lightmapIndex = terrainIndices[i] >= 0 && terrainIndices[i] < slot.Length ? slot[terrainIndices[i]] : terrainIndices[i];
                 terrains[i].lightmapScaleOffset = terrainScaleOffsets[i];
             }

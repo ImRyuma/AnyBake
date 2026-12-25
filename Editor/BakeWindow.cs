@@ -27,7 +27,7 @@ namespace AnyBake
         static readonly string[] Details = { "Low", "Medium", "High", "Very High", "Custom" };
         static readonly float[] PresetTexels = { 5, 10, 20, 40 };
         static readonly string[] CompressionNames = { "None", "Low Quality", "Normal Quality", "High Quality" };
-        static readonly string[] DirectionalNames = { "None", "Dominant Direction", "MonoSH" };
+        static readonly string[] DirectionalNames = { "None", "Dominant Direction", "MonoSH", "SH", "RNM" };
         static readonly LightmapCompression[] Compressions = { LightmapCompression.None, LightmapCompression.LowQuality, LightmapCompression.NormalQuality, LightmapCompression.HighQuality };
 
         static GUIStyle titleStyle, sub, bakeButton;
@@ -202,7 +202,7 @@ namespace AnyBake
         string SwitchText()
         {
             return "Switch this scene from Bakery to AnyBake?\n\n" + bakery + "\n\nBakery's lights become Unity lights that give the same light, and its settings are copied. Its own components stay in the scene, switched off." +
-                "\n\nThe open scenes are kept as they are now in copies named '(Bakery)'. Materials are shared with those copies: the ones set to SH or RNM change there too.";
+                "\n\nThe open scenes are kept as they are now in copies named '(Bakery)'. Materials are shared with those copies" + (bakery.Contains("material(s)") ? ": those that are set to another format change there too." : ".");
         }
 
         void SwitchFromBakery()
@@ -256,10 +256,12 @@ namespace AnyBake
             settings.atlasSize = EditorGUILayout.IntPopup(new GUIContent("Lightmap Size", "Size of each lightmap texture."), settings.atlasSize, Array.ConvertAll(SizeNames, n => new GUIContent(n)), Sizes);
             int c = Mathf.Max(0, Array.IndexOf(Compressions, settings.compression));
             settings.compression = Compressions[EditorGUILayout.Popup(new GUIContent("Compression", "Texture compression of the lightmaps. None keeps full quality but takes far more memory."), c, CompressionNames)];
-            int dir = EditorGUILayout.Popup(new GUIContent("Directional", "Shows normal maps in baked light, with one more texture per lightmap. Dominant Direction: Unity's format, for any shader. MonoSH: sharper relief and shine, " +
-                "in Bakery's format, for shaders with a MonoSH option (Bakery, Mochie, VRChat Standard Lite): turn it on in the materials. Other shaders still show it, a little less exact."),
-                !settings.directional ? 0 : settings.monoSH ? 2 : 1, DirectionalNames);
-            settings.directional = dir > 0; settings.monoSH = dir == 2;
+            int dir = EditorGUILayout.Popup(new GUIContent("Directional", "Shows normal maps in baked light. Dominant Direction: Unity's format, for any shader. MonoSH: sharper relief and shine, " +
+                "in Bakery's format, for shaders with a MonoSH option (Bakery, Mochie, VRChat Standard Lite): turn it on in the materials. Other shaders still show it, a little less exact. " +
+                "Both take one more texture per lightmap. SH: MonoSH with a direction for each color, 3 more textures. RNM: Bakery's older format, 2 more. " +
+                "SH and RNM show right only on materials set to them, and a script binds them: not for VRChat worlds."),
+                settings.Format, DirectionalNames);
+            settings.Format = dir;
             settings.lightProbes = EditorGUILayout.Toggle(new GUIContent("Light Probes", "Also bakes the scene's light probes, which light moving and non-lightmapped objects."), settings.lightProbes);
             settings.denoise = EditorGUILayout.Toggle(new GUIContent("Denoise", "Edge-aware filter on bounced light. Direct light is never blurred."), settings.denoise);
             settings.fixSeams = EditorGUILayout.Toggle(new GUIContent("Fix Seams", "Matches lightmap texels on both sides of UV seams, so smooth surfaces show no line there."), settings.fixSeams);

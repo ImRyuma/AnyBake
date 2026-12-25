@@ -5,6 +5,7 @@
 #pragma kernel Dilate
 #pragma kernel DirResolve
 #pragma kernel DirEncode
+#pragma kernel AxisResolve
 #pragma kernel MaskResolve
 
 #include "AnyBakeCore.hlsl"
@@ -16,6 +17,8 @@ int _Step;
 float _TexelSize; // world size of one lightmap texel
 float _Total;     // samples per texel
 int _MonoSH;
+Texture2DArray<float4> _AxesIn;
+int _Axis;
 
 [numthreads(8, 8, 1)]
 void Bake(uint3 id : SV_DispatchThreadID) { BakeTexel(id.xy); }
@@ -137,6 +140,15 @@ void DirEncode(uint3 id : SV_DispatchThreadID)
             if (_Src[q].a != 0 && dot(m, m) > 1e-6 && dot(normalize(m), n) < 0.9) d = 0;
         }
     _Dst[id.xy] = float4(d * 0.5 + 0.5, dot(n, d) * 0.5 + 0.5);
+}
+
+// SH and RNM: how much of each color's light comes along one axis; same valid texels as Combine.
+[numthreads(8, 8, 1)]
+void AxisResolve(uint3 id : SV_DispatchThreadID)
+{
+    float3 all = float3(_AxesIn[uint3(id.xy, 0)].a, _AxesIn[uint3(id.xy, 1)].a, _AxesIn[uint3(id.xy, 2)].a);
+    bool valid = _Pos[id.xy].w != 0 && _DirectIn[id.xy].a <= BURIED * _Total;
+    _Dst[id.xy] = valid ? float4(_AxesIn[uint3(id.xy, _Axis)].rgb / max(all, 1e-6), 1) : float4(0, 0, 0, 0);
 }
 
 // Shadowmask: visibility sums -> fraction per channel; texels Combine drops get -1 so the CPU dilation fills them.
