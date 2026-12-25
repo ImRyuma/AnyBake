@@ -2124,7 +2124,7 @@ namespace AnyBake
             if (lightData.Count == 0) lightData.AddRange(new Vector4[7]); // buffers cannot be empty
             var cellBuf = new ComputeBuffer(lightCells.Length / 4, 16); cellBuf.SetData(lightCells);
             var idBuf = new ComputeBuffer(lightIds.Length, 4); idBuf.SetData(lightIds);
-            var nodeBuf = rt ? null : new ComputeBuffer(nodes.Length, 32);
+            var nodeBuf = rt ? null : new ComputeBuffer(nodes.Length, Bvh.Stride);
             var triBuf = new ComputeBuffer(triCount, 48);
             var uvBuf = new ComputeBuffer(triCount, 32);
             var matBuf = new ComputeBuffer(matData.Count / 4, 64);

@@ -174,7 +174,7 @@ namespace AnyBake
                     uvs[i * 2 + 1].z = t / 2; // material
                 }
                 Func<int, int, ComputeBuffer> buffer = (count, stride) => { var b = new ComputeBuffer(count, stride); dispose.Add(b.Release); return b; };
-                var nodeBuf = buffer(nodes.Length, 32); nodeBuf.SetData(nodes);
+                var nodeBuf = buffer(nodes.Length, Bvh.Stride); nodeBuf.SetData(nodes);
                 var triBuf = buffer(4, 48); triBuf.SetData(tris);
                 var uvBuf = buffer(4, 32); uvBuf.SetData(uvs);
                 var matBuf = buffer(2, 64); matBuf.SetData(new[] { Vector4.one, Vector4.zero, new Vector4(1, 1, 0, 0), Vector4.zero, new Vector4(1, 1, 1, 0), Vector4.zero, new Vector4(1, 1, 0, 0), new Vector4(0, 0, 0.5f, 0) });

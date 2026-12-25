@@ -1,7 +1,7 @@
 // Shared by AnyBake.compute (software BVH) and AnyBakeRT.raytrace (hardware ray tracing).
 
 // Layouts must match Bvh.cs / Baker.cs.
-struct Node { float3 mn; int leftFirst; float3 mx; int count; };
+struct Node { float4 mnx, mny, mnz, mxx, mxy, mxz; int4 child; };
 struct Tri { float4 v0, e1, e2; };
 #include "AnyBakeMat.hlsl"
 // pos.w: 0 directional (pos.xyz = direction to light), 1 point, 2 spot, 3 rectangle, 4 disc (pos.xyz = center). color.w: range.
@@ -142,13 +142,13 @@ int HitOnce(float3 o, float3 d, inout float t, int any, uint cut, out float2 bar
     return p.prim;
 }
 #else
-#define STACK 48
-float Slab(float3 o, float3 inv, float3 mn, float3 mx, float tmax)
+#define STACK 64
+// Where the ray enters each child of a node, MISS where it does not.
+float4 Slabs(float3 o, float3 inv, Node n, float tmax)
 {
-    float3 t0 = (mn - o) * inv, t1 = (mx - o) * inv;
-    float3 a = min(t0, t1), b = max(t0, t1);
-    float tn = max(max(a.x, a.y), max(a.z, 0)), tf = min(min(b.x, b.y), min(b.z, tmax));
-    return tn <= tf ? tn : MISS;
+    float4 x0 = (n.mnx - o.x) * inv.x, x1 = (n.mxx - o.x) * inv.x, y0 = (n.mny - o.y) * inv.y, y1 = (n.mxy - o.y) * inv.y, z0 = (n.mnz - o.z) * inv.z, z1 = (n.mxz - o.z) * inv.z;
+    float4 tn = max(max(min(x0, x1), min(y0, y1)), max(min(z0, z1), 0)), tf = min(min(max(x0, x1), max(y0, y1)), min(max(z0, z1), tmax));
+    return tn <= tf && n.child != 0 ? tn : MISS;
 }
 
 bool TriHit(Tri t, float3 o, float3 d, inout float tmax, inout float2 bary)
@@ -178,40 +178,44 @@ int HitOnce(float3 o, float3 d, inout float t, int any, uint cut, out float2 bar
     d = float3(abs(d.x) < 1e-9 ? 1e-9 : d.x, abs(d.y) < 1e-9 ? 1e-9 : d.y, abs(d.z) < 1e-9 ? 1e-9 : d.z);
     float3 inv = 1 / d;
     int stack[STACK];
+    float enter[STACK]; // where the ray enters the box of each child put aside: dropped if a hit came before it
     int sp = 0, node = 0, hit = -1;
-    if (Slab(o, inv, _Nodes[0].mn, _Nodes[0].mx, t) >= MISS) return -1;
     while (true)
     {
-        Node n = _Nodes[node];
-        if (n.count > 0)
+        if (node >= 0)
         {
-            for (int i = 0; i < n.count; i++)
+            Node n = _Nodes[node];
+            float4 e = Slabs(o, inv, n, t);
+            int4 c = n.child;
+            // Farthest first (missed ones are farthest of all): the nearest child is next, the others wait.
+            if (e.x < e.y) { e.xy = e.yx; c.xy = c.yx; }
+            if (e.z < e.w) { e.zw = e.wz; c.zw = c.wz; }
+            if (e.x < e.z) { e.xz = e.zx; c.xz = c.zx; }
+            if (e.y < e.w) { e.yw = e.wy; c.yw = c.wy; }
+            if (e.y < e.z) { e.yz = e.zy; c.yz = c.zy; }
+            if (e.x < MISS) { stack[sp] = c.x; enter[sp++] = e.x; }
+            if (e.y < MISS) { stack[sp] = c.y; enter[sp++] = e.y; }
+            if (e.z < MISS) { stack[sp] = c.z; enter[sp++] = e.z; }
+            if (e.w < MISS) { node = c.w; continue; }
+        }
+        else
+        {
+            int first = ~node >> 2, count = (~node & 3) + 1;
+            for (int i = first; i < first + count; i++)
             {
                 float tt = t;
                 float2 bb = 0;
                 // HLSL's && and || run both sides: a tint must only come from glass the ray meets.
-                [branch] if (!TriHit(_Tris[n.leftFirst + i], o, d, tt, bb)) continue;
-                if (!Cut(n.leftFirst + i, bb, cut, gTint))
+                [branch] if (!TriHit(_Tris[i], o, d, tt, bb)) continue;
+                if (!Cut(i, bb, cut, gTint))
                 {
                     t = tt; bary = bb;
-                    hit = n.leftFirst + i;
+                    hit = i;
                     if (any && any != SOLID_RAY) return hit;
                 }
             }
         }
-        else
-        {
-            int na = n.leftFirst, nb = na + 1;
-            float ta = Slab(o, inv, _Nodes[na].mn, _Nodes[na].mx, t);
-            float tb = Slab(o, inv, _Nodes[nb].mn, _Nodes[nb].mx, t);
-            if (tb < ta) { int ni = na; na = nb; nb = ni; float tf = ta; ta = tb; tb = tf; }
-            if (ta < MISS)
-            {
-                if (tb < MISS && sp < STACK) stack[sp++] = nb;
-                node = na;
-                continue;
-            }
-        }
+        while (sp > 0 && enter[sp - 1] >= t) sp--;
         if (sp == 0) break;
         node = stack[--sp];
     }
