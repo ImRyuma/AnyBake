@@ -141,7 +141,7 @@ namespace AnyBake
             }
             if (contributors == 0)
                 EditorGUILayout.HelpBox("Nothing to bake: mark the objects that should get lightmaps as Static (Contribute GI), with Receive Global Illumination set to Lightmaps.", MessageType.Warning);
-            bool sky = RenderSettings.ambientMode == AmbientMode.Skybox && RenderSettings.skybox ? true
+            bool sky = settings.bakeryScene || RenderSettings.ambientMode == AmbientMode.Skybox && RenderSettings.skybox ? true
                 : RenderSettings.ambientMode == AmbientMode.Trilight ? RenderSettings.ambientSkyColor.maxColorComponent > 0 || RenderSettings.ambientEquatorColor.maxColorComponent > 0 || RenderSettings.ambientGroundColor.maxColorComponent > 0
                 : RenderSettings.ambientLight.maxColorComponent > 0;
             if (lightmapped > 0 && bakedLights == 0 && !sky)
