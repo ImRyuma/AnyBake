@@ -660,6 +660,34 @@ namespace AnyBake
                         UnityEngine.Object.DestroyImmediate(panel); UnityEngine.Object.DestroyImmediate(wallGo);
                     }
 
+                    // Lights switched from Bakery fade as its own do: 1 - (distance / range)^4 over 1 + 25 (distance / range)^2, or over distance^2 +
+                    // minimum radius^2; a cone by the square of its ramp.
+                    if (!Baker.Hdrp)
+                    {
+                        light.enabled = false;
+                        var faded = NewLight("Lamp"); faded.type = LightType.Point; faded.range = 8; faded.color = Color.white; faded.intensity = 1; faded.lightmapBakeType = LightmapBakeType.Baked; faded.shadows = LightShadows.None;
+                        faded.transform.position = new Vector3(-2, 2, -2); faded.transform.rotation = Quaternion.Euler(90, 0, 0);
+                        var read = BakeryImport.Falloff; float worst = 0; string values = "";
+                        try
+                        {
+                            foreach (float kind in new[] { 2, 4 }) foreach (bool spot in new[] { false, true })
+                            {
+                                BakeryImport.Falloff = l => kind;
+                                faded.type = spot ? LightType.Spot : LightType.Point; faded.spotAngle = 90; faded.innerSpotAngle = 45;
+                                var fadedRaw = Baker.Bake(new BakeSettings { texelsPerUnit = 10, atlasSize = 256, samples = 64, bounces = 0, denoise = false, lightProbes = false, hardwareRT = hw });
+                                foreach (float x in new[] { 0, 1.2f })
+                                {
+                                    float d2 = 4 + x * x, x2 = d2 / 64, cos = 2 / Mathf.Sqrt(d2), outer = Mathf.Cos(Mathf.PI / 4), ramp = spot ? Mathf.Clamp01((cos - outer) / (Mathf.Cos(Mathf.PI / 8) - outer)) : 1;
+                                    float exact = cos * ramp * ramp * (1 - x2 * x2) / (kind == 2 ? 1 + 25 * x2 : d2 + 1), got = (at(fadedRaw, -2 + x, -2) + at(fadedRaw, -2 - x, -2)) / 2;
+                                    worst = Mathf.Max(worst, Mathf.Abs(got - exact) / exact); values += got.ToString("0.000") + "/" + exact.ToString("0.000") + " ";
+                                }
+                            }
+                        }
+                        finally { BakeryImport.Falloff = read; }
+                        Check(worst < 0.04f, "lights switched from Bakery fade as they did (" + values + ")");
+                        UnityEngine.Object.DestroyImmediate(faded.gameObject);
+                    }
+
                     // Rectangle light: 2x2 emitter 1 unit above the floor. Analytic value under its center is 0.554.
                     light.enabled = false;
                     var rect = NewLight("Rect");

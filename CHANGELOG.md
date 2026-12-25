@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Switch from Bakery**: one button takes over a scene set up for Bakery, with its lights, sky, glowing meshes, volumes, settings and materials. The lights
+  keep their brightness, falloff and shadow softness (within 3% of Bakery's own bakes in most cases).
 - Software ray tracing is about 20% faster on a level of 2.2 million triangles.
 
 ## 0.5.1-beta.1 - 2026-12-23
