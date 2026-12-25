@@ -65,7 +65,7 @@ namespace AnyBake
         // Index of the material's META pass (the one Unity's own bake renders for bounce color), -1 if none.
         internal static int MetaPass(Material m)
         {
-            for (int p = 0; p < m.passCount; p++) if (m.GetPassName(p).ToUpperInvariant() == "META") return p;
+            for (int p = 0; p < m.passCount; p++) if (m.GetPassName(p).ToUpperInvariant() == "META" || m.shader.FindPassTagValue(p, new ShaderTagId("LightMode")).name.ToUpperInvariant() == "META") return p; // Unity goes by the tag, the name is optional
             return -1;
         }
 
@@ -658,6 +658,7 @@ namespace AnyBake
 
         // The path tracer's lights by place (layout: see _LightIds in AnyBakeCore.hlsl), so that a point only looks at the lights
         // whose range reaches it. lights: 7 vectors each, as in Baker. Returns _LightGrid.
+        const int LampHead = 48; // LAMP_HEAD in AnyBakeCore.hlsl
         internal static Vector4 LightGrid(List<Vector4> lights, out int[] cells, out uint[] ids)
         {
             int count = lights.Count / 7;
@@ -694,6 +695,18 @@ namespace AnyBake
             }
             int slots = Mathf.NextPowerOfTwo(lists.Count * 2 + 1);
             cells = new int[slots * 4];
+            // Strongest first, as seen from the nearest point of the cell: the path tracer looks at all of these, and at a share of the rest.
+            System.Threading.Tasks.Parallel.ForEach(lists.Where(l => l.Value.Count > LampHead), kv =>
+            {
+                Vector3 min = (Vector3)kv.Key * size;
+                var power = kv.Value.ToDictionary(i => i, i =>
+                {
+                    int k = (int)i * 7; Vector3 p = lights[k], c = lights[k + 1], ind = lights[k + 6];
+                    c = Vector3.Max(c, ind);
+                    return (c.x + c.y + c.z) * (lights[k].w > 2 ? lights[k + 2].w : 1) / ((Vector3.Max(min, Vector3.Min(p, min + Vector3.one * size)) - p).sqrMagnitude + size * size * 0.01f);
+                });
+                kv.Value.Sort((a, b) => power[b] != power[a] ? power[b].CompareTo(power[a]) : a.CompareTo(b));
+            });
             foreach (var kv in lists)
             {
                 uint s;

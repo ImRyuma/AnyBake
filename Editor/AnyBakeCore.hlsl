@@ -376,6 +376,18 @@ float3 Cookie(Light l, float3 p, float3 L, float dist)
     return k.tex.z > 0 ? c.a : c.rgb;
 }
 
+// Many lights in range: a texel's direct light sends about LAMP_RAYS shadow rays per call. A light gets its ray with a chance in proportion to
+// its unshadowed light here (gPick: rays per unit of light, 0: a ray for every light), and counts for as many as that chance leaves out. gTurn
+// spreads the picks evenly over the list. gPick -1: only adds that light up, in gReach.
+#define LAMP_RAYS 16
+// A place's list starts with the lights that can matter most there (see LightGrid in Baker.cs). Past this many, an even share is looked at.
+#define LAMP_HEAD 48
+static uint2 gSpot = 0; // a texel's direct light: its number and a seed, so that its points on an area light are spread evenly. 0: random points
+// Area lights' direct light, kept apart: a surface that sees a sliver of one through a gap stays grainy however many points are tried, so it
+// goes to the denoiser with the bounced light. Not with ambient occlusion, which treats direct and bounced light differently.
+static float3 gSoft = 0;
+static float gPick = 0, gTurn = 0, gReach = 0;
+
 // one: the only light to take, -1 for all of them.
 // unshadowed: a texel of a renderer with Receive Shadows off. As in Unity's bake, only its own direct light ignores shadows,
 // not the light it bounces.
@@ -387,13 +399,16 @@ float3 Direct(float3 p, float3 n, bool first, bool unshadowed, int one, inout ui
     float3 rC = 0, rL = 0;
     uint list = one < 0 ? LightList(p) : 0, far = _LightIds[0];
     uint count = one < 0 ? far + (list > 0 ? _LightIds[list] : 0) : 1;
-    for (uint i = 0; i < count; i++)
+    uint head = far + LAMP_HEAD, step = count < head + 2 * LAMP_RAYS ? 1 : (count - head) / LAMP_RAYS, skip = step > 1 ? min((uint)(Rnd(rng) * step), step - 1) : 0;
+    for (uint i = 0; i < count; i += i < head ? 1 : step)
     {
+        if (i == head) i += skip;
         Light l = _Lights[one >= 0 ? (uint)one : i < far ? _LightIds[1 + i] : _LightIds[list + 1 + i - far]];
         // Mixed light: direct stays realtime, only its shadowmask is baked. Subtractive (2): the same, but for probes only.
         bool maskOnly = first && (l.flags.x == 0 || _Probe && l.flags.x == 2);
         if (maskOnly && l.ind.w < 0) continue;
-        float3 L = l.pos.xyz, c = first ? l.color.rgb : l.ind.rgb;
+        float share = i < head ? 1 : step; // a light looked at stands for the ones skipped
+        float3 L = l.pos.xyz, c = (first ? l.color.rgb : l.ind.rgb) * share;
         float dist = MISS;
         uint fz = (uint)l.flags.z;
         if (l.pos.w > 2)
@@ -402,7 +417,7 @@ float3 Direct(float3 p, float3 n, bool first, bool unshadowed, int one, inout ui
             float3 pc = l.pos.xyz - p;
             if (dot(pc, pc) > l.color.w * l.color.w) continue;
             // One random point on the rectangle (or disc, uniform over its area) per call; one-sided emitter.
-            float2 s = float2(2 * Rnd(rng) - 1, 2 * Rnd(rng) - 1);
+            float2 s = 2 * (gSpot.y > 0 ? Sobol(gSpot.x, MixBits(gSpot.y ^ (i * 0x9E3779B9u))) : float2(Rnd(rng), Rnd(rng))) - 1;
             float3 x;
             // A rectangle seen from close by is sampled over the solid angle it covers: no noise from its distance falloff
             // (a point under a big panel was 46% noisy texel to texel at 256 samples). Small or far: uniform over its area.
@@ -492,7 +507,8 @@ float3 Direct(float3 p, float3 n, bool first, bool unshadowed, int one, inout ui
         [branch] if (l.u.w > 0 && (l.pos.w == 0 || l.pos.w == 1 || l.pos.w == 2))
         {
             float3 T = normalize(cross(abs(L.y) < 0.9 ? float3(0, 1, 0) : float3(1, 0, 0), L));
-            float a = 6.2831853 * Rnd(rng), r = l.u.w * sqrt(Rnd(rng));
+            float2 q = gSpot.y > 0 ? Sobol(gSpot.x, MixBits(gSpot.y ^ (i * 0x9E3779B9u))) : float2(Rnd(rng), Rnd(rng));
+            float a = 6.2831853 * q.x, r = l.u.w * sqrt(q.y);
             S = L * (l.pos.w > 0 ? dist : 1) + (T * cos(a) + cross(L, T) * sin(a)) * r;
             if (dot(n, S) <= 0) continue; // that part of the light is behind the surface
             if (l.pos.w > 0) dist = length(S);
@@ -510,16 +526,24 @@ float3 Direct(float3 p, float3 n, bool first, bool unshadowed, int one, inout ui
         float t = l.pos.w > 2 ? dist * 0.999 : dist; // a lamp's own mesh may lie in the area light's plane
         float2 unused;
         bool clear = (fz & 1) == 0 || unshadowed;
+        [branch] if (gPick != 0 && !maskOnly && !clear)
+        {
+            float w = Lum(c) * ndl;
+            if (gPick < 0) { gReach += w; continue; }
+            float chance = min(1, w * gPick), turn = gTurn;
+            gTurn += chance;
+            if (chance < 1) { if (floor(gTurn) == floor(turn)) continue; c /= chance; }
+        }
         gTint = 1;
         [branch] if (!clear) clear = Hit(p, S, t, LIGHT_RAY, unused) < 0;
         if (clear) // flags.z: light casts shadows
         {
-            if (maskOnly) { gMask += float4(l.ind.w == 0, l.ind.w == 1, l.ind.w == 2, l.ind.w == 3) * Lum(gTint); continue; } // no dynamic index: FXC cannot unroll it
+            if (maskOnly) { gMask += float4(l.ind.w == 0, l.ind.w == 1, l.ind.w == 2, l.ind.w == 3) * Lum(gTint) * share; continue; } // no dynamic index: FXC cannot unroll it
             // A probe takes the light itself, not its cosine to the axis: it is placed by direction later. Surfaces its rays
             // bounce off take the cosine as any surface does.
             c *= gTint;
             float w = !first ? ndl : _Probe ? 1 : TexelCos(ndl);
-            sum += c * w;
+            [branch] if (gSpot.y > 0 && l.pos.w > 2 && _AO.x == 0) gSoft += c * w; else sum += c * w;
             Came(from, c * w, L);
         }
     }
@@ -660,6 +684,9 @@ void BakeTexel(uint2 id)
         gMask = 0;
         if (any(Direct(p0, N, true, false, -1, rng, unusedDir) > 0) || any(gMask > 0)) back = -1e6; // a lamp reaches it: not inside anything
     }
+    uint near = _Probe ? 0 : LightList(p0);
+    bool many = near > 0 && _LightIds[near] > LAMP_RAYS;
+    gReach = 0; gSoft = 0;
     float occ = 0;
     bool glowOnly = _Bounces < 0 && !_Probe;
     int bounces = glowOnly ? 1 : max(_Bounces, 0);
@@ -692,8 +719,16 @@ void BakeTexel(uint2 id)
             if (ph >= 0 && dot(cross(_Tris[ph].e1.xyz, _Tris[ph].e2.xyz), pv) < 0) pj = p0;
             From lamps = (From)0;
             float every = _GI.z;
+            [branch] if (many)
+            {
+                if (gReach == 0) { gPick = -1; Direct(p0, N, true, false, -1, rng, unusedDir); }
+                gPick = gReach > 0 ? LAMP_RAYS / gReach : 0;
+                gTurn = Rnd(rng);
+            }
             gMask = 0;
+            gSpot = uint2((done + s) / 4, seed | 1);
             dsum += Direct(pj, N, true, ((uint)Nw.w & 1) != 0, -1, rng, lamps) * every;
+            gPick = 0; gSpot = 0;
             msum += gMask * every;
             from.mean += lamps.mean * every; from.x += lamps.x * every; from.y += lamps.y * every; from.z += lamps.z * every; from.all += lamps.all * every;
         }
@@ -807,6 +842,6 @@ void BakeTexel(uint2 id)
     }
     // alpha: samples of the texel, 0 where it is mostly inside geometry, so the AO filter does not spread its darkness
     if (!_Probe && _AO.x > 0) _Occ[id] = _Occ[id] + float4(occ, 0, 0, back <= BURIED * _Samples ? _Samples : 0);
-    _Accum[id] = acc + float4(sum * _GI.x, _Samples);
+    _Accum[id] = acc + float4(sum * _GI.x + gSoft * _GI.z, _Samples);
     _Direct[id] = _Direct[id] + float4(dsum, back);
 }
