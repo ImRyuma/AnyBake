@@ -38,6 +38,7 @@ namespace AnyBake
         public int probeDirections = 256;   // directions traced around each light probe
         public int probeSamples = 64;       // paths per probe direction
         public int materialTextureSize = 256; // material textures are resampled to this size for bounce color
+        public bool bakeryScene = false;    // set by BakeryImport.Switch: the sky and the glow of Bakery's Light Meshes come from its components
     }
 
     public static class Baker
@@ -764,6 +765,60 @@ namespace AnyBake
                 r.st = new Vector4(r.scale, r.scale, place[i].x + 2 - r.uvMin.x * r.scale, place[i].y + 2 - r.uvMin.y * r.scale) / size;
             }
             return free.Count;
+        }
+
+        // Fills the sky cube with a cubemap turned and tinted, or with one color; upperHalf: nothing below the horizon.
+        static void DrawSky(RenderTexture cube, Cubemap map, Quaternion turn, Color tint, bool upperHalf)
+        {
+            int n = cube.width;
+            var from = new Color[6][];
+            var prev = RenderTexture.active;
+            for (int f = 0; map && f < 6; f++)
+            {
+                // Halved down to the size of the sky cube, so that a small sun keeps its light.
+                var face = new Texture2D(map.width, map.width, map.graphicsFormat, UnityEngine.Experimental.Rendering.TextureCreationFlags.None);
+                Graphics.CopyTexture(map, f, 0, face, 0, 0);
+                Texture src = face; RenderTexture last = null;
+                for (int size = Mathf.Max(n, map.width / 2); ; size = Mathf.Max(n, size / 2))
+                {
+                    var half = RenderTexture.GetTemporary(size, size, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear);
+                    Graphics.Blit(src, half);
+                    if (last) RenderTexture.ReleaseTemporary(last);
+                    src = last = half;
+                    if (size == n) break;
+                }
+                var read = new Texture2D(n, n, TextureFormat.RGBAFloat, false, true);
+                RenderTexture.active = last;
+                read.ReadPixels(new Rect(0, 0, n, n), 0, 0);
+                from[f] = read.GetPixels();
+                RenderTexture.ReleaseTemporary(last); Object.DestroyImmediate(read); Object.DestroyImmediate(face);
+            }
+            RenderTexture.active = prev;
+            var faces = new Cubemap(n, TextureFormat.RGBAHalf, false);
+            for (int f = 0; f < 6; f++)
+            {
+                var px = new Color[n * n];
+                for (int y = 0; y < n; y++)
+                    for (int x = 0; x < n; x++)
+                    {
+                        float u = (x + 0.5f) / n * 2 - 1, v = (y + 0.5f) / n * 2 - 1;
+                        // Unity's cube face layout, rows from the top.
+                        Vector3 d = f == 0 ? new Vector3(1, -v, -u) : f == 1 ? new Vector3(-1, -v, u) : f == 2 ? new Vector3(u, 1, v) : f == 3 ? new Vector3(u, -1, -v) : f == 4 ? new Vector3(u, -v, 1) : new Vector3(-u, -v, -1);
+                        if (upperHalf && d.y < 0) continue;
+                        if (!map) { px[y * n + x] = tint; continue; }
+                        d = turn * d;
+                        Vector3 a = new Vector3(Mathf.Abs(d.x), Mathf.Abs(d.y), Mathf.Abs(d.z));
+                        int g; Vector2 q;
+                        if (a.x >= a.y && a.x >= a.z) { g = d.x > 0 ? 0 : 1; q = new Vector2(d.x > 0 ? -d.z : d.z, -d.y) / a.x; }
+                        else if (a.y >= a.z) { g = d.y > 0 ? 2 : 3; q = new Vector2(d.x, d.y > 0 ? d.z : -d.z) / a.y; }
+                        else { g = d.z > 0 ? 4 : 5; q = new Vector2(d.z > 0 ? d.x : -d.x, -d.y) / a.z; }
+                        px[y * n + x] = from[g][Mathf.Min(n - 1, (int)((q.y * 0.5f + 0.5f) * n)) * n + Mathf.Min(n - 1, (int)((q.x * 0.5f + 0.5f) * n))] * tint;
+                    }
+                faces.SetPixels(px, (CubemapFace)f);
+            }
+            faces.Apply();
+            for (int f = 0; f < 6; f++) Graphics.CopyTexture(faces, f, 0, cube, f, 0);
+            Object.DestroyImmediate(faces);
         }
 
         // For each texel of the sky cube, face after face, the running sum of its share of the sky's light; null for an even sky,
@@ -1725,15 +1780,19 @@ namespace AnyBake
             // What gets baked: mesh renderers, and terrains as meshes made for this bake (in temp, freed at the end).
             var sources = new List<(Component owner, Mesh mesh, Matrix4x4 l2w, Material[] mats, float lmScale, bool receives, bool occluder, int flags, int texelFlags)>();
             Func<ShadowCastingMode, int> castFlag = c => c == ShadowCastingMode.Off ? 2 : 0;
+            var glows = new Dictionary<Component, (Color color, Texture map)>();
             foreach (var mr in All<MeshRenderer>())
             {
                 if (!mr.enabled || !mr.gameObject.activeInHierarchy) continue;
-                if (!GameObjectUtility.AreStaticEditorFlagsSet(mr.gameObject, StaticEditorFlags.ContributeGI)) continue;
+                bool still = GameObjectUtility.AreStaticEditorFlagsSet(mr.gameObject, StaticEditorFlags.ContributeGI);
+                Color glowColor; Texture glowMap; // Bakery's Light Meshes light the scene whether static or not
+                if (s.bakeryScene && BakeryImport.Glow(mr, out glowColor, out glowMap)) glows[mr] = (glowColor, glowMap);
+                else if (!still) continue;
                 var mf = mr.GetComponent<MeshFilter>();
                 int group;
                 lodGroup.TryGetValue(mr, out group);
                 if (mf && mf.sharedMesh)
-                    sources.Add((mr, mf.sharedMesh, mr.localToWorldMatrix, mr.sharedMaterials, mr.scaleInLightmap, mr.receiveGI == ReceiveGI.Lightmaps, !lodOnly.Contains(mr), castFlag(mr.shadowCastingMode) + (lodOnly.Contains(mr) ? 0 : 4 * group), (mr.receiveShadows ? 0 : 1) + (lodOnly.Contains(mr) ? 2 * group : 0)));
+                    sources.Add((mr, mf.sharedMesh, mr.localToWorldMatrix, mr.sharedMaterials, mr.scaleInLightmap, still && mr.receiveGI == ReceiveGI.Lightmaps, !lodOnly.Contains(mr), castFlag(mr.shadowCastingMode) + (lodOnly.Contains(mr) ? 0 : 4 * group), (mr.receiveShadows ? 0 : 1) + (lodOnly.Contains(mr) ? 2 * group : 0)));
             }
             foreach (var t in All<Terrain>())
             {
@@ -1795,6 +1854,15 @@ namespace AnyBake
                     drawn = drawn && mat; // Unity 6 also skips an empty slot; before, it blocks light
 #endif
                     int mi = !drawn ? 0 : over.Length > 1 ? stackOf(over, src.flags) : matOf(mat, src.flags);
+                    (Color color, Texture map) glow;
+                    if (drawn && glows.TryGetValue(src.owner, out glow))
+                    {
+                        // The same material with another glow.
+                        Vector4 e = matData[mi * 4 + 1], sl = matData[mi * 4 + 3];
+                        matData.AddRange(new[] { matData[mi * 4], new Vector4(glow.color.r, glow.color.g, glow.color.b, e.w), matData[mi * 4 + 2], new Vector4(sl.x, slice(glow.map), sl.z, sl.w) });
+                        if (metaMats.Contains(mi)) metaMats.Add(matData.Count / 4 - 1);
+                        mi = matData.Count / 4 - 1;
+                    }
                     bool tints = tint.Length == local.Length && drawn && occluder && mat && !KnownShader(mat.shader) && MetaPass(mat) >= 0;
                     if (tints && !vertexPower.ContainsKey(mat)) vertexPower[mat] = VertexColorPower(mat);
                     tints = tints && vertexPower[mat] > 0;
@@ -1976,6 +2044,8 @@ namespace AnyBake
                 float innerHalf = GraphicsSettings.currentRenderPipeline ? l.innerSpotAngle * 0.5f * Mathf.Deg2Rad
                     : Mathf.Atan(Mathf.Tan(l.spotAngle * 0.5f * Mathf.Deg2Rad) * 46f / 64f);
                 if (hdrpGI != null && l.type == LightType.Spot) innerHalf = hdrpGI[li].innerConeAngle * 0.5f;
+                float falloff = BakeryImport.Falloff(l);
+                if (falloff > 0) innerHalf = l.innerSpotAngle * 0.5f * Mathf.Deg2Rad;
                 float cosInner = Mathf.Max(Mathf.Cos(innerHalf), cosOuter + 1e-4f);
                 Vector3 u = tr.right * area.x * 0.5f, v = tr.up * area.y * 0.5f;
                 if (disc) { u = tr.right * area.x; v = tr.up * area.x; } // areaSize.x is the disc's radius
@@ -1986,7 +2056,9 @@ namespace AnyBake
                 // diagonal, disc: half its areaSize.x). Before Unity 6, Light.range already returns that sum (measured on 2022.3).
                 float reach = l.range;
 #if UNITY_6000_0_OR_NEWER
-                if (rect) reach += disc ? area.x * 0.5f : area.magnitude * 0.5f;
+                if (rect && falloff == 0) reach += disc ? area.x * 0.5f : area.magnitude * 0.5f;
+#else
+                if (rect && falloff > 0) reach -= disc ? area.x * 0.5f : area.magnitude * 0.5f; // Bakery's Cutoff alone
 #endif
                 d.Add(new Vector4(c.r, c.g, c.b, reach));
                 d.Add(new Vector4(f.x, f.y, f.z, disc ? Mathf.PI * area.x * area.x : rect ? area.x * area.y : box ? l.range : cosOuter));
@@ -2018,7 +2090,7 @@ namespace AnyBake
                     cookieData.Add(new Vector4(first, dir && cookie.wrapMode == TextureWrapMode.Repeat ? 1 : 0, UnityEngine.Experimental.Rendering.GraphicsFormatUtility.HasAlphaChannel(cookie.graphicsFormat) ? 1 : 0, 0));
                 }
                 else cookie = null;
-                d.Add(new Vector4(mixed && mixedMode == MixedLightingMode.Subtractive ? 2 : bakeDirect ? 1 : 0, box ? Vector3.Dot(origin, f) : cosInner, (l.shadows != LightShadows.None ? 1 : 0) + (cookie ? cookieData.Count / 3 * 2 : 0), GraphicsSettings.currentRenderPipeline ? 0 : 1));
+                d.Add(new Vector4(mixed && mixedMode == MixedLightingMode.Subtractive ? 2 : bakeDirect ? 1 : 0, box ? Vector3.Dot(origin, f) : cosInner, (l.shadows != LightShadows.None ? 1 : 0) + (cookie ? cookieData.Count / 3 * 2 : 0), falloff > 0 ? falloff : GraphicsSettings.currentRenderPipeline ? 0 : 1));
                 // Soft shadows as in Unity's own bake: what the pipeline gives it, the shadow radius of point and spot lights, the shadow angle of
                 // directional ones in radians (which Unity takes as the radius of the sun's disc at distance 1, measured from 5 to 90 degrees).
                 float soft = dir || kind == GiType.Point || kind == GiType.Spot ? gi[li].shape0 : 0;
@@ -2140,10 +2212,14 @@ namespace AnyBake
             // HDRP puts its Static Lighting Sky (black without one) in the skybox material's _Tex every frame; a camera there
             // would draw the visual sky instead, so it is read directly.
             // Without a Static Lighting Sky set in the scene Unity's bake uses a black sky, though _Tex still holds a faint one.
-            var hdrpSky = Hdrp && HdrpStaticSkySet() && RenderSettings.skybox && RenderSettings.skybox.HasProperty("_Tex") ? RenderSettings.skybox.GetTexture("_Tex") : null;
-            bool skyCube = !Hdrp && RenderSettings.ambientMode == AmbientMode.Skybox && RenderSettings.skybox;
-            bool gradient = !Hdrp && RenderSettings.ambientMode == AmbientMode.Trilight;
-            var cube = new RenderTexture(skyCube ? 128 : gradient ? 32 : 4, skyCube ? 128 : gradient ? 32 : 4, 0, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear)
+            var hdrpSky = Hdrp && !s.bakeryScene && HdrpStaticSkySet() && RenderSettings.skybox && RenderSettings.skybox.HasProperty("_Tex") ? RenderSettings.skybox.GetTexture("_Tex") : null;
+            Cubemap bakerySky = null; Quaternion bakeryTurn = Quaternion.identity; bool upperHalf = false;
+            Color bakeryColor = s.bakeryScene ? BakeryImport.Sky(out bakerySky, out bakeryTurn, out upperHalf) : Color.black;
+            bool drawnSky = bakerySky || upperHalf;
+            bool skyCube = !Hdrp && !s.bakeryScene && RenderSettings.ambientMode == AmbientMode.Skybox && RenderSettings.skybox;
+            bool gradient = !Hdrp && !s.bakeryScene && RenderSettings.ambientMode == AmbientMode.Trilight;
+            int skySide = skyCube || drawnSky ? 128 : gradient ? 32 : 4;
+            var cube = new RenderTexture(skySide, skySide, 0, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear)
             { dimension = TextureDimension.Cube };
             var lightBuf = new ComputeBuffer(lightData.Count / 7, 112);
             float[] skyCdf = null; ComputeBuffer skyBuf = null;
@@ -2196,7 +2272,16 @@ namespace AnyBake
                 }
                 matBuf.SetData(matData.ToArray()); // after: META materials may have been given their UV range
                 Vector4 skyTop = Color.black, skyMid = Color.black, skyBot = Color.black;
-                if (skyCube)
+                if (s.bakeryScene)
+                {
+                    skyTop = skyMid = skyBot = bakeryColor;
+                    if (drawnSky)
+                    {
+                        DrawSky(cube, bakerySky, bakeryTurn, bakeryColor, upperHalf);
+                        skyCdf = SkyChances(cube);
+                    }
+                }
+                else if (skyCube)
                 {
                     var camGo = new GameObject("AnyBake Sky") { hideFlags = HideFlags.HideAndDontSave };
                     var cam = camGo.AddComponent<Camera>();
@@ -2238,7 +2323,7 @@ namespace AnyBake
                 }
                 else if (!Hdrp && (RenderSettings.ambientMode == AmbientMode.Flat || RenderSettings.ambientMode == AmbientMode.Skybox && !RenderSettings.skybox)) skyTop = skyMid = skyBot = RenderSettings.ambientLight.linear;
                 if (!gradient) skyTop.w = RenderSettings.ambientIntensity;
-                if (Hdrp) skyTop.w = 1;
+                if (Hdrp || s.bakeryScene) skyTop.w = 1;
                 if (probesOnly && probeNoSky) skyTop = skyMid = skyBot = Color.clear;
                 int bake = cs.FindKernel("Bake");
                 int groups = (A + 7) / 8;
@@ -2294,7 +2379,7 @@ namespace AnyBake
                 setBuf("_Emit", emitBuf); setInt("_EmitCount", emit.Count);
                 setTex("_Tex", texArray); setTex("_SkyCube", hdrpSky ? hdrpSky : cube);
                 setVec("_SkyTop", skyTop); setVec("_SkyMid", skyMid); setVec("_SkyBot", skyBot);
-                setInt("_UseSkyCube", (skyCube || gradient || hdrpSky) && !(probesOnly && probeNoSky) ? 1 : 0);
+                setInt("_UseSkyCube", (skyCube || gradient || hdrpSky || drawnSky) && !(probesOnly && probeNoSky) ? 1 : 0);
                 skyBuf = new ComputeBuffer(skyCdf != null ? skyCdf.Length : 1, 4);
                 if (skyCdf != null) skyBuf.SetData(skyCdf);
                 setBuf("_SkyCdf", skyBuf); setInt("_SkyRes", skyCdf != null && !(probesOnly && probeNoSky) ? cube.width : 0);

@@ -10,6 +10,7 @@ struct Tri { float4 v0, e1, e2; };
 // dir: forward + cos(outer) for spots, forward + area for rectangles and discs. flags.x: 1 = bake direct light (2: Subtractive), flags.y: cos(inner).
 // u, v: rectangle half-extent axes (disc: radius axes). Other lights: u.w = shadow softness (radius; directional: at distance 1). ind: color for bounced light (Indirect Multiplier),
 // ind.w: shadowmask channel of a mixed light (-1: none). flags.z: 1 = casts shadows, + 2 x (number of its cookie, from 1).
+// flags.w: how it fades with distance. 1 built-in pipeline, 0 the others; lights switched from Bakery: 2, or 3 + minimum radius squared (Physical Falloff).
 struct Light { float4 pos, color, dir, flags, u, v, ind; };
 
 #ifdef ANYBAKE_RT
@@ -410,6 +411,7 @@ float3 Direct(float3 p, float3 n, bool first, bool unshadowed, int one, inout ui
             L = v / max(dist, 1e-6);
             float cosL = dot(-L, l.dir.xyz);
             if (cosL <= 0) continue;
+            if (l.flags.w >= 2) { float x2 = d2 / (l.color.w * l.color.w); c *= saturate(1 - x2 * x2); } // Bakery's fade to its Cutoff
             c *= solid ? omega / 3.14159265 : cosL * l.dir.w / (3.14159265 * max(d2, 1e-4));
         }
         else if (l.pos.w > 0)
@@ -421,7 +423,9 @@ float3 Direct(float3 p, float3 n, bool first, bool unshadowed, int one, inout ui
             L = v / max(dist, 1e-6);
             float x2 = d2 / (l.color.w * l.color.w);
             // Built-in pipeline: Unity's legacy falloff, same as its realtime lights. Else inverse square, faded to the range.
-            c *= l.flags.w > 0 ? saturate((1 - x2) / 0.36) / (1 + 25 * x2) : (1 - x2 * x2) * (1 - x2 * x2) / max(d2, 1e-4);
+            // Bakery's (measured on its bakes, within 2%): the same curves, faded to the range by the fourth power of the distance.
+            if (l.flags.w >= 2) c *= (1 - x2 * x2) / (l.flags.w < 3 ? 1 + 25 * x2 : d2 + l.flags.w - 3);
+            else c *= l.flags.w > 0 ? saturate((1 - x2) / 0.36) / (1 + 25 * x2) : (1 - x2 * x2) * (1 - x2 * x2) / max(d2, 1e-4);
             if (l.pos.w > 1) // spot cone as Unity's own bake shapes it
             {
                 if (l.pos.w < 2) // pyramid: inside its four planes, no softening at the edge
@@ -435,7 +439,7 @@ float3 Direct(float3 p, float3 n, bool first, bool unshadowed, int one, inout ui
                     float cl = dot(-L, l.dir.xyz);
                     if (cl <= 0 || abs(dot(-L, k.x.xyz)) > cl || abs(dot(-L, k.y.xyz)) > cl) continue;
                 }
-                else if (l.flags.w > 0)
+                else if (l.flags.w > 0 && l.flags.w < 2)
                 {
                     // Built-in pipeline: a curve over the angle from the axis as a fraction of the half angle, the same for any
                     // spot angle (measured on Unity's bake at 20-120 degrees, within 0.03): full light up to 0.76, none at 1.

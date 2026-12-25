@@ -69,6 +69,22 @@ Lightmaps are written next to the scene in `<SceneName>_AnyBake/` (**Show Lightm
 object is added to the scene; it re-applies the lightmaps on load and keeps the settings they were baked with, which the
 window picks up again when the scene is opened. Keep it.
 
+### Coming from Bakery
+
+Open the scene and press **Switch from Bakery** in the window (or **Bake**, which asks). Nothing to set up again:
+
+- Bakery's direct, point, cone, cookie and area lights become Unity lights that give the same light. Its Sky Light and Light Meshes are read as they are.
+- Its settings are copied: texels per unit, bounces, samples, lightmap size, directional mode, denoising, seams, ambient occlusion.
+- Its volumes become AnyBake Volumes, which the same shaders read.
+- Materials set to SH or RNM are set to MonoSH, the format of the three that AnyBake bakes: Bakery's own shaders, Mochie, Poiyomi, Filamented, z3y. Only
+  Bakery's and Mochie's were tried. A Poiyomi material that is locked has to be unlocked first.
+
+What has no equivalent is listed at the end: IES files, light bitmasks, lightmap groups, volumes that turn. The scene as it was is kept in a copy named
+`(Bakery)`, and Bakery's components stay in the scene, switched off. From scripts: `BakeryImport.Switch(settings, notes)`.
+
+One light at a time on a floor, against Bakery 1.98's own bakes: 31 cases (falloffs, cones, sun, soft shadows, areas, sky colors and pictures) are within 3% of its light,
+but for area lights and glowing meshes cut short by their Cutoff (5 - 6% brighter). The built-in pipeline of Unity 2022.3 only; URP uses the same code, HDRP's light units differ.
+
 ### Lighting states: day, night, power off
 
 Bake the scene, type a name under **Lighting States** (Advanced and Expert modes) and press **Keep Last Bake**. Change the lights,

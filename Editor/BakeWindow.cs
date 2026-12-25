@@ -73,6 +73,7 @@ namespace AnyBake
         Light[] realtime = new Light[0];
         [SerializeField] string settingsFrom; // the scene the settings were loaded for: a script reload keeps the user's edits
         bool hasStorage;
+        string bakery; // what the scene holds of Bakery's, null when AnyBake reads it all
         AnyBakeStorage[] states = new AnyBakeStorage[0]; // lighting states kept in the active scene
         string stateName = "";
         float scannedTexels; // the texel density tinyEmitters was found for
@@ -117,6 +118,7 @@ namespace AnyBake
                 if (l.isActiveAndEnabled && Baker.ModeOf(l) != LightmapBakeType.Realtime) bakedLights++;
             realtime = Baker.All<Light>().Where(l => l.isActiveAndEnabled && Baker.ModeOf(l) == LightmapBakeType.Realtime).ToArray();
             hasStorage = Baker.Stores().Length > 0;
+            bakery = BakeryImport.Needed(settings) ? BakeryImport.Describe() : null;
             states = Baker.States(EditorSceneManager.GetActiveScene());
         }
 
@@ -132,9 +134,14 @@ namespace AnyBake
                 EditorGUILayout.HelpBox("Save the scene first: lightmaps are stored next to it.", MessageType.Warning);
                 if (GUILayout.Button("Save Scene")) { EditorSceneManager.SaveScene(scene); Rescan(); GUIUtility.ExitGUI(); }
             }
+            if (bakery != null && !string.IsNullOrEmpty(scene.path))
+            {
+                EditorGUILayout.HelpBox("This scene is set up for Bakery: " + bakery + ". AnyBake can take over its lights, sky and settings.", MessageType.Info);
+                if (GUILayout.Button("Switch from Bakery") && EditorUtility.DisplayDialog("AnyBake", SwitchText(), "Switch", "Cancel")) { SwitchFromBakery(); GUIUtility.ExitGUI(); }
+            }
             if (contributors == 0)
                 EditorGUILayout.HelpBox("Nothing to bake: mark the objects that should get lightmaps as Static (Contribute GI), with Receive Global Illumination set to Lightmaps.", MessageType.Warning);
-            bool sky = RenderSettings.ambientMode == AmbientMode.Skybox && RenderSettings.skybox ? true
+            bool sky = settings.bakeryScene || RenderSettings.ambientMode == AmbientMode.Skybox && RenderSettings.skybox ? true
                 : RenderSettings.ambientMode == AmbientMode.Trilight ? RenderSettings.ambientSkyColor.maxColorComponent > 0 || RenderSettings.ambientEquatorColor.maxColorComponent > 0 || RenderSettings.ambientGroundColor.maxColorComponent > 0
                 : RenderSettings.ambientLight.maxColorComponent > 0;
             if (lightmapped > 0 && bakedLights == 0 && !sky)
@@ -190,6 +197,34 @@ namespace AnyBake
             }
             string project = SystemCheck.ProjectWarning();
             if (project != null) EditorGUILayout.HelpBox(project, MessageType.Warning);
+        }
+
+        string SwitchText()
+        {
+            return "Switch this scene from Bakery to AnyBake?\n\n" + bakery + "\n\nBakery's lights become Unity lights that give the same light, and its settings are copied. Its own components stay in the scene, switched off." +
+                "\n\nThe open scenes are kept as they are now in copies named '(Bakery)'. Materials are shared with those copies: the ones set to SH or RNM change there too.";
+        }
+
+        void SwitchFromBakery()
+        {
+            foreach (var sc in Baker.OpenScenes())
+                if (!string.IsNullOrEmpty(sc.path)) EditorSceneManager.SaveScene(sc, AssetDatabase.GenerateUniqueAssetPath(sc.path.Substring(0, sc.path.Length - ".unity".Length) + " (Bakery).unity"), true);
+            var notes = new List<string>();
+            settings = BakeryImport.Switch(settings, notes);
+            string text = "The scene is ready for AnyBake: press Bake." + (notes.Count > 0 ? "\n\nNot the same as in Bakery:\n- " + string.Join("\n- ", notes) : "");
+            Debug.Log("AnyBake: switched from Bakery. " + text);
+            EditorUtility.DisplayDialog("AnyBake", text, "OK");
+            Rescan();
+        }
+
+        // A scene still set up for Bakery would bake without its lights: ask once more here.
+        bool BakeryAnswered()
+        {
+            if (!BakeryImport.Needed(settings)) return true;
+            bakery = BakeryImport.Describe();
+            int answer = EditorUtility.DisplayDialogComplex("AnyBake", SwitchText(), "Switch", "Cancel", "Bake As It Is");
+            if (answer == 0) SwitchFromBakery();
+            return answer != 1;
         }
 
         void QualityGUI()
@@ -297,7 +332,7 @@ namespace AnyBake
                 using (new EditorGUILayout.HorizontalScope())
                 {
                     using (new EditorGUI.DisabledScope(!canBake))
-                    if (GUILayout.Button("Bake", bakeButton, GUILayout.Height(32)) && ReplaceShared())
+                    if (GUILayout.Button("Bake", bakeButton, GUILayout.Height(32)) && BakeryAnswered() && ReplaceShared())
                         RunBake(() => Baker.Bake(settings, false));
                     using (new EditorGUI.DisabledScope(!hasStorage || !idle))
                     if (GUILayout.Button(new GUIContent("Clear", "Removes AnyBake's lightmaps from this scene. The lightmap folder goes to the system trash, unless other scenes use it."), GUILayout.Height(32), GUILayout.Width(70))
