@@ -2432,8 +2432,9 @@ namespace AnyBake
 
                 // Runs `total` samples per texel in GPU passes of about 200 ms, timed as they go: Windows resets the GPU (and
                 // the editor crashes) when one pass runs over 2 s, and how long a sample takes depends on the scene.
-                // On the software backend one sample of a whole lightmap can take that long on a slow GPU: it starts in tiles, and
-                // goes on in tiles unless the whole lightmap fits in a pass.
+                // One sample of a whole lightmap can take that long on a slow GPU: it starts in tiles, and goes on in tiles unless the
+                // whole lightmap fits in a pass. Only every 4th sample takes the lamps' light, and can cost many times the others: a pass
+                // is one sample, or as many groups of 4 as fit going by the last group.
                 bool warm = false;
                 // Progress: one unit per lightmap, one for all light probes. Cancel throws, and the finally blocks free the GPU;
                 // AnyBake writes nothing before step 8 (only the one-time probe placement may already have run).
@@ -2453,7 +2454,8 @@ namespace AnyBake
                 };
                 Action<RenderTexture, int, Action<float>> trace = (waitOn, total, at) =>
                 {
-                    int perPass = 1, tile = Mathf.Min(rt ? 1024 : 256, A); // the next target may cost far more per sample than the last one
+                    int perPass = 1, tile = Mathf.Min(256, A); // the next target may cost far more per sample than the last one
+                    double worst = 0, wholeWorst = 0, group = 0; // in the last 4 samples: slowest dispatch, slowest whole pass, total
                     if (!warm)
                     {
                         // An empty first pass: the driver compiles the shader then, for seconds, and in Unity 6 the first hardware pass of a session
@@ -2467,7 +2469,7 @@ namespace AnyBake
                     {
                         int n = Mathf.Min(perPass, total - done);
                         setInt("_Samples", n);
-                        double ms = 1; // of the slowest tile
+                        double ms = 1, whole = 0; // of the slowest tile, of all of them
                         for (int y = 0; y < A; y += tile)
                             for (int x = 0; x < A; x += tile)
                             {
@@ -2476,13 +2478,19 @@ namespace AnyBake
                                 dispatch(tile);
                                 RenderTexture.active = waitOn; // reading a texel back waits for the GPU
                                 sync.ReadPixels(new Rect(0, 0, 1, 1), 0, 0);
-                                ms = Math.Max(ms, passClock.Elapsed.TotalMilliseconds);
+                                ms = Math.Max(ms, passClock.Elapsed.TotalMilliseconds); whole += passClock.Elapsed.TotalMilliseconds;
                                 if (tile < A) at(done / (float)total);
                             }
                         done += n;
-                        double whole = ms * Math.Pow(Math.Ceiling(A / (double)tile), 2);
-                        if (tile < A && whole <= 200 * n) { tile = A; ms = whole; }
-                        perPass = Mathf.Clamp((int)(200 * n / ms), 1, Mathf.Min(64, n * 8));
+                        worst = Math.Max(worst, ms); wholeWorst = Math.Max(wholeWorst, whole); group += whole;
+                        if (ms > 300 && n == 1 && tile > 32) { tile = Mathf.Min(tile, Mathf.NextPowerOfTwo(A)) / 2; worst = 0; }
+                        if (done % 4 == 0)
+                        {
+                            if (tile < A && worst > 0) tile = wholeWorst <= 200 ? A : worst <= 50 ? Mathf.Min(A, tile * 2) : tile;
+                            double four = Math.Max(1, group * 4 / Math.Max(4, n));
+                            perPass = tile < A || four > 200 ? 1 : 4 * Mathf.Clamp((int)(200 / four), 1, Mathf.Min(16, Mathf.Max(4, n) * 2));
+                            worst = wholeWorst = group = 0;
+                        }
                         at(done / (float)total);
                     }
                 };
