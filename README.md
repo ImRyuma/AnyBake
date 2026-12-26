@@ -39,7 +39,7 @@ Or put the source folder in your project's `Packages/` folder, or add it with *A
 2. Set lights to **Baked** or **Mixed**.
 3. Save the scene, open **Tools > AnyBake**. Before the first bake AnyBake checks the computer (graphics API, GPU
    features, video memory and RAM, the denoiser, and a tiny test bake with the real shaders on each ray tracing
-   backend, about 0.1 s). A failed check blocks baking and says why; a hardware ray tracing test that fails only
+   backend; the first time the driver compiles the shaders, which can take a few minutes). A failed check blocks baking and says why; a hardware ray tracing test that fails only
    switches to software ray tracing. The check runs again by itself when the GPU, graphics API or Unity version
    changes; **Re-run** runs it on demand (after a driver update, say), and **Copy Report** copies its results for a bug report.
 4. Press **Bake**. The scene is saved at the end (AnyBake asks first if it had unsaved changes). A progress bar shows the

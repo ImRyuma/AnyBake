@@ -212,6 +212,17 @@ namespace AnyBake
             if (groups > 0) notes.Add(groups + " object(s) are in a Bakery Lightmap Group: AnyBake packs them with the others.");
             int plain = Baker.All<Light>().Count(l => l.isActiveAndEnabled && Baker.ModeOf(l) != LightmapBakeType.Realtime && !LightTypes.Any(t => l.GetComponent(t)));
             if (plain > 0) notes.Add(plain + " Baked or Mixed light(s) have no Bakery component: Bakery left them out, AnyBake bakes them. Set those you do not want to Realtime.");
+            // Kept in the scene until the bake: closed before, it would come back with other settings and Unity's sky.
+            var keep = Baker.Stores().FirstOrDefault(x => x.gameObject.scene == scene);
+            if (!keep)
+            {
+                var go = new GameObject("AnyBake Storage");
+                EditorSceneManager.MoveGameObjectToScene(go, scene);
+                Undo.RegisterCreatedObjectUndo(go, "Switch from Bakery");
+                keep = go.AddComponent<AnyBakeStorage>();
+            }
+            Undo.RecordObject(keep, "Switch from Bakery");
+            keep.settings = JsonUtility.ToJson(s);
             Undo.CollapseUndoOperations(undo);
             foreach (var sc in Baker.OpenScenes()) EditorSceneManager.MarkSceneDirty(sc);
             return s;

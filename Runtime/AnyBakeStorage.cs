@@ -57,14 +57,18 @@ namespace AnyBake
                     all.Add(s);
                     if ((s.kind == Kind.Scene ? "" : s.stateName) == (state ?? "")) target = s;
                 }
-            if (!target) return false;
+            if (!target && !string.IsNullOrEmpty(state)) return false;
+            bool wasOn = target && target.gameObject.activeSelf, changed = false;
             foreach (var s in all)
             {
                 if (s == target || !s.gameObject.activeSelf) continue;
                 foreach (var r in s.renderers) if (r) r.lightmapIndex = -1;
                 foreach (var t in s.terrains) if (t) t.lightmapIndex = -1;
                 s.gameObject.SetActive(false);
+                changed = true;
             }
+            if (!target) return false;
+            if (wasOn && changed) target.Apply(); // both were on: the other one's objects were just let go
             target.gameObject.SetActive(true);
             // A light only other states have stays dark: marked as baked, it is not drawn in realtime.
             foreach (var s in all)

@@ -779,6 +779,12 @@ namespace AnyBake
                         glowMat.color = new Color(0, 0, 0, 0); glowMat.SetFloat("_Mode", 1); glowMat.SetOverrideTag("RenderType", "TransparentCutout"); glowMat.EnableKeyword("_ALPHATEST_ON"); glowMat.SetFloat("_Cutoff", 0.5f); glowMat.renderQueue = 2450;
                         float cutGlow = Baker.Bake(s)[floorR.lightmapIndex].GetPixelBilinear((-2 / 10f + 0.5f) * go.x + go.z, (-2 / 10f + 0.5f) * go.y + go.w).r;
                         Check(cutGlow < 0.01f, "the holes of a glowing cutout material do not glow (" + cutGlow + ")");
+                        // Only the META pass of these knows their glow.
+                        glow.GetComponent<MeshRenderer>().sharedMaterial = new Material(Shader.Find("Legacy Shaders/Self-Illumin/Diffuse")) { globalIlluminationFlags = MaterialGlobalIlluminationFlags.BakedEmissive };
+                        float illum = underBack();
+                        Check(illum > 0.5f && illum < 0.7f, "a Self-Illumin material lights the scene (" + illum + ")");
+                        var leaf = new Material(Shader.Find("Standard")); leaf.SetFloat("_Cutoff", 0.3f); leaf.SetOverrideTag("RenderType", "TreeLeaf");
+                        Check(Mathf.Abs(Baker.Cutoff(leaf) - 0.3f) < 1e-4f, "Tree Creator leaves are cut out");
                         // Sky intensity: Unity scales the gamma-space color, so twice the intensity is 2^2.2 to 2^2.4 times the light.
                         glow.SetActive(false);
                         var skyMat = new Material(Shader.Find("Skybox/Procedural")); var keepSky = RenderSettings.skybox; var keepMode = RenderSettings.ambientMode;
@@ -1000,6 +1006,35 @@ namespace AnyBake
                     AnyBakeStorage.Show("Day"); Baker.Bake(bs);
                     Check(Baker.Stores().Length == 1 && Baker.States(scene).Length == 1 && !Baker.States(scene)[0].gameObject.activeSelf, "a bake while a state is shown goes to the scene, not to the state");
 
+                    // The scene's own bake cleared while a state is on show, then baked again.
+                    Baker.Clear(); AnyBakeStorage.Show("Day"); Baker.Bake(bs);
+                    bool one = Baker.Stores().Length == 1 && !Baker.States(scene)[0].gameObject.activeSelf;
+                    AnyBakeStorage.Show("");
+                    Check(one && floorR.lightmapIndex >= 0, "the last bake shows again after Clear, a state and a new bake (" + one + ", " + floorR.lightmapIndex + ")");
+
+                    // An object of 40 texels per unit at a tenth of the scale has the same texels as one of 4: its direction map is smoothed the same.
+                    bool exact = false;
+                    Func<float, float, float> grain = (texels, inMap) =>
+                    {
+                        var so = new SerializedObject(floorR); so.FindProperty("m_ScaleInLightmap").floatValue = inMap; so.ApplyModifiedProperties();
+                        Baker.Bake(new BakeSettings { texelsPerUnit = texels, atlasSize = 256, samples = 4, bounces = 1, directional = true, compression = LightmapCompression.None });
+                        var dirs = AssetDatabase.LoadAssetAtPath<Texture2D>(Baker.OutputFolder(scene) + "/Lightmap-" + floorR.lightmapIndex + "_dir.png");
+                        var file = new Texture2D(2, 2); file.LoadImage(System.IO.File.ReadAllBytes(AssetDatabase.GetAssetPath(dirs)));
+                        var at = floorR.lightmapScaleOffset; int x0 = (int)(at.z * file.width) + 8, y0 = (int)(at.w * file.height) + 8;
+                        float sum = 0; for (int y = 0; y < 16; y++) for (int x = 0; x < 16; x++) sum += Mathf.Abs(file.GetPixel(x0 + x, y0 + y).r - file.GetPixel(x0 + x + 1, y0 + y).r) / 256;
+                        UnityEngine.Object.DestroyImmediate(file);
+                        exact = (AssetImporter.GetAtPath(AssetDatabase.GetAssetPath(dirs)) as TextureImporter).textureCompression == TextureImporterCompression.Uncompressed;
+                        return sum;
+                    };
+                    var wasMode = RenderSettings.ambientMode; var wasTone = RenderSettings.ambientLight; light.enabled = false; // light from everywhere: its direction is all grain
+                    RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat; RenderSettings.ambientLight = Color.white;
+                    float grainOne = grain(4, 1), grainTenth = grain(40, 0.1f);
+                    light.enabled = true; RenderSettings.ambientMode = wasMode; RenderSettings.ambientLight = wasTone;
+                    Check(grainOne > 0 && grainOne < 0.005f && grainTenth < 0.005f, "objects with a low Scale In Lightmap get their direction map smoothed too (" + grainOne + ", " + grainTenth + ")");
+                    Check(exact, "the Compression setting holds for direction maps");
+                    { var so = new SerializedObject(floorR); so.FindProperty("m_ScaleInLightmap").floatValue = 1; so.ApplyModifiedProperties(); }
+                    Baker.Bake(bs);
+
                     // Overlapping lightmap UVs are told: here the two halves of a mesh lie on each other.
                     var folded = new GameObject("Folded", typeof(MeshFilter), typeof(MeshRenderer)); folded.transform.position = new Vector3(0, 0, 75);
                     folded.GetComponent<MeshFilter>().sharedMesh = new Mesh { vertices = new[] { new Vector3(0, 0, 0), new Vector3(0, 0, 2), new Vector3(2, 0, 2), new Vector3(3, 0, 0), new Vector3(3, 0, 2), new Vector3(5, 0, 2) }, triangles = new[] { 0, 1, 2, 3, 4, 5 },
@@ -1101,6 +1136,16 @@ namespace AnyBake
                 Baker.Clear();
                 Check(Baker.All<AnyBakeStorage>().Length == 0 && floorR.lightmapIndex == -1 && LightmapSettings.lightmaps.Length == 0
                     && !light.bakingOutput.isBaked && !AssetDatabase.IsValidFolder(Baker.OutputFolder(scene)), "Clear removes the baked lighting");
+                // Switched from Bakery, a scene keeps its settings before its first bake, and they are not another scene's.
+                {
+                    BakeryImport.Switch(new BakeSettings { samples = 77 }, new System.Collections.Generic.List<string>());
+                    var switched = Baker.SettingsOf(scene);
+                    var next = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+                    bool leaks = Baker.SettingsOf(next).bakeryScene;
+                    EditorSceneManager.CloseScene(next, true);
+                    Check(switched.bakeryScene && switched.samples == 77 && !leaks, "a switched scene keeps its settings, for itself (" + switched.bakeryScene + ", " + switched.samples + ", " + leaks + ")");
+                    foreach (var store in Baker.Stores()) UnityEngine.Object.DestroyImmediate(store.gameObject);
+                }
 
                 // META pass render (custom shaders' bounce color): a texture black below, white above, tinted orange.
                 {
@@ -1298,6 +1343,17 @@ namespace AnyBake
                             lightmapMaxSize = 512, directSampleCount = 16, indirectSampleCount = 16, environmentSampleCount = 16, maxBounces = 1, filteringMode = LightingSettings.FilterMode.None };
                         Lightmapping.Bake();
                         if (!LightmapSettings.lightProbes || LightmapSettings.lightProbes.count == 0) { probesBaked = false; break; } // Adaptive Probe Volumes: no legacy probes
+                        // Cancel on the first bake: Unity's lighting is still there.
+                        if (round == 0)
+                        {
+                            var planeR = plane.GetComponent<MeshRenderer>(); int unityMap = planeR.lightmapIndex, unityMaps = LightmapSettings.lightmaps.Length;
+                            string was = AssetDatabase.GetAssetPath(LightmapSettings.lightmaps[0].lightmapColor); var bytes = System.IO.File.ReadAllBytes(was);
+                            bool canceled = false; Baker.CancelNow = true;
+                            try { Baker.Bake(new BakeSettings { texelsPerUnit = 4, atlasSize = 256, samples = 16, bounces = 1 }); } catch (OperationCanceledException) { canceled = true; } finally { Baker.CancelNow = false; }
+                            Check(canceled && unityMap >= 0 && planeR.lightmapIndex == unityMap && LightmapSettings.lightmaps.Length == unityMaps && AssetDatabase.GetAssetPath(LightmapSettings.lightmaps[0].lightmapColor) == was
+                                && System.IO.File.ReadAllBytes(was).SequenceEqual(bytes) && LightmapSettings.lightProbes.count > 0 && Baker.Stores().Length == 0 && Baker.Unfinished == null,
+                                "a canceled first bake leaves Unity's own lighting (" + canceled + ", " + planeR.lightmapIndex + "/" + unityMap + ", " + LightmapSettings.lightmaps.Length + "/" + unityMaps + ")");
+                        }
                         var unityProbe = LightmapSettings.lightProbes.bakedProbes[0];
                         Baker.Bake(new BakeSettings { texelsPerUnit = 4, atlasSize = 256, samples = 16, bounces = 1 });
                         probesBaked &= LightmapSettings.lightProbes && LightmapSettings.lightProbes.bakedProbes[0][0, 0] != unityProbe[0, 0];
