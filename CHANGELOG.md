@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Shorter passes on the graphics card: some took up to three times longer than planned, enough for Windows to reset the driver on some cards.
+
 ## 0.6.0-beta.1 - 2026-12-25
 
 - **Switch from Bakery**: one button takes over a scene set up for Bakery, with its lights, sky, glowing meshes, volumes, settings and materials. The lights
