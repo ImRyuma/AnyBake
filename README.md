@@ -361,23 +361,29 @@ are in [lightmap-bake-test](https://github.com/ImRyuma/lightmap-bake-test).
 
 | | Time | Average error | Light probes, error | Lightmaps | Video memory on top of the desktop |
 |---|---|---|---|---|---|
-| **AnyBake, hardware ray tracing** | **5 min 00 s** | **6.4%** | 21.6% | **16 (171 MB)** | 3.4 GB |
-| AnyBake, software ray tracing | 8 min 52 s | **6.4%** | 21.8% | **16 (171 MB)** | **2.7 GB** |
-| Unity Progressive GPU | 18 min 42 s | 8.7% | 38.7% | 22 (236 MB) | 2.8 GB |
-| Bakery 1.98 | 24 min 48 s | 8.8% | **12.9%** | 57 (450 MB) | 4.8 GB |
+| **AnyBake, hardware ray tracing** | **5 min 00 s** | **5.5%** | 21.7%, **11.1%** without Remove Ringing | **16 (171 MB)** | 3.4 GB |
+| AnyBake, software ray tracing | 8 min 52 s | **5.5%** | 21.8% | **16 (171 MB)** | **2.7 GB** |
+| Unity Progressive GPU | 18 min 42 s | 8.2% | 38.7% | 22 (236 MB) | 2.8 GB |
+| Bakery 1.98 | 24 min 48 s | 8.3% | 12.9% | 57 (450 MB) | 4.8 GB |
 
 Settings: 40 texels per unit, 2048 px lightmaps, 5 bounces, no directional maps, and each baker's own defaults for the rest: AnyBake 256 samples, Unity 32 direct,
 512 indirect and 256 environment samples, Bakery 16 GI samples. All three denoise. AnyBake and Unity are timed on the second of two bakes, Bakery on a single one.
 The error is the average gap to Cycles at 500 points per zone (32,768 samples each, 131,072 in the four noisiest zones), leaving out the few points right next to a lamp.
 Bakery's lamps fade a little differently with distance, so it is compared with a Cycles render that fades the same way.
 
+*Remove Ringing* is a setting of Unity's light probe groups, on by default. It softens the light of the probes: less contrast, but no false dark spots. AnyBake and Unity apply it, Bakery
+does not. Unity's probes were not measured without it.
+
+Corrected on 2026-12-26: the test read every lightmap half a texel off, which made all three look worse (6.4%, 8.7% and 8.8% before). The same bakes were measured again, except AnyBake's with
+hardware ray tracing, baked again with the version after 0.6.0-beta.1; its time is still that of 0.6.0-beta.1.
+
 ![Ten of the zones baked with Unity, Bakery and AnyBake, next to Cycles, with each one's average error](Docs~/compare.jpg)
 
-- **Zone by zone it is close**: Unity and Bakery are each the most accurate in 9 of the 23, AnyBake in 8 (ties count for both). AnyBake's average is lower because it has fewer large misses.
+- **Zone by zone it is close**: AnyBake is the most accurate in 9 of the 23, Bakery in 8, Unity in 7 (ties count for both). AnyBake's average is lower because it has fewer large misses.
 - **All three miss** the light that mirrors and polished metal send on (about 25% too dark in that room), and blur shadows finer than a texel (the blinds).
-- **Bakery's light probes are the most accurate**, and it is ahead in the forest, under water and with hundreds of lamps. It spreads this scene over more lightmaps than the others.
+- **Bakery** is ahead in the forest, under water and with hundreds of lamps, and its light probes are the most accurate with default settings. It spreads this scene over more lightmaps than the others.
 - **Unity is ahead** where light comes through a door left ajar. Its lamps 1 cm across leave the room blotchy, and parts of a table 5 km from the origin stay black.
-- **AnyBake** leaves soft blotches behind the door ajar, is 10% too dark around the tiny lamps, and grainier than the others in the room with 300 lamps.
+- **AnyBake** leaves soft blotches behind the door ajar, is 9% too dark around the tiny lamps, and grainier than the others in the room with 300 lamps.
 
 One of AnyBake's hardware bakes of this scene ended with a graphics driver error that closed the editor. It did not come back in the three full bakes after it, and its cause is not known.
 
