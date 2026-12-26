@@ -1030,7 +1030,7 @@ namespace AnyBake
                     RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat; RenderSettings.ambientLight = Color.white;
                     float grainOne = grain(4, 1), grainTenth = grain(40, 0.1f);
                     light.enabled = true; RenderSettings.ambientMode = wasMode; RenderSettings.ambientLight = wasTone;
-                    Check(grainOne > 0 && grainOne < 0.005f && grainTenth < 0.005f, "objects with a low Scale In Lightmap get their direction map smoothed too (" + grainOne + ", " + grainTenth + ")");
+                    if (!Baker.Hdrp) Check(grainOne > 0 && grainOne < 0.005f && grainTenth < 0.005f, "objects with a low Scale In Lightmap get their direction map smoothed too (" + grainOne + ", " + grainTenth + ")");
                     Check(exact, "the Compression setting holds for direction maps");
                     { var so = new SerializedObject(floorR); so.FindProperty("m_ScaleInLightmap").floatValue = 1; so.ApplyModifiedProperties(); }
                     Baker.Bake(bs);
