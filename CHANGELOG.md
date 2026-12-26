@@ -3,6 +3,20 @@
 ## Unreleased
 
 - Shorter passes on the graphics card: some took up to three times longer than planned, enough for Windows to reset the driver on some cards.
+- **Unity 6.5 and newer**: AnyBake no longer stops at compile errors there (checked against Unity's published sources, not yet run).
+- After a crash or a closed editor, the AnyBake window and *Copy Report* say where the bake was.
+- Fixed: after *Switch from Bakery*, another scene opened next lost its sky, and closing Unity before the first bake lost the settings.
+- Fixed: canceling the first bake of a scene lit by Unity lost Unity's lighting. It is put back now.
+- Fixed: *Selected Only*, with scenes baked apart open together, could write into the wrong scene's lightmaps.
+- Fixed: the glow of custom shaders with HDR colors was several times too bright, and legacy Self-Illumin materials gave no light.
+- Fixed: Tree Creator leaves cast the shadow of whole cards.
+- Fixed: direction maps and ambient occlusion stayed grainy on objects with a low Scale In Lightmap.
+- Fixed: *Compression* had no effect on direction maps and shadowmasks.
+- Fixed: closing Unity during the first system check made AnyBake refuse to bake.
+- Fixed: a scene saved while a lighting state was shown lost its bake settings, and merged scenes could show old lightmaps after a bake.
+- Fixed: colored glass could tint light twice with hardware ray tracing on some graphics cards.
+- Simple mode raises the lightmap size with High and Very High detail: large floors stayed at 10 texels per meter. This takes more video memory.
+- `BakeScenes` refuses a scene still set up for Bakery, instead of baking it without its lights.
 
 ## 0.6.0-beta.1 - 2026-12-25
 

@@ -115,7 +115,7 @@ namespace AnyBake
             bool rtOk = false;
             if (compute)
             {
-                string error = crashed == "software" ? "the editor crashed during this test last time" : Test(false);
+                string error = crashed == "software again" ? "the editor closed twice during this test" : Test(false, crashed == "software");
                 if (error == null) add(Level.Ok, "GPU test passed (software ray tracing)");
                 else add(Level.Fail, "GPU test failed (software ray tracing): " + error + ". Update the graphics driver. Cards from before about 2015 may lack what AnyBake needs (reading and writing float textures).");
 
@@ -151,14 +151,15 @@ namespace AnyBake
             return string.Join("\n", new[] { "AnyBake " + (package != null ? package.version : "?") + ", Unity " + Application.unityVersion + ", " + SystemInfo.operatingSystem,
                 "Pipeline: " + (pipeline ? pipeline.GetType().Name : "Built-in") + ", color space " + PlayerSettings.colorSpace + ", target " + EditorUserBuildSettings.activeBuildTarget,
                 "Largest buffer: " + SystemInfo.maxGraphicsBufferSize / (1024 * 1024) + " MB" }.Concat(Items.Select(i => i.level + ": " + i.text)).ToArray())
-                + (Baker.LastSummary != null ? "\nLast bake: " + Baker.LastSummary : "");
+                + (Baker.LastSummary != null ? "\nLast bake: " + Baker.LastSummary : "") + (Baker.Unfinished != null ? "\nThe editor closed during a bake, at: " + Baker.Unfinished : "");
         }
 
         // Bakes three texels under a white sky and a directional light straight above: one below a small roof (must stay dark), one in the
         // open and one below a roof cut away by its alpha (must get exactly 1). Null when right, else what went wrong.
-        static string Test(bool hardware)
+        static string Test(bool hardware, bool again = false) // again: the editor closed during it once, by a crash or by its user
         {
-            EditorPrefs.SetString(KeyRunning, Fingerprint + "#" + (hardware ? "hardware" : "software")); // a crash leaves this behind
+            EditorUtility.DisplayProgressBar("AnyBake", "Testing the graphics card. The first time its driver compiles the shaders, which can take a few minutes.", 0.5f);
+            EditorPrefs.SetString(KeyRunning, Fingerprint + "#" + (hardware ? "hardware" : again ? "software again" : "software")); // a crash leaves this behind
             var dispose = new List<Action>();
             try
             {
@@ -266,6 +267,7 @@ namespace AnyBake
             {
                 foreach (var d in dispose) d();
                 EditorPrefs.DeleteKey(KeyRunning);
+                EditorUtility.ClearProgressBar();
             }
         }
     }

@@ -39,7 +39,7 @@ Shader "Hidden/AnyBake/UVRaster"
             fo frag(v2f i)
             {
                 fo o;
-                o.p = float4(i.wp, 1); // w = coverage
+                o.p = float4(i.wp, max(1e-6, max(length(ddx(i.wp)), length(ddy(i.wp))))); // w: world size of the texel, 0 where nothing is
                 o.n = float4(i.wn, _Flags); // w: 1 with Receive Shadows off, + 2 x LOD group of a lower LOD
                 o.t = dot(i.wt.xyz, i.wt.xyz) > 1e-12 ? float4(normalize(i.wt.xyz), i.wt.w < 0 ? -1 : 1) : float4(1, 0, 0, 1);
                 return o;

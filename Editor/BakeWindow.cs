@@ -26,6 +26,7 @@ namespace AnyBake
         // Detail presets: texels per unit. Any other value shows as Custom.
         static readonly string[] Details = { "Low", "Medium", "High", "Very High", "Custom" };
         static readonly float[] PresetTexels = { 5, 10, 20, 40 };
+        static readonly int[] PresetSizes = { 1024, 1024, 2048, 4096 };
         static readonly string[] CompressionNames = { "None", "Low Quality", "Normal Quality", "High Quality" };
         static readonly string[] DirectionalNames = { "None", "Dominant Direction", "MonoSH", "SH", "RNM" };
         static readonly LightmapCompression[] Compressions = { LightmapCompression.None, LightmapCompression.LowQuality, LightmapCompression.NormalQuality, LightmapCompression.HighQuality };
@@ -73,6 +74,7 @@ namespace AnyBake
         Light[] realtime = new Light[0];
         [SerializeField] string settingsFrom; // the scene the settings were loaded for: a script reload keeps the user's edits
         bool hasStorage;
+        string unfinished; // where a bake was when the editor closed
         string bakery; // what the scene holds of Bakery's, null when AnyBake reads it all
         AnyBakeStorage[] states = new AnyBakeStorage[0]; // lighting states kept in the active scene
         string stateName = "";
@@ -101,7 +103,8 @@ namespace AnyBake
         {
             var scene = EditorSceneManager.GetActiveScene();
             settingsFrom = scene.path;
-            if (Baker.Stores().Any(x => !string.IsNullOrEmpty(x.settings))) settings = Baker.SettingsOf(scene);
+            if (Baker.SettingsStore(scene) || Baker.Stores().Any(x => !string.IsNullOrEmpty(x.settings))) settings = Baker.SettingsOf(scene);
+            else settings.bakeryScene = false; // the last scene's
         }
 
         void Scan()
@@ -118,6 +121,7 @@ namespace AnyBake
                 if (l.isActiveAndEnabled && Baker.ModeOf(l) != LightmapBakeType.Realtime) bakedLights++;
             realtime = Baker.All<Light>().Where(l => l.isActiveAndEnabled && Baker.ModeOf(l) == LightmapBakeType.Realtime).ToArray();
             hasStorage = Baker.Stores().Length > 0;
+            unfinished = Baker.Unfinished;
             bakery = BakeryImport.Needed(settings) ? BakeryImport.Describe() : null;
             states = Baker.States(EditorSceneManager.GetActiveScene());
         }
@@ -129,6 +133,9 @@ namespace AnyBake
             if (lightmapped < 0) return;
             var scene = EditorSceneManager.GetActiveScene();
             GUILayout.Label(string.Format("{0} lightmapped object(s), {1} baked or mixed light(s)", lightmapped, bakedLights), sub);
+            if (unfinished != null)
+                EditorGUILayout.HelpBox("The editor closed during the last bake, at: " + unfinished + ". If it crashed: update the graphics driver, set the card's overclock back to normal, or turn Hardware Ray Tracing off (Expert). " +
+                    "Copy Report above holds this line for a bug report.", MessageType.Warning);
             if (string.IsNullOrEmpty(scene.path))
             {
                 EditorGUILayout.HelpBox("Save the scene first: lightmaps are stored next to it.", MessageType.Warning);
@@ -241,7 +248,13 @@ namespace AnyBake
             int d = Array.IndexOf(PresetTexels, settings.texelsPerUnit);
             if (d < 0) d = 4;
             int picked = EditorGUILayout.Popup(new GUIContent("Lightmap Detail", "Texels per meter. Low: 5, Medium: 10, High: 20, Very High: 40. More detail: sharper shadows, bigger lightmaps, slower bakes."), d, Details);
-            if (picked != d && picked < 4) settings.texelsPerUnit = PresetTexels[picked];
+            if (picked != d && picked < 4)
+            {
+                settings.texelsPerUnit = PresetTexels[picked];
+                // One object fits in one lightmap: at 1024 px a floor of 100 m gets 10 texels per meter, whatever is asked.
+                settings.atlasSize = PresetSizes[picked];
+                while (settings.atlasSize > 1024 && SystemCheck.MemoryProblem(settings) != null) settings.atlasSize /= 2;
+            }
             if (d == 4 || Array.FindIndex(PresetSamples, n => n == settings.samples) < 0) GUILayout.Label("Custom: set in Advanced mode.", sub);
         }
 
@@ -294,7 +307,7 @@ namespace AnyBake
             }
             settings.materialTextureSize = EditorGUILayout.IntPopup(new GUIContent("Material Texture Size", "Material textures are resampled to this size to color bounced light. Bigger: finer color detail, more video memory."),
                 settings.materialTextureSize, Array.ConvertAll(TexSizeNames, n => new GUIContent(n)), TexSizes);
-            if (GUILayout.Button("Reset All Settings", EditorStyles.miniButton, GUILayout.Width(130))) settings = new BakeSettings();
+            if (GUILayout.Button("Reset All Settings", EditorStyles.miniButton, GUILayout.Width(130))) settings = new BakeSettings { bakeryScene = settings.bakeryScene };
         }
 
         void OnGUI()
