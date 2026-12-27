@@ -312,18 +312,23 @@ float3 Sky(float3 d)
     return d.y > 0 ? lerp(_SkyMid.rgb, _SkyTop.rgb, d.y) : lerp(_SkyMid.rgb, _SkyBot.rgb, -d.y);
 }
 
+// Whether texel q carries on the surface at P with normal N.
+bool SameSurface(int2 q, float3 P, float3 N)
+{
+    int w, h;
+    _Pos.GetDimensions(w, h);
+    if (any(q < 0) || q.x >= w || q.y >= h) return false; // only DirectX promises 0 for a read outside
+    float4 Q = _Pos[q];
+    float3 n = _Nrm[q].xyz, v = Q.xyz - P;
+    return Q.w != 0 && dot(n, n) > 1e-6 && dot(normalize(n), N) > 0.9 && abs(dot(v, N)) < 0.2 * length(v);
+}
+
 // Part of the way (r in -0.5..0.5, the sign picks the side) along the surface to the next lightmap texel on axis d.
 // 0 across a chart edge, so the result stays on the surface instead of poking through a wall that meets it there.
 float3 TexelStep(uint2 id, int2 d, float r, float3 P, float3 N)
 {
     int2 q = int2(id) + (r < 0 ? -d : d);
-    int w, h;
-    _Pos.GetDimensions(w, h);
-    if (any(q < 0) || q.x >= w || q.y >= h) return 0; // only DirectX promises 0 for a read outside
-    float4 Q = _Pos[q];
-    float3 n = _Nrm[q].xyz, v = Q.xyz - P;
-    bool same = Q.w != 0 && dot(n, n) > 1e-6 && dot(normalize(n), N) > 0.9 && abs(dot(v, N)) < 0.2 * length(v);
-    return same ? v * abs(r) : 0;
+    return SameSurface(q, P, N) ? (_Pos[q].xyz - P) * abs(r) : 0;
 }
 
 // Lightmap-space lighting: the value a white diffuse surface would show.
@@ -837,7 +842,9 @@ void BakeTexel(uint2 id)
         // noise than bounced light, so every 4th sample is enough (weighted to stand for all of them).
         if (!_Probe && (done + s) % 4 == 0)
         {
-            float3 pj = p0 + TexelStep(id, int2(1, 0), (Rnd(rng) - 0.5) * 0.5, P.xyz, N) + TexelStep(id, int2(0, 1), (Rnd(rng) - 0.5) * 0.5, P.xyz, N);
+            // Over all of the texel: with spots in its middle only, thin shadows and slits of light came and went. Sharpen takes the blur back.
+            float2 spot = Sobol((done + s) / 4, MixBits(seed ^ 5)) - 0.5;
+            float3 pj = p0 + TexelStep(id, int2(1, 0), spot.x, P.xyz, N) + TexelStep(id, int2(0, 1), spot.y, P.xyz, N);
             // A spot under a wall standing on this texel would be in the wall's shadow: keep the open side's light instead.
             // Only when the wall's front faces the texel's centre; a back face means the centre itself is buried.
             float3 pv = pj - p0;

@@ -2710,6 +2710,14 @@ namespace AnyBake
                             }
                         }
 
+                        int sharpen = cs.FindKernel("Sharpen");
+                        cs.SetTexture(sharpen, "_DirectIn", direct); cs.SetTexture(sharpen, "_Pos", pos); cs.SetTexture(sharpen, "_Nrm", nrm); cs.SetFloat("_Total", s.samples);
+                        foreach (var target in useMask ? new[] { direct, mask } : new[] { direct })
+                        {
+                            cs.SetTexture(sharpen, "_Src", target); cs.SetTexture(sharpen, "_Dst", tmp); cs.SetInt("_IsMask", target == mask ? 1 : 0);
+                            cs.Dispatch(sharpen, groups, groups, 1);
+                            Graphics.CopyTexture(tmp, target);
+                        }
                         label += ", denoising";
                         report(1);
                         // 7. Resolve, denoise the noisy part, add exact direct light, dilate.
