@@ -2072,6 +2072,8 @@ namespace AnyBake
                 scale = Mathf.Min(scales.x, scales.y);
                 if (scale < wanted * 0.99f)
                 {
+                    // The other side takes the texels that one loses, up to half as many again: sharper shadows on big floors, for no more texels than asked.
+                    scales = Vector2.Min(Vector2.one * Mathf.Min(wanted * wanted / scale, wanted * 1.5f), new Vector2((A - 4) / ext.x, (A - 4) / ext.y));
                     shrunk++;
                     if (scale * Mathf.Sqrt(uvArea / area) < shrunkTo) { shrunkTo = scale * Mathf.Sqrt(uvArea / area); shrunkMost = src.owner; }
                 }
