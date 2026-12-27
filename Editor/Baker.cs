@@ -2729,8 +2729,6 @@ namespace AnyBake
                             bool oidnDone = false;
                             if (useOidn)
                             {
-                                // Grow charts first so the denoiser does not pull the black gaps into chart edges.
-                                for (int i = 0; i < 4; i++) pass("Dilate");
                                 var cpu = new Texture2D(A, A, TextureFormat.RGBAFloat, false, true);
                                 RenderTexture.active = src;
                                 cpu.ReadPixels(new Rect(0, 0, A, A), 0, 0);

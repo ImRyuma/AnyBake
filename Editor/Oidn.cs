@@ -15,6 +15,7 @@ namespace AnyBake
         [DllImport(Lib, CharSet = CharSet.Ansi)] static extern IntPtr oidnNewFilter(IntPtr device, string type);
         [DllImport(Lib, CharSet = CharSet.Ansi)] static extern void oidnSetSharedFilterImage(IntPtr filter, string name, IntPtr ptr, int format,
             UIntPtr width, UIntPtr height, UIntPtr byteOffset, UIntPtr bytePixelStride, UIntPtr byteRowStride);
+        [DllImport(Lib, CharSet = CharSet.Ansi)] static extern void oidnSetFilter1f(IntPtr filter, string name, float value);
         [DllImport(Lib)] static extern void oidnCommitFilter(IntPtr filter);
         [DllImport(Lib)] static extern void oidnExecuteFilter(IntPtr filter);
         [DllImport(Lib)] static extern void oidnReleaseFilter(IntPtr filter);
@@ -27,14 +28,79 @@ namespace AnyBake
             return Denoise(grey, 8, 8, out error);
         }
 
+        // The average of every texel with those up to 16 before and after it on its line, never across a texel of another alpha.
+        static void Average(float[] rgba, int lines, int nextLine, int length, int next)
+        {
+            const int Reach = 16;
+            System.Threading.Tasks.Parallel.For(0, lines, line =>
+            {
+                var sum = new double[(length + 1) * 3]; // of everything before a texel
+                int at = line * nextLine * 4, step = next * 4;
+                for (int start = 0, end; start < length; start = end)
+                {
+                    float kind = rgba[at + start * step + 3];
+                    for (end = start; end < length && rgba[at + end * step + 3] == kind; end++)
+                        for (int c = 0; c < 3; c++)
+                        {
+                            float v = rgba[at + end * step + c];
+                            sum[end * 3 + 3 + c] = sum[end * 3 + c] + (v > 0 && v < float.MaxValue ? v : 0); // one invalid number would spoil the whole line
+                        }
+                    for (int i = start; i < end; i++)
+                    {
+                        int from = Math.Max(start, i - Reach), to = Math.Min(end, i + Reach + 1);
+                        for (int c = 0; c < 3; c++) rgba[at + i * step + c] = (float)((sum[to * 3 + c] - sum[from * 3 + c]) / (to - from));
+                    }
+                }
+            });
+        }
+
         // Denoises the RGB of an RGBA float image in place with the lightmap filter. False (with a reason) if OIDN is not usable.
+        // Alpha: 1 = lit texel, -1 = inside geometry (gets the average around it), 0 = no surface.
+        // OIDN sees every texel relative to the light around it on its side of a wall: next to a room 75 times brighter it left
+        // black and red fringes in the dark one, and blotches at the edges of charts. Gaps have that level too.
         public static bool Denoise(float[] rgba, int width, int height, out string error)
         {
             error = null;
             // An all black image stays black: OIDN's auto exposure turns it into a faint glow (about 0.001, measured).
-            bool any = false;
-            for (int i = 0; i < rgba.Length && !any; i += 4) any = rgba[i] != 0 || rgba[i + 1] != 0 || rgba[i + 2] != 0;
-            if (!any) return true;
+            double light = 0;
+            int texels = 0;
+            var level = (float[])rgba.Clone();
+            Average(level, height, width, width, 1);
+            Average(level, width, 1, height, width);
+            for (int i = 0; i < rgba.Length; i += 4)
+                if (rgba[i + 3] != 0) { light += level[i] + level[i + 1] + level[i + 2]; texels++; }
+            if (light == 0) return true;
+            float least = (float)(light / texels * 1e-4);
+            System.Threading.Tasks.Parallel.For(0, height, y =>
+            {
+                for (int i = y * width * 4; i < (y + 1) * width * 4; i += 4)
+                {
+                    // A color with hardly any light keeps a share of the others', or its noise would be blown up.
+                    float floor = Math.Max(least, 0.02f * Math.Max(level[i], Math.Max(level[i + 1], level[i + 2])));
+                    for (int c = i; c < i + 3; c++)
+                    {
+                        level[c] = Math.Max(level[c], floor);
+                        rgba[c] = rgba[i + 3] > 0 ? rgba[c] / level[c] : 1;
+                    }
+                }
+            });
+            // Around the charts, one texel of their own light: where it falls towards an edge, a gap at the level would brighten that edge.
+            System.Threading.Tasks.Parallel.For(0, height, y =>
+            {
+                for (int x = 0; x < width; x++)
+                {
+                    int i = (y * width + x) * 4, near = 0;
+                    if (rgba[i + 3] > 0) continue;
+                    float r = 0, g = 0, b = 0;
+                    for (int v = Math.Max(0, y - 1); v <= Math.Min(height - 1, y + 1); v++)
+                        for (int u = Math.Max(0, x - 1); u <= Math.Min(width - 1, x + 1); u++)
+                        {
+                            int n = (v * width + u) * 4;
+                            if (rgba[n + 3] > 0) { r += rgba[n]; g += rgba[n + 1]; b += rgba[n + 2]; near++; }
+                        }
+                    if (near > 0) { rgba[i] = r / near; rgba[i + 1] = g / near; rgba[i + 2] = b / near; }
+                }
+            });
             var result = (float[])rgba.Clone(); // keeps alpha
             GCHandle src = GCHandle.Alloc(rgba, GCHandleType.Pinned), dst = GCHandle.Alloc(result, GCHandleType.Pinned);
             IntPtr device = IntPtr.Zero, filter = IntPtr.Zero;
@@ -48,11 +114,16 @@ namespace AnyBake
                 const int Float3 = 3;
                 oidnSetSharedFilterImage(filter, "color", src.AddrOfPinnedObject(), Float3, w, h, zero, pixel, row);
                 oidnSetSharedFilterImage(filter, "output", dst.AddrOfPinnedObject(), Float3, w, h, zero, pixel, row);
+                oidnSetFilter1f(filter, "hdrScale", 1); // the levels are known: no auto exposure
                 oidnCommitFilter(filter);
                 oidnExecuteFilter(filter);
                 IntPtr message;
                 if (oidnGetDeviceError(device, out message) != 0) { error = Marshal.PtrToStringAnsi(message); return false; }
-                Array.Copy(result, rgba, rgba.Length);
+                System.Threading.Tasks.Parallel.For(0, height, y =>
+                {
+                    for (int i = y * width * 4; i < (y + 1) * width * 4; i += 4)
+                        for (int c = i; c < i + 3; c++) rgba[c] = rgba[i + 3] == 0 ? 0 : rgba[i + 3] < 0 ? level[c] : result[c] * level[c];
+                });
                 return true;
             }
             catch (Exception e) // DllNotFoundException / EntryPointNotFoundException: this editor has no usable OIDN

@@ -99,6 +99,23 @@ namespace AnyBake
                     Check((depth.Max() + 1) * 3 <= 64 && held == soup.Count / 3 && slots.Distinct().Count() == held, "the triangle tree fits the path tracer's stack and holds every triangle (" + depth.Max() + " levels of 4, " + held + " triangles)");
                 }
                 {
+                    // Denoiser: two rooms on one chart, one 75 times brighter, a wall in between. Neither may change the other's light.
+                    var rooms = new float[128 * 128 * 4];
+                    var dice = new System.Random(1);
+                    for (int i = 0; i < 128 * 128; i++)
+                    {
+                        int x = i % 128;
+                        for (int c = 0; c < 3; c++) rooms[i * 4 + c] = x >= 60 && x < 68 ? 0 : (x < 60 ? 75 : 1) * (float)(0.5 + dice.NextDouble());
+                        rooms[i * 4 + 3] = x >= 60 && x < 68 ? -1 : 1;
+                    }
+                    string unusable;
+                    if (Oidn.Denoise(rooms, 128, 128, out unusable))
+                    {
+                        float worst = 0;
+                        for (int i = 0; i < 128 * 128; i++)
+                            if (rooms[i * 4 + 3] > 0) worst = Mathf.Max(worst, Mathf.Abs(rooms[i * 4 + 1] / (i % 128 < 60 ? 75 : 1) - 1));
+                        Check(worst < 0.2f, "denoiser keeps a dark room next to a bright one clean (off by " + worst + " at most)");
+                    }
                     float android = Baker.EncodingLimit(BuildTarget.Android);
                     Check(android > 4 && (android < 5 || android > 34), "the brightest value the lightmap encoding keeps on Android is known (" + android + ")");
                 }

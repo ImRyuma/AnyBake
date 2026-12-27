@@ -7,6 +7,8 @@
 - **Light probes keep their contrast**: *Remove Ringing* now takes away only what would be light below zero. On average they go from 22% to 11% away from Cycles.
 - Less noise in rooms lit by several glowing objects: each ray picks among a few of them the one that lights it most.
 - **Tiny glowing lamps** close to a wall: no more blotches, and no more light lost to the denoiser (a room lit by lamps of 1 cm was 10% too dark). Paths now also start from the lamp.
+- Fixed: black and dark red fringes where a dark room meets a much brighter one across a wall, and blotches along the edges of dark surfaces. The denoiser now
+  sees every texel relative to the light around it; shadows in dark rooms are sharper too.
 - Panes of glass and other transparent surfaces let the exact share of a lamp's light through, without grain.
 - Fixed: far from the origin (kilometers), shadows of small objects were too light.
 - Shorter passes on the graphics card: some took up to three times longer than planned, enough for Windows to reset the driver on some cards.

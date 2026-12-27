@@ -36,14 +36,14 @@ void Level(uint3 id : SV_DispatchThreadID)
     for (uint k = 0; k < n && id.x < w && id.y < h; k++) _Axes[uint3(id.xy, k)] = _Axes[uint3(id.xy, k)] * f; // 4 texels wide when not used
 }
 
-// (sum, count) -> (mean, coverage). Texels Combine drops (inside geometry, black) are left out here already: the denoiser would
+// (sum, count) -> (mean, coverage). Texels Combine drops (inside geometry, black) are marked -1: the denoiser would
 // spread their darkness to the texels next to them.
 [numthreads(8, 8, 1)]
 void Resolve(uint3 id : SV_DispatchThreadID)
 {
     float4 c = _Src[id.xy];
     bool valid = c.a > 0 && _DirectIn[id.xy].a <= BURIED * _Total;
-    _Dst[id.xy] = c.a > 0 ? float4(c.rgb / c.a, valid) : float4(0, 0, 0, 0); // left out: alpha 0, but its own light stays (see Dilate)
+    _Dst[id.xy] = c.a > 0 ? float4(c.rgb / c.a, valid ? 1 : -1) : float4(0, 0, 0, 0); // marked: its own light stays (see Dilate)
 }
 
 // Edge-avoiding a-trous filter on bounced light (direct light stays sharp): only texels on the same surface (close position, same normal) are averaged. Run with _Step = 1, 2, 4.
@@ -53,7 +53,7 @@ void Filter(uint3 id : SV_DispatchThreadID)
 {
     static const float K[3] = { 0.375, 0.25, 0.0625 };
     float4 c = _Src[id.xy];
-    if (c.a == 0) { _Dst[id.xy] = c; return; }
+    if (c.a <= 0) { _Dst[id.xy] = c; return; }
     uint w, h;
     _Src.GetDimensions(w, h);
     float3 P = _Pos[id.xy].xyz, N = normalize(_Nrm[id.xy].xyz);
@@ -67,7 +67,7 @@ void Filter(uint3 id : SV_DispatchThreadID)
             if (q.x < 0 || q.y < 0 || q.x >= (int)w || q.y >= (int)h) continue;
             float4 s = _Src[q];
             float3 n = _Nrm[q].xyz;
-            if (s.a == 0 || dot(n, n) < 1e-6) continue;
+            if (s.a <= 0 || dot(n, n) < 1e-6) continue;
             float3 dp = _Pos[q].xyz - P;
             float wt = K[abs(x)] * K[abs(y)]
                 * pow(saturate(dot(N, normalize(n))), 32)
