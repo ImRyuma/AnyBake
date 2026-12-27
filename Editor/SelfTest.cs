@@ -26,10 +26,34 @@ namespace AnyBake
             return l;
         }
 
+        // The lowest texels of a wall lie right on the floor it stands on: they lost the half of their rays that started below it, or were taken
+        // for buried. Under a white sky, both the row on the edge and the rows above it get the sky and what the white floor sends back.
+        internal static void WallFoot()
+        {
+            Directory.CreateDirectory("Assets/AnyBakeTest");
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var mode = RenderSettings.ambientMode; var color = RenderSettings.ambientLight;
+            var white = new Material(Shader.Find(Baker.Hdrp ? "HDRP/Lit" : UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline ? "Universal Render Pipeline/Lit" : "Standard"));
+            var floor = GameObject.CreatePrimitive(PrimitiveType.Cube); floor.transform.position = new Vector3(0, -0.5f, 0); floor.transform.localScale = new Vector3(20, 1, 20);
+            var wall = GameObject.CreatePrimitive(PrimitiveType.Quad); wall.transform.position = new Vector3(0, 1, 0); wall.transform.localScale = new Vector3(2, 2, 1);
+            foreach (var g in new[] { floor, wall }) { g.GetComponent<MeshRenderer>().sharedMaterial = white; GameObjectUtility.SetStaticEditorFlags(g, StaticEditorFlags.ContributeGI); }
+            RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat; RenderSettings.ambientLight = Color.white;
+            EditorSceneManager.SaveScene(scene, "Assets/AnyBakeTest/Foot.unity");
+            foreach (bool hardware in new[] { true, false })
+            {
+                var maps = Baker.Bake(new BakeSettings { texelsPerUnit = 10, atlasSize = 512, samples = 256, bounces = 2, denoise = false, hardwareRT = hardware });
+                var r = wall.GetComponent<MeshRenderer>(); var m = maps[r.lightmapIndex]; var o = r.lightmapScaleOffset;
+                Func<float, float> row = texels => Enumerable.Range(4, 12).Average(i => m.GetPixel((int)((i / 20f * o.x + o.z) * m.width), Mathf.FloorToInt(o.w * m.height + texels)).r);
+                Check(Mathf.Abs(row(-0.5f) / row(1.5f) - 1) < 0.1f, "a wall is as bright where it meets the floor as just above (" + row(-0.5f) + ", " + row(1.5f) + ", " + Baker.LastBackend + ")");
+            }
+            RenderSettings.ambientMode = mode; RenderSettings.ambientLight = color;
+        }
+
         public static void Run()
         {
             try
             {
+                if (!Baker.Hdrp) WallFoot(); // HDRP has no flat sky
                 var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                 Directory.CreateDirectory("Assets/AnyBakeTest");
 
