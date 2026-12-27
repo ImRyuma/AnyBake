@@ -592,8 +592,9 @@ float3 Direct(float3 p, float3 n, bool first, bool unshadowed, int one, inout ui
 }
 
 // Whether a texel at p lies in a triangle's plane, and so gets no light from it. Rounded objects need the test: the smooth normal
-// of a texel leans off its flat facet, and some of its first rays start below that facet.
-bool InPlane(float3 p, Tri tr) { float3 g = cross(tr.e1.xyz, tr.e2.xyz); return abs(dot(p - tr.v0.xyz, g)) <= max(1e-3, 2 * Eps(p)) * length(g); }
+// of a texel leans off its flat facet, and some of its first rays start below that facet. n: the texel's normal, for a floor that a wall's
+// lowest texels touch is not their facet.
+bool InPlane(float3 p, float3 n, Tri tr) { float3 g = cross(tr.e1.xyz, tr.e2.xyz); return dot(g, n) > 0.25 * length(g) && abs(dot(p - tr.v0.xyz, g)) <= max(1e-3, 2 * Eps(p)) * length(g); }
 
 // How many paths also start from a lamp, and that way's part in the weight of the others: see Joined.
 #define JOIN_SHARE (_Probe ? 1 : 1 / _GI.z)
@@ -630,7 +631,7 @@ float3 Emitted(float3 p, float3 n, bool first, inout uint rng, out float3 L)
         float3 to = v / max(dist, 1e-9);
         float cosL = -dot(cr, to) / area2, cosN = dot(n, to); // emissive surfaces light their front side only, or both with Double Sided GI
         if ((uint)m.emission.w & 1) cosL = abs(cosL);
-        if (cosL <= 0 || cosN <= 0 || first && InPlane(p, tr)) continue;
+        if (cosL <= 0 || cosN <= 0 || first && InPlane(p, n, tr)) continue;
         float3 tint = 1;
         if (Cut(prim, b, 0, tint)) continue; // a hole, or the share a transparent surface lets through, does not glow
         float pl = tu.uv2m.w * 2 / area2 * d2 / cosL, pb = first ? FirstPdf(cosN) : cosN / 3.14159265; // both as densities over directions
@@ -687,7 +688,7 @@ float3 Joined(float3 p, float3 n, bool first, inout uint rng, out float3 L)
     Mat my = _Mats[(int)uy.uv2m.z];
     float3 gn = normalize(cross(ty.e1.xyz, ty.e2.xyz));
     if (dot(gn, e) > 0) { if (!((uint)my.emission.w & 1)) return 0; gn = -gn; }
-    if (my.slices.w < 0 || first && InPlane(p, ty)) return 0; // off a metal, light goes on its own way
+    if (my.slices.w < 0 || first && InPlane(p, n, ty)) return 0; // off a metal, light goes on its own way
     float3 y = z + e * t;
     y += gn * Eps(y);
     float3 v = y - p;
@@ -747,6 +748,20 @@ float3 SkyLight(float3 p, float3 n, bool first, inout uint rng, out float3 L)
     return gTint * Sky(L) * (first ? TexelCos(cosN) : cosN) / 3.14159265 / (SkyPdf(L) + (first ? FirstPdf(cosN) : cosN / 3.14159265));
 }
 
+// From a texel at the rim of a chart a little way (5% of a texel) onto the surface, nothing for the others. Faces mostly end where they stand
+// on something: a texel right on that edge sent half of its rays under the floor, and came out half as bright, a dotted dark line.
+float3 OffRim(uint2 id, float4 P, float3 N)
+{
+    float3 to = 0;
+    for (int k = 0; k < 2; k++)
+    {
+        int2 d = int2(1 - k, k);
+        float3 a = TexelStep(id, d, 0.05, P.xyz, N), b = TexelStep(id, d, -0.05, P.xyz, N);
+        if (any(a != 0) != any(b != 0)) to += a + b;
+    }
+    return length(to) < 0.2 * P.w ? to - N * dot(to, N) : 0; // farther: that neighbor is another chart
+}
+
 void BakeTexel(uint2 id)
 {
     id += uint2(_OriginX, _OriginY);
@@ -760,6 +775,7 @@ void BakeTexel(uint2 id)
     if (_QuotaWidth > 0 && done >= _Quota[id.x / QUOTA_BLOCK + id.y / QUOTA_BLOCK * _QuotaWidth]) return;
     float eps = Eps(P.xyz);
     float3 p0 = P.xyz + N * eps;
+    if (!_Probe) p0 += OffRim(id, P, N);
     float3 sum = 0, dsum = 0;
     float4 msum = 0;
     From from = (From)0, unusedDir = (From)0;
@@ -895,7 +911,7 @@ void BakeTexel(uint2 id)
             Tri tr = _Tris[h];
             float3 g = normalize(cross(tr.e1.xyz, tr.e2.xyz));
             // Seen from the front only: the back of a panel right before the texel tells that the texel is hidden (see BURIED).
-            if (b == 0 && !_Probe && dot(g, d) < 0 && InPlane(p, tr))
+            if (b == 0 && !_Probe && dot(g, d) < 0 && InPlane(p, n, tr))
             {
                 // Below its own facet: sent to the same angle above it instead, so that no light is lost.
                 d -= 2 * dot(d, g) * g;
@@ -906,7 +922,7 @@ void BakeTexel(uint2 id)
                 if (h < 0) { if (!glowOnly) sum += thr * Sky(d); break; }
                 tr = _Tris[h];
                 g = normalize(cross(tr.e1.xyz, tr.e2.xyz));
-                if (dot(g, d) < 0 && InPlane(p, tr)) break;
+                if (dot(g, d) < 0 && InPlane(p, n, tr)) break;
             }
             TriUV tu = _TriUVs[h];
             Mat m = _Mats[(int)tu.uv2m.z];

@@ -10,6 +10,7 @@
 - Fixed: black and dark red fringes where a dark room meets a much brighter one across a wall, and blotches along the edges of dark surfaces. The denoiser now
   sees every texel relative to the light around it; shadows in dark rooms are sharper too.
 - Panes of glass and other transparent surfaces let the exact share of a lamp's light through, without grain.
+- Fixed: the lowest row of texels of a wall or a box standing on a floor could lose up to half of its light (a dotted dark line).
 - Fixed: far from the origin (kilometers), shadows of small objects were too light.
 - Shorter passes on the graphics card: some took up to three times longer than planned, enough for Windows to reset the driver on some cards.
 - **Unity 6.5 and newer**: AnyBake no longer stops at compile errors there (checked against Unity's published sources, not yet run).
