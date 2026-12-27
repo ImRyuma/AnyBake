@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Sharper lightmaps**: *Texels Per Unit* is now what objects really get. An object whose lightmap UVs fill part of their square got fewer,
+  and blurry shadows. **Scenes baked before get more and larger lightmaps, and longer bakes**; lower *Texels Per Unit* to go back.
+- Large floors too long for one lightmap lose detail along their length only, and get up to half as much again across it.
+- **Less noise where light is hard to find** (a door ajar, a lit crack): those parts of a lightmap get up to 16 times the samples. The total is limited, so that a scene full of such places does
+  not bake for hours, and parts too dark for their noise to be seen are left out.
+- Shadows of thin slanted things (blinds, fences) are smooth lines instead of stairs, and no longer come and go.
 - **Metals and mirrors reflect light** (Standard and URP Lit): they were nearly black to the bake, as in Unity's. A room of mirrors and metal balls goes
   from 25% to 5% away from Cycles. Scenes with metals bake brighter; *Metals Reflect* (Advanced mode) turns it off.
 - **Light probes keep their contrast**: *Remove Ringing* now takes away only what would be light below zero. On average they go from 22% to 11% away from Cycles.

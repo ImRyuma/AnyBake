@@ -753,7 +753,7 @@ float3 SkyLight(float3 p, float3 n, bool first, inout uint rng, out float3 L)
     return gTint * Sky(L) * (first ? TexelCos(cosN) : cosN) / 3.14159265 / (SkyPdf(L) + (first ? FirstPdf(cosN) : cosN / 3.14159265));
 }
 
-// From a texel at the rim of a chart a little way (5% of a texel) onto the surface, nothing for the others. Faces mostly end where they stand
+// From a texel at the rim of a flat chart a little way (5% of a texel) onto the surface, nothing for the others. Faces mostly end where they stand
 // on something: a texel right on that edge sent half of its rays under the floor, and came out half as bright, a dotted dark line.
 float3 OffRim(uint2 id, float4 P, float3 N)
 {
@@ -762,7 +762,9 @@ float3 OffRim(uint2 id, float4 P, float3 N)
     {
         int2 d = int2(1 - k, k);
         float3 a = TexelStep(id, d, 0.05, P.xyz, N), b = TexelStep(id, d, -0.05, P.xyz, N);
-        if (any(a != 0) != any(b != 0)) to += a + b;
+        bool ahead = any(a != 0);
+        if (ahead == any(b != 0)) continue;
+        if (dot(normalize(_Nrm[int2(id) + (ahead ? d : -d)].xyz), N) > 0.9999) to += a + b; // on a ball, that would leave the texel's own facet
     }
     return length(to) < 0.2 * P.w ? to - N * dot(to, N) : 0; // farther: that neighbor is another chart
 }

@@ -386,7 +386,10 @@ hardware ray tracing, baked again with the version after 0.6.0-beta.1; its time 
 - **Unity is ahead** where light comes through a door left ajar. Its lamps 1 cm across leave the room blotchy, and parts of a table 5 km from the origin stay black.
 - **AnyBake** leaves soft blotches behind the door ajar, is 9% too dark around the tiny lamps, and grainier than the others in the room with 300 lamps.
 
-One of AnyBake's hardware bakes of this scene ended with a graphics driver error that closed the editor. It did not come back in the three full bakes after it, and its cause is not known.
+**The version in this repository is newer than this table**: it bakes sharper lightmaps, with less noise, and has not been measured on the whole scene yet. Expect longer bakes and larger lightmaps: a build
+halfway there took 9 min 15 s (a first bake) and 281 MB, for an average error of 3.3%.
+
+Some of AnyBake's hardware bakes of this scene ended with a graphics driver error that closed the editor. Its cause is not known.
 
 ## License
 
