@@ -151,7 +151,7 @@ global one), the way Bakery's shaders do:
 - *GameObject > Light > AnyBake Light Probes* places light probes along the selected scenery, or along everything that is baked
   when none is selected, 2 m apart (more in big scenes, for at most 8000), and none inside walls or under floors. Edit the group afterwards as any other.
 - Light probes (L2 spherical harmonics, direct + bounced light + sky), traced on the GPU with the lightmaps. Remove
-  Ringing (on by default on probe groups) softens them as Unity's bake does.
+  Ringing (on by default on probe groups) softens them only as much as it takes for no side to get less than no light: less than Unity's bake does.
 - Adaptive Probe Volumes (Unity 6, URP and HDRP 17.0.4 or newer): Unity places the probes, AnyBake lights them and Unity's own
   post-processing finishes them. Within 1-3% of Unity's APV bake per probe (direct light alone: identical), same
   probes flagged as inside geometry.
@@ -221,8 +221,9 @@ global one), the way Bakery's shaders do:
   1-3% of Unity's bake on open ground).
 - Light color, intensity, color temperature and Indirect Multiplier are read the way Unity's bake reads them (including
   the built-in pipeline's non-linear intensity). Bounce color is the Standard / URP Lit META pass value (diffuse plus a
-  little specular), not the raw albedo; materials with a metallic or specular map, or in the specular setup, are rendered
-  through that pass. Back faces absorb bounced light unless the material has Double Sided Global Illumination.
+  little specular), not the raw albedo; other materials with a metallic or specular map, or in the specular setup, are rendered
+  through that pass. Standard and URP Lit metals (Metallic of 0.5 or more, a metallic map counting by its average) reflect instead: rays go on
+  as off a mirror or brushed metal, where Unity's bake gets next to nothing from them. Turn *Metals Reflect* off for Unity's look. Back faces absorb bounced light unless the material has Double Sided Global Illumination.
 - Renderers with more materials than submeshes: the bounce color of the last material, the opacity of the first and the glow of the last
   that glows, as in Unity's bake.
 - LOD groups: as in Unity, only LOD 0 blocks and bounces light; the other levels get lightmaps, which their own LOD 0
@@ -283,8 +284,8 @@ Each one is marked with a `shortcut:` comment in the code.
 - Built-in pipeline spot lights: the outer 10% of the cone can come out 5-15% darker than Unity's bake.
 - Light probes: Unity 2021.3's and 2022.3's bakes put about 6% less light in legacy probes than the light that reaches them
   (every light type, every band; its lightmaps match the exact light). Unity 6's does not, and AnyBake's probes match
-  it exactly for the lights' own part. With Remove Ringing on, how much a probe's bounced light
-  softens is a rule of AnyBake's own: per axis within 1-2% of Unity 6's probes on average, 10% at worst (12 probes, 4 kinds of light).
+  it exactly for the lights' own part. With Remove Ringing on, AnyBake keeps more contrast than Unity's bake, which is closer to the
+  true light: 11% from Cycles instead of 22% on average in the stress test below. VRC Light Volumes keep Unity's softening, which their shaders expect.
 - Light probes lit by rectangle lights: AnyBake's are within 4% of the exact value from 0.5 m to 4 m under a 4 x 4 m
   rectangle, Unity's own bake gives about half of it, so they differ from Unity's there. Near a large panel a probe
   also keeps how spread out its light is: half a metre under a 4 x 4 m panel, light reaching a sideways-facing

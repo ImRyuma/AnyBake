@@ -2,7 +2,7 @@
 
 // Layouts must match Bvh.cs / Baker.cs.
 struct Node { float4 mnx, mny, mnz, mxx, mxy, mxz; int4 child; };
-struct Tri { float4 v0, e1, e2; };
+struct Tri { float4 v0, e1, e2; }; // e1.w: see Joined
 #include "AnyBakeMat.hlsl"
 // pos.w: 0 directional (pos.xyz = direction to light), 1 point, 2 spot, 3 rectangle, 4 disc (pos.xyz = center). color.w: range.
 // HDRP spot shapes: 1.5 pyramid (a point light; u, v: local x, y over the tangent of each half angle), -1 box (as directional;
@@ -52,6 +52,9 @@ int _Samples, _Bounces; // _Bounces -1: none, but the light straight from glowin
 // of surfaces and no lamp reaches it. Under a ceiling made of one face, seen from behind, lamps are as real as anywhere.
 #define BURIED 0.5
 int _OriginX, _OriginY; // first texel of the tile this pass covers
+StructuredBuffer<uint> _Quota; // samples each block of QUOTA_BLOCK x QUOTA_BLOCK texels should reach, row by row
+int _QuotaWidth;               // blocks in a row, 0: every texel gets every sample
+#define QUOTA_BLOCK 32
 int _Probe; // above 0: texels are light probe samples, see BakeTexel; the number of directions a probe looks in
 float4 _SkyTop, _SkyMid, _SkyBot; // gradient sky; _SkyTop.a = the skybox's Intensity Multiplier
 int _UseSkyCube;
@@ -77,8 +80,8 @@ uint Seed(uint2 id, uint i)
     return Pcg(a) ^ (Pcg(i) * 2654435769u);
 }
 
-// Rays start this far off a surface: about 30 times what a float can tell apart at p.
-float Eps(float3 p) { return max(1e-4, 4e-6 * max(abs(p.x), max(abs(p.y), abs(p.z)))); }
+// Rays start this far off a surface: about 8 times what a float can tell apart at p.
+float Eps(float3 p) { return max(1e-4, 1e-6 * max(abs(p.x), max(abs(p.y), abs(p.z)))); }
 
 // Point i of a texel's own 2D Sobol sequence, Owen scrambled (Burley 2020, "Practical Hash-based Owen Scrambling"): the points of
 // a texel spread evenly however many there are, which bakes with 19% (a room) to 49% (outdoors) less error than random ones at 256 samples.
@@ -108,6 +111,34 @@ float3 CosDir(float3 n, float3 onSphere)
 {
     float3 v = n + onSphere;
     return dot(v, v) < 1e-8 ? n : normalize(v);
+}
+
+// A metal the path is on: the way it came from, and how rough (GGX alpha), 0 for everything else.
+static float4 gMetal = 0;
+
+// Where a metal sends a ray on (visible normals, Dupuy and Benyoub 2023). keep: what its own bumps leave of the light.
+float3 MetalDir(float3 n, float2 u, out float keep)
+{
+    float a = gMetal.w;
+    float3 v = -gMetal.xyz, T = normalize(cross(abs(n.y) < 0.9 ? float3(0, 1, 0) : float3(1, 0, 0), n)), B = cross(n, T);
+    float3 s = normalize(float3(dot(v, T) * a, dot(v, B) * a, dot(v, n)));
+    float f = 6.2831853 * u.x, z = (1 - u.y) * (1 + s.z) - s.z, q = sqrt(saturate(1 - z * z));
+    float3 h = float3(q * cos(f), q * sin(f), z) + s;
+    h = normalize(float3(h.xy * a, max(h.z, 1e-6)));
+    float3 d = reflect(gMetal.xyz, T * h.x + B * h.y + n * h.z);
+    float c = dot(d, n);
+    keep = c > 0 ? 2 * c / (c + sqrt(a * a + (1 - a * a) * c * c)) : 0;
+    return d;
+}
+
+// Light arriving from L on a metal, as a share of what a white matte surface sends the same way.
+// shortcut: a lamp's highlight is at least as wide as on brushed metal, or few paths would find it. Upgrade if sharp caustics are asked for.
+float MetalShare(float3 n, float3 L)
+{
+    float3 v = -gMetal.xyz, h = normalize(v + L);
+    float a2 = max(gMetal.w, 0.2); a2 *= a2;
+    float nh = dot(n, h), nl = max(dot(n, L), 1e-4), nv = max(dot(n, v), 1e-4), k = nh * nh * (a2 - 1) + 1;
+    return a2 / (k * k) * 0.5 / (nl * sqrt(a2 + (1 - a2) * nv * nv) + nv * sqrt(a2 + (1 - a2) * nl * nl));
 }
 
 float Lum(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
@@ -516,6 +547,7 @@ float3 Direct(float3 p, float3 n, bool first, bool unshadowed, int one, inout ui
         }
         if (!first)
         {
+            if (gMetal.w > 0) c *= MetalShare(n, S);
             float rw = Lum(c) * ndl;
             if (rw <= 0) continue;
             rW += rw;
@@ -561,36 +593,115 @@ float3 Direct(float3 p, float3 n, bool first, bool unshadowed, int one, inout ui
 
 // Whether a texel at p lies in a triangle's plane, and so gets no light from it. Rounded objects need the test: the smooth normal
 // of a texel leans off its flat facet, and some of its first rays start below that facet.
-bool InPlane(float3 p, Tri tr) { float3 g = cross(tr.e1.xyz, tr.e2.xyz); return abs(dot(p - tr.v0.xyz, g)) <= 2 * Eps(p) * length(g); }
+bool InPlane(float3 p, Tri tr) { float3 g = cross(tr.e1.xyz, tr.e2.xyz); return abs(dot(p - tr.v0.xyz, g)) <= max(1e-3, 2 * Eps(p)) * length(g); }
 
-// Light from glowing surfaces, aimed at directly: one emissive triangle picked by its power, a point evenly over it.
+// How many paths also start from a lamp, and that way's part in the weight of the others: see Joined.
+#define JOIN_SHARE (_Probe ? 1 : 1 / _GI.z)
+static float gJoin = 0;
+
+// The share of light a surface sends on, by color.
+// shortcut: fixed 256px texture slices, upgrade with per-material resolution.
+float3 Bounced(Mat m, float2 uv) { return pow(saturate(m.albedo.rgb * _Tex.SampleLevel(sampler_linear_repeat, float3(uv, m.slices.x), 0).rgb + max(m.slices.w, 0)), _GI.y); }
+
+// Light from glowing surfaces, aimed at directly: of a few points on emissive triangles picked by their power, the one that would give this
+// point the most is likely kept, and gets the shadow ray (resampled importance sampling): the brightest screen may be in another room.
 // Weighed against the bounce ray that could hit the same triangle (balance heuristic), so neither counts it twice.
 // first: for a texel itself, not a bounce. L: where it comes from.
 float3 Emitted(float3 p, float3 n, bool first, inout uint rng, out float3 L)
 {
     L = 0;
     if (_EmitCount == 0) return 0;
-    float r = Rnd(rng);
-    int lo = 0, hi = _EmitCount - 1;
-    while (lo < hi) { int mid = (lo + hi) / 2; if (_Emit[mid].y < r) lo = mid + 1; else hi = mid; }
-    int prim = (int)_Emit[lo].x;
+    int tries = first ? 4 : 2;
+    float all = 0, keptT = 0;
+    float3 kept = 0;
+    for (int k = 0; k < tries; k++)
+    {
+        float r = Rnd(rng);
+        int lo = 0, hi = _EmitCount - 1;
+        while (lo < hi) { int mid = (lo + hi) / 2; if (_Emit[mid].y < r) lo = mid + 1; else hi = mid; }
+        int prim = (int)_Emit[lo].x;
+        Tri tr = _Tris[prim];
+        TriUV tu = _TriUVs[prim];
+        Mat m = _Mats[(int)tu.uv2m.z];
+        float2 b = float2(Rnd(rng), Rnd(rng));
+        if (b.x + b.y > 1) b = 1 - b;
+        float3 v = tr.v0.xyz + tr.e1.xyz * b.x + tr.e2.xyz * b.y - p, cr = cross(tr.e1.xyz, tr.e2.xyz);
+        float d2 = dot(v, v), dist = sqrt(d2), area2 = length(cr);
+        float3 to = v / max(dist, 1e-9);
+        float cosL = -dot(cr, to) / area2, cosN = dot(n, to); // emissive surfaces light their front side only, or both with Double Sided GI
+        if ((uint)m.emission.w & 1) cosL = abs(cosL);
+        if (cosL <= 0 || cosN <= 0 || first && InPlane(p, tr)) continue;
+        float3 tint = 1;
+        if (Cut(prim, b, 0, tint)) continue; // a hole, or the share a transparent surface lets through, does not glow
+        float pl = tu.uv2m.w * 2 / area2 * d2 / cosL, pb = first ? FirstPdf(cosN) : cosN / 3.14159265; // both as densities over directions
+        if (!first) pl += gJoin * ((uint)m.emission.w & 1 ? 0.5 : 1) * tr.e1.w * pb;
+        float3 c = m.emission.rgb * _Tex.SampleLevel(sampler_linear_repeat, float3(MatUV(tu, m, b), m.slices.y), 0).rgb * (first ? TexelCos(cosN) : cosN) / 3.14159265 / (pl + pb);
+        float w = Lum(c);
+        all += w;
+        if (w > 0 && Rnd(rng) * all < w) { kept = c / w; keptT = dist * 0.999; L = to; }
+    }
+    if (all <= 0) return 0;
+    float2 unused;
+    if (Hit(p, L, keptT, true, unused) >= 0) return 0;
+    return gTint * kept * (all / tries);
+}
+
+// A glowing surface close to a wall lights a spot there so small and bright that hardly any bounce ray finds it, and the denoiser takes the
+// few that do for noise: a room lit by lamps of 1 cm came out 10% too dark. So one path in JOIN_SHARE also starts from the lamp: to where its
+// ray lands, then on to p. The three ways to find the same path (this one, a bounce then Emitted, two bounces) are weighed by their densities
+// (balance heuristic). gJoin: this way's part in the weight of the other two, without the density at the lamp, tr.e1.w.
+float3 Joined(float3 p, float3 n, bool first, inout uint rng, out float3 L)
+{
+    L = 0;
+    int prim = (int)_Emit[min((int)(Rnd(rng) * _EmitCount), _EmitCount - 1)].x;
+    if (Rnd(rng) < 0.5)
+    {
+        float r = Rnd(rng);
+        int lo = 0, hi = _EmitCount - 1;
+        while (lo < hi) { int mid = (lo + hi) / 2; if (_Emit[mid].y < r) lo = mid + 1; else hi = mid; }
+        prim = (int)_Emit[lo].x;
+    }
     Tri tr = _Tris[prim];
     TriUV tu = _TriUVs[prim];
     Mat m = _Mats[(int)tu.uv2m.z];
     float2 b = float2(Rnd(rng), Rnd(rng));
     if (b.x + b.y > 1) b = 1 - b;
-    if (Cut(prim, b, 0, gTint)) return 0; // a hole, or the share a transparent surface lets through, does not glow
-    float3 v = tr.v0.xyz + tr.e1.xyz * b.x + tr.e2.xyz * b.y - p, cr = cross(tr.e1.xyz, tr.e2.xyz);
-    float d2 = dot(v, v), dist = sqrt(d2), area2 = length(cr);
-    L = v / max(dist, 1e-9);
-    float cosL = -dot(cr, L) / area2, cosN = dot(n, L); // emissive surfaces light their front side only, or both with Double Sided GI
-    if ((uint)m.emission.w & 1) cosL = abs(cosL);
-    if (cosL <= 0 || cosN <= 0 || first && InPlane(p, tr)) return 0;
-    float t = dist * 0.999;
+    float3 tint = 1;
+    if (Cut(prim, b, 0, tint)) return 0;
+    float3 nz = cross(tr.e1.xyz, tr.e2.xyz);
+    float area2 = length(nz), side = 1;
+    nz /= area2;
+    if ((uint)m.emission.w & 1) { side = 0.5; if (Rnd(rng) < 0.5) nz = -nz; }
+    float3 z = tr.v0.xyz + tr.e1.xyz * b.x + tr.e2.xyz * b.y, e = CosDir(nz, Sphere(rng));
+    z += nz * Eps(z);
+    float t = MISS;
+    float2 at;
+    uint own = gGroup;
+    gGroup = 0;
+    int h = Hit(z, e, t, false, at);
+    gGroup = own;
+    if (h < 0) return 0;
+    tint = gTint;
+    Tri ty = _Tris[h];
+    TriUV uy = _TriUVs[h];
+    Mat my = _Mats[(int)uy.uv2m.z];
+    float3 gn = normalize(cross(ty.e1.xyz, ty.e2.xyz));
+    if (dot(gn, e) > 0) { if (!((uint)my.emission.w & 1)) return 0; gn = -gn; }
+    if (my.slices.w < 0 || first && InPlane(p, ty)) return 0; // off a metal, light goes on its own way
+    float3 y = z + e * t;
+    y += gn * Eps(y);
+    float3 v = y - p;
+    float r2 = max(dot(v, v), 1e-12), dist = sqrt(r2);
+    L = v / dist;
+    float cx = dot(n, L), cy = -dot(gn, L), cz = dot(nz, e);
+    if (cx <= 0 || cy <= 0 || cz <= 0) return 0;
+    float q = cz * -dot(gn, e) / (3.14159265 * t * t), pxy = (first ? FirstPdf(cx) : cx / 3.14159265) * cy / r2;
+    float reach = dist * 0.99999;
     float2 unused;
-    if (Hit(p, L, t, true, unused) >= 0) return 0;
-    float pl = tu.uv2m.w * 2 / area2 * d2 / cosL, pb = first ? FirstPdf(cosN) : cosN / 3.14159265; // both as densities over directions
-    return gTint * m.emission.rgb * _Tex.SampleLevel(sampler_linear_repeat, float3(MatUV(tu, m, b), m.slices.y), 0).rgb * (first ? TexelCos(cosN) : cosN) / 3.14159265 / (pl + pb);
+    if (Hit(p, L, reach, true, unused) >= 0) return 0;
+    float3 glow = m.emission.rgb * _Tex.SampleLevel(sampler_linear_repeat, float3(MatUV(tu, m, b), m.slices.y), 0).rgb;
+    return gTint * tint * glow * Bounced(my, MatUV(uy, my, at)) * q * (first ? TexelCos(cx) : cx) / 3.14159265 * cy / r2
+        / (pxy * (tu.uv2m.w * 2 / area2 + q) + JOIN_SHARE * tr.e1.w * q * side);
 }
 
 // The direction of a point (u, v in -1..1, v down) of a sky cube face, and back.
@@ -646,6 +757,7 @@ void BakeTexel(uint2 id)
     N = normalize(N);
     float4 acc = _Accum[id];
     uint done = (uint)acc.a, rng; // samples already accumulated
+    if (_QuotaWidth > 0 && done >= _Quota[id.x / QUOTA_BLOCK + id.y / QUOTA_BLOCK * _QuotaWidth]) return;
     float eps = Eps(P.xyz);
     float3 p0 = P.xyz + N * eps;
     float3 sum = 0, dsum = 0;
@@ -694,6 +806,8 @@ void BakeTexel(uint2 id)
     uint own = _Probe ? 0 : (uint)Nw.w >> 1; // LOD group of this texel
     for (int s = 0; s < _Samples; s++)
     {
+        gMetal = 0;
+        gJoin = 0;
         rng = Seed(id, done + s);
         gGroup = own;
         float3 p = p0, n = N, thr = 1;
@@ -707,7 +821,7 @@ void BakeTexel(uint2 id)
         // noise than bounced light, so every 4th sample is enough (weighted to stand for all of them).
         if (!_Probe && (done + s) % 4 == 0)
         {
-            float3 pj = p0 + TexelStep(id, int2(1, 0), Rnd(rng) - 0.5, P.xyz, N) + TexelStep(id, int2(0, 1), Rnd(rng) - 0.5, P.xyz, N);
+            float3 pj = p0 + TexelStep(id, int2(1, 0), (Rnd(rng) - 0.5) * 0.5, P.xyz, N) + TexelStep(id, int2(0, 1), (Rnd(rng) - 0.5) * 0.5, P.xyz, N);
             // A spot under a wall standing on this texel would be in the wall's shadow: keep the open side's light instead.
             // Only when the wall's front faces the texel's centre; a back face means the centre itself is buried.
             float3 pv = pj - p0;
@@ -746,7 +860,16 @@ void BakeTexel(uint2 id)
         for (int b = 0; b < bounces; b++)
         {
             float3 d;
-            if (b > 0) d = CosDir(n, Sphere(rng));
+            bool join = _EmitCount > 0 && b + 1 < bounces && gMetal.w == 0 && !(_Probe && b == 0);
+            [branch] if (join && (_Probe || (done + s) % 4 == 0))
+            {
+                float3 e = thr * Joined(p, n, b == 0, rng, eL);
+                sum += e;
+                if (b == 0) { before += e; Came(from, e * _GI.x, eL); }
+            }
+            float keep = 1;
+            [branch] if (gMetal.w > 0) { float u = Rnd(rng); d = MetalDir(n, float2(u, Rnd(rng)), keep); if (keep <= 0) break; thr *= keep; }
+            else if (b > 0) d = CosDir(n, Sphere(rng));
             else if (!_Probe) d = FirstDir(n, done + s, seed);
             else
             {
@@ -766,7 +889,7 @@ void BakeTexel(uint2 id)
             if (h < 0)
             {
                 float ps = max(b == 0 ? FirstPdf(dot(n, d)) : dot(n, d) / 3.14159265, 1e-6); // never 0 / 0
-                sum += thr * Sky(d) * (_Probe && b == 0 ? 1 : ps / (ps + SkyPdf(d))); // weighed against SkyLight, where that was done
+                sum += thr * Sky(d) * (_Probe && b == 0 || gMetal.w > 0 ? 1 : ps / (ps + SkyPdf(d))); // weighed against SkyLight, where that was done
                 break;
             }
             Tri tr = _Tris[h];
@@ -788,8 +911,7 @@ void BakeTexel(uint2 id)
             TriUV tu = _TriUVs[h];
             Mat m = _Mats[(int)tu.uv2m.z];
             float2 uv = MatUV(tu, m, bary);
-            // shortcut: fixed 256px texture slices, upgrade with per-material resolution.
-            float3 albedo = pow(saturate(m.albedo.rgb * _Tex.SampleLevel(sampler_linear_repeat, float3(uv, m.slices.x), 0).rgb + m.slices.w), _GI.y);
+            float3 albedo = Bounced(m, uv);
             float3 emission = m.emission.rgb * _Tex.SampleLevel(sampler_linear_repeat, float3(uv, m.slices.y), 0).rgb;
             float3 gn = g;
             if (dot(gn, d) > 0)
@@ -805,7 +927,8 @@ void BakeTexel(uint2 id)
                 // Glow, of a front face or a double sided one. Weighed against aiming at this triangle from the last point (Emitted),
                 // where that was done.
                 float pb = b == 0 ? FirstPdf(dot(n, d)) : dot(n, d) / 3.14159265, pl = tu.uv2m.w * 2 / length(cross(tr.e1.xyz, tr.e2.xyz)) * t * t / -dot(gn, d);
-                sum += thr * emission * (_Probe && b == 0 || tu.uv2m.w == 0 ? 1 : pb / (pb + pl));
+                sum += thr * emission * (_Probe && b == 0 || gMetal.w > 0 || tu.uv2m.w == 0 ? 1 : pb / (pb + pl + gJoin * ((uint)m.emission.w & 1 ? 0.5 : 1) * tr.e1.w * pb));
+                gJoin = join ? JOIN_SHARE * t * t / (pb * -dot(gn, d)) : 0;
             }
             if (glowOnly) break;
             thr *= albedo;
@@ -813,6 +936,7 @@ void BakeTexel(uint2 id)
             p += d * t;
             p += gn * max(Eps(p), 1e-6 * max(length(tr.e1.xyz), length(tr.e2.xyz))); // a hit on a triangle kilometers wide is that much less exact
             n = gn;
+            gMetal = m.slices.w < 0 ? float4(d, -m.slices.w) : 0;
             sum += thr * Direct(p, n, false, false, -1, rng, unusedDir);
             if (b >= 1 && b + 1 < bounces) // Russian roulette: a dim path goes on less often, weighted up when it does
             {
@@ -820,7 +944,7 @@ void BakeTexel(uint2 id)
                 if (Rnd(rng) >= q) break;
                 thr /= q;
             }
-            if (b + 1 < bounces) sum += thr * (Emitted(p, n, false, rng, eL) + SkyLight(p, n, false, rng, eL)); // only where a next bounce ray could also find them
+            if (b + 1 < bounces && gMetal.w == 0) sum += thr * (Emitted(p, n, false, rng, eL) + SkyLight(p, n, false, rng, eL)); // only where a next bounce ray could also find them
         }
         if (bounces == 0) // no bounce still needs the first ray: it tells whether the probe or texel sits inside geometry
         {

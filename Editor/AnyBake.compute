@@ -1,5 +1,6 @@
 #pragma kernel Bake
 #pragma kernel Resolve
+#pragma kernel Level
 #pragma kernel Filter
 #pragma kernel Combine
 #pragma kernel Dilate
@@ -21,6 +22,19 @@ int _Axis;
 
 [numthreads(8, 8, 1)]
 void Bake(uint3 id : SV_DispatchThreadID) { BakeTexel(id.xy); }
+
+// After noisy blocks got more samples: every sum as if its texel had _Total of them, which the kernels below count on.
+[numthreads(8, 8, 1)]
+void Level(uint3 id : SV_DispatchThreadID)
+{
+    float4 a = _Accum[id.xy];
+    if (a.a <= _Total) return;
+    float f = _Total / a.a;
+    _Accum[id.xy] = a * f; _Direct[id.xy] = _Direct[id.xy] * f; _DirAcc[id.xy] = _DirAcc[id.xy] * f; _Mask[id.xy] = _Mask[id.xy] * f; _Occ[id.xy] = _Occ[id.xy] * f;
+    uint w, h, n;
+    _Axes.GetDimensions(w, h, n);
+    for (uint k = 0; k < n && id.x < w && id.y < h; k++) _Axes[uint3(id.xy, k)] = _Axes[uint3(id.xy, k)] * f; // 4 texels wide when not used
+}
 
 // (sum, count) -> (mean, coverage). Texels Combine drops (inside geometry, black) are left out here already: the denoiser would
 // spread their darkness to the texels next to them.

@@ -38,6 +38,7 @@ bool Cut(int prim, float2 bary, uint ray, inout float3 tint)
     }
     else a = m.albedo.a * _Tex.SampleLevel(sampler_linear_repeat, float3(MatUV(tu, m, bary), m.slices.x), 0).a;
     if (m.slices.z > 0) return a < m.slices.z;
+    if (ray & 1) { tint *= through * (1 - a); return a < 1; } // on the way to a light the exact share goes through: no noise
     // The hit point itself is the random seed: no state reaches the any-hit shader, and every ray hits somewhere else.
     uint h = MixBits((uint)prim);
     h = MixBits(h ^ asuint(bary.x));

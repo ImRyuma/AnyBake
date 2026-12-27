@@ -289,7 +289,7 @@ namespace AnyBake
                     }
                     if (legacyProbes)
                     {
-                        // Remove Ringing (on by default in Unity) scales band 1 by 0.5291 and band 2 by 0.1247, as Unity's bake does.
+                        // Remove Ringing (on by default in Unity) only takes away light below zero, evenly over the directions of a band.
                         var plain = LightmapSettings.lightProbes.bakedProbes[0];
                         group.dering = true;
                         Baker.Bake(s);
@@ -297,8 +297,9 @@ namespace AnyBake
                         group.dering = false;
                         Baker.Bake(s);
                         float b0 = softened[0, 0] / plain[0, 0], b1 = softened[0, 1] / plain[0, 1], b2 = softened[0, 6] / plain[0, 6];
-                        Check(Mathf.Abs(b0 - 1) < 0.01f && Mathf.Abs(b1 - 0.5291f) < 0.01f && Mathf.Abs(b2 - 0.1247f) < 0.01f,
-                            "Remove Ringing softens the probes as Unity does (bands x" + b0 + ", x" + b1 + ", x" + b2 + ")");
+                        var around = Enumerable.Range(0, 200).Select(i => UnityEngine.Random.onUnitSphere).ToArray(); var seen = new Color[200]; softened.Evaluate(around, seen);
+                        Check(Mathf.Abs(b0 - 1) < 0.01f && b1 > 0.7f && b1 < 1.01f && b2 > 0.4f && b2 < 1.01f && seen.Min(c => c.r) > -0.02f * softened[0, 0],
+                            "Remove Ringing leaves no light below zero and keeps the contrast (bands x" + b0 + ", x" + b1 + ", x" + b2 + ", least " + seen.Min(c => c.r) + ")");
                         var even = new UnityEngine.Rendering.SphericalHarmonicsL2(); even.AddAmbientLight(Color.gray); even[0, 1] = even[0, 0] * 0.3f;
                         Check(Mathf.Abs(Baker.RemoveRinging(default, even)[0, 1] - even[0, 1]) < 1e-4f, "Remove Ringing leaves soft bounced light alone");
                     }
@@ -696,7 +697,9 @@ namespace AnyBake
                             mapped.SetTexture("_MetallicGlossMap", metalMap); mapped.EnableKeyword("_METALLICGLOSSMAP"); mapped.SetFloat("_GlossMapScale", 1);
                             var slider = new Material(Shader.Find("Standard")) { color = Color.white }; slider.SetFloat("_Metallic", 1); slider.SetFloat("_Glossiness", 0.5f);
                             float viaMap = wallLight(mapped, Vector3.zero), viaSlider = wallLight(slider, Vector3.zero);
-                            Check(Mathf.Abs(viaMap / viaSlider - 1) < 0.1f && viaMap < up * 0.5f, "a metallic map bounces like the metallic slider (" + viaMap + ", slider " + viaSlider + ")");
+                            Check(Mathf.Abs(viaMap / viaSlider - 1) < 0.1f && viaMap > up * 0.3f, "a metallic map bounces like the metallic slider (" + viaMap + ", slider " + viaSlider + ", matte " + up + ")");
+                            ps.metalsReflect = false; float dark = wallLight(slider, Vector3.zero), darkMap = wallLight(mapped, Vector3.zero); ps.metalsReflect = true;
+                            Check(Mathf.Abs(darkMap / dark - 1) < 0.1f && dark < up * 0.5f, "without Metals Reflect a metal bounces little, as in Unity's bake (" + dark + ", map " + darkMap + ")");
                         }
                         UnityEngine.Object.DestroyImmediate(panel); UnityEngine.Object.DestroyImmediate(wallGo);
                     }
@@ -1130,6 +1133,15 @@ namespace AnyBake
                     Baker.Bake(new BakeSettings { texelsPerUnit = 4, atlasSize = 256, samples = 1, bounces = 0 });
                     Check(Baker.Stores().Length == 1, "a scene in the Hierarchy that is not loaded does not stop a bake");
                     EditorSceneManager.CloseScene(unloaded, true);
+                    // A strip of 100 x 10 m whose UVs keep its shape: too long for a lightmap of 256, it loses detail along its length only.
+                    var strip = new GameObject("Strip", typeof(MeshFilter), typeof(MeshRenderer));
+                    strip.GetComponent<MeshFilter>().sharedMesh = new Mesh { vertices = new[] { new Vector3(0, 0, 200), new Vector3(0, 0, 210), new Vector3(100, 0, 210), new Vector3(100, 0, 200) }, triangles = new[] { 0, 1, 2, 0, 2, 3 },
+                        normals = Enumerable.Repeat(Vector3.up, 4).ToArray(), uv = new[] { new Vector2(0, 0), new Vector2(0, 0.1f), new Vector2(1, 0.1f), new Vector2(1, 0) } };
+                    var stripR = strip.GetComponent<MeshRenderer>(); stripR.sharedMaterial = white; GameObjectUtility.SetStaticEditorFlags(strip, StaticEditorFlags.ContributeGI);
+                    Baker.Bake(new BakeSettings { texelsPerUnit = 4, atlasSize = 256, samples = 1, bounces = 0 });
+                    var stripSt = stripR.lightmapScaleOffset * LightmapSettings.lightmaps[stripR.lightmapIndex].lightmapColor.width;
+                    Check(Mathf.Abs(stripSt.x - 252) < 1 && Mathf.Abs(stripSt.y - 400) < 1, "an object too long for a lightmap keeps its detail across (" + stripSt.x + ", " + stripSt.y + ")");
+                    UnityEngine.Object.DestroyImmediate(strip);
                     AssetDatabase.DeleteAsset("Assets/AnyBakeTest/Second.unity");
                     Baker.Bake(new BakeSettings { texelsPerUnit = 4, atlasSize = 256, samples = 1, bounces = 0 });
                 }
