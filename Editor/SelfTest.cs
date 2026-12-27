@@ -1174,14 +1174,14 @@ namespace AnyBake
                     Baker.Bake(new BakeSettings { texelsPerUnit = 4, atlasSize = 256, samples = 1, bounces = 0 });
                     Check(Baker.Stores().Length == 1, "a scene in the Hierarchy that is not loaded does not stop a bake");
                     EditorSceneManager.CloseScene(unloaded, true);
-                    // A strip of 100 x 10 m whose UVs keep its shape: too long for a lightmap of 256, it loses detail along its length only.
+                    // A strip of 100 x 10 m whose UVs keep its shape: too long for a lightmap of 256, what it loses along its length goes to its width.
                     var strip = new GameObject("Strip", typeof(MeshFilter), typeof(MeshRenderer));
                     strip.GetComponent<MeshFilter>().sharedMesh = new Mesh { vertices = new[] { new Vector3(0, 0, 200), new Vector3(0, 0, 210), new Vector3(100, 0, 210), new Vector3(100, 0, 200) }, triangles = new[] { 0, 1, 2, 0, 2, 3 },
                         normals = Enumerable.Repeat(Vector3.up, 4).ToArray(), uv = new[] { new Vector2(0, 0), new Vector2(0, 0.1f), new Vector2(1, 0.1f), new Vector2(1, 0) } };
                     var stripR = strip.GetComponent<MeshRenderer>(); stripR.sharedMaterial = white; GameObjectUtility.SetStaticEditorFlags(strip, StaticEditorFlags.ContributeGI);
                     Baker.Bake(new BakeSettings { texelsPerUnit = 4, atlasSize = 256, samples = 1, bounces = 0 });
                     var stripSt = stripR.lightmapScaleOffset * LightmapSettings.lightmaps[stripR.lightmapIndex].lightmapColor.width;
-                    Check(Mathf.Abs(stripSt.x - 252) < 1 && Mathf.Abs(stripSt.y - 400) < 1, "an object too long for a lightmap keeps its detail across (" + stripSt.x + ", " + stripSt.y + ")");
+                    Check(Mathf.Abs(stripSt.x - 252) < 1 && Mathf.Abs(stripSt.y - 600) < 1, "an object too long for a lightmap gets the detail it loses along its length across it, up to half as much again (" + stripSt.x + ", " + stripSt.y + ")");
                     UnityEngine.Object.DestroyImmediate(strip);
                     AssetDatabase.DeleteAsset("Assets/AnyBakeTest/Second.unity");
                     Baker.Bake(new BakeSettings { texelsPerUnit = 4, atlasSize = 256, samples = 1, bounces = 0 });
