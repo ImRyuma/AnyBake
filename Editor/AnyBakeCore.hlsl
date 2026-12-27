@@ -54,7 +54,7 @@ int _Samples, _Bounces; // _Bounces -1: none, but the light straight from glowin
 int _OriginX, _OriginY; // first texel of the tile this pass covers
 StructuredBuffer<uint> _Quota; // samples each block of QUOTA_BLOCK x QUOTA_BLOCK texels should reach, row by row
 int _QuotaWidth;               // blocks in a row, 0: every texel gets every sample
-#define QUOTA_BLOCK 32
+#define QUOTA_BLOCK 16
 int _Probe; // above 0: texels are light probe samples, see BakeTexel; the number of directions a probe looks in
 float4 _SkyTop, _SkyMid, _SkyBot; // gradient sky; _SkyTop.a = the skybox's Intensity Multiplier
 int _UseSkyCube;
@@ -323,7 +323,7 @@ bool SameSurface(int2 q, float3 P, float3 N)
     return Q.w != 0 && dot(n, n) > 1e-6 && dot(normalize(n), N) > 0.9 && abs(dot(v, N)) < 0.2 * length(v);
 }
 
-// Part of the way (r in -0.5..0.5, the sign picks the side) along the surface to the next lightmap texel on axis d.
+// Part of the way (r in -1..1, the sign picks the side) along the surface to the next lightmap texel on axis d.
 // 0 across a chart edge, so the result stays on the surface instead of poking through a wall that meets it there.
 float3 TexelStep(uint2 id, int2 d, float r, float3 P, float3 N)
 {
@@ -842,8 +842,9 @@ void BakeTexel(uint2 id)
         // noise than bounced light, so every 4th sample is enough (weighted to stand for all of them).
         if (!_Probe && (done + s) % 4 == 0)
         {
-            // Over all of the texel: with spots in its middle only, thin shadows and slits of light came and went. Sharpen takes the blur back.
-            float2 spot = Sobol((done + s) / 4, MixBits(seed ^ 5)) - 0.5;
+            // Fewer and fewer spots up to the next texels: spread any less, thin slanted shadows come out as stairs.
+            float2 spot = Sobol((done + s) / 4, MixBits(seed ^ 5)) * 2 - 1;
+            spot = sign(spot) * (1 - sqrt(1 - abs(spot)));
             float3 pj = p0 + TexelStep(id, int2(1, 0), spot.x, P.xyz, N) + TexelStep(id, int2(0, 1), spot.y, P.xyz, N);
             // A spot under a wall standing on this texel would be in the wall's shadow: keep the open side's light instead.
             // Only when the wall's front faces the texel's centre; a back face means the centre itself is buried.

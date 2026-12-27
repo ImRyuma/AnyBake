@@ -2,7 +2,6 @@
 #pragma kernel Resolve
 #pragma kernel Level
 #pragma kernel Filter
-#pragma kernel Sharpen
 #pragma kernel Combine
 #pragma kernel Dilate
 #pragma kernel DirResolve
@@ -17,7 +16,7 @@ float4 _AOApply; // x: ambient occlusion on, y: its exponent on indirect light, 
 RWTexture2D<float4> _Dst;
 int _Step;
 float _Total;     // samples per texel
-int _MonoSH, _IsMask;
+int _MonoSH;
 Texture2DArray<float4> _AxesIn;
 int _Axis;
 
@@ -77,27 +76,6 @@ void Filter(uint3 id : SV_DispatchThreadID)
             wsum += wt;
         }
     _Dst[id.xy] = float4(sum / max(wsum, 1e-6), 1);
-}
-
-// Lamps' light and shadowmasks: takes back most of the blur that bilinear filtering adds to shadow edges, by moving each texel away from its
-// neighbors on the same surface. Never past the brightest or darkest of them: no halos, and thin lines keep their amount of light.
-[numthreads(8, 8, 1)]
-void Sharpen(uint3 id : SV_DispatchThreadID)
-{
-    static const int2 Next[4] = { int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1) };
-    float4 c = _Src[id.xy], sum = c, low = c, high = c;
-    float3 P = _Pos[id.xy].xyz, N = _Nrm[id.xy].xyz;
-    if (_Pos[id.xy].w != 0 && dot(N, N) > 1e-6)
-        for (int k = 0; k < 4; k++)
-        {
-            int2 q = int2(id.xy) + Next[k];
-            if (!SameSurface(q, P, normalize(N)) || _DirectIn[q].a > BURIED * _Total) continue; // not the ones Combine drops
-            float4 n = _Src[q];
-            sum += 0.2 * (c - n); // least error on the shadows of leaves, slits and fences; more brings back stairs
-            low = min(low, n); high = max(high, n);
-        }
-    sum = clamp(sum, low, high);
-    _Dst[id.xy] = float4(sum.rgb, _IsMask ? sum.a : c.a); // of lamps' light, a counts rays that hit a back
 }
 
 [numthreads(8, 8, 1)]

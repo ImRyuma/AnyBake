@@ -941,17 +941,18 @@ namespace AnyBake
             }
         }
 
-        const int QuotaBlock = 32, QuotaMost = 8; // QUOTA_BLOCK in AnyBakeCore.hlsl
-        const float QuotaNoise = 0.09f, QuotaBudget = 0.5f;
+        const int QuotaBlock = 16, QuotaMost = 16; // QUOTA_BLOCK in AnyBakeCore.hlsl
+        const float QuotaNoise = 0.09f, QuotaDark = 0.01f, QuotaBudget = 0.25f, QuotaSpare = 65536;
 
         // Samples each block of texels needs for its noise to come down to QuotaNoise of its light, at most QuotaMost times the usual ones.
-        // All together they get at most QuotaBudget of the samples the lightmap already took: beyond that, every block settles for a bit more noise.
+        // Light below QuotaDark is too dark for its noise to be seen. All blocks together get at most QuotaBudget of the samples the lightmap already
+        // took, and half of what is spare (in blocks: QuotaSpare for a bake, and what the lightmaps before left): beyond that, all settle for more noise.
         // Bounced light changes slowly, so what a texel differs from the middle of its two neighbors is noise.
-        internal static uint[] Quota(Vector4[] sums, int size, int samples, out int most)
+        internal static uint[] Quota(Vector4[] sums, int size, int samples, ref double spare, out int most)
         {
             int wide = (size + QuotaBlock - 1) / QuotaBlock;
             var quota = new uint[wide * wide];
-            var noise = new double[wide * wide]; // -1: nothing there
+            var noise = new double[wide * wide]; // 0: nothing there
             System.Threading.Tasks.Parallel.For(0, quota.Length, b =>
             {
                 double off = 0, light = 0;
@@ -960,13 +961,14 @@ namespace AnyBake
                     {
                         Vector4 l = sums[y * size + x - 1], c = sums[y * size + x], r = sums[y * size + x + 1];
                         if (l.w == 0 || c.w == 0 || r.w == 0) continue;
-                        off += Math.Abs(2 * (c.x + c.y + c.z) - (l.x + l.y + l.z) - (r.x + r.y + r.z)); light += c.x + c.y + c.z;
+                        off += Math.Abs(2 * (c.x + c.y + c.z) - (l.x + l.y + l.z) - (r.x + r.y + r.z)); light += c.x + c.y + c.z + 3 * QuotaDark * c.w;
                     }
-                noise[b] = light > 0 ? off / light / 1.95 : -1; // 1.95: the mean of |2c - l - r| for a noise of 1
+                noise[b] = light > 0 ? off / light / 1.95 : 0; // 1.95: the mean of |2c - l - r| for a noise of 1
             });
             Func<double, double, double> times = (n, goal) => Math.Min(QuotaMost, Math.Max(1, n * n / (goal * goal)));
-            double aim = QuotaNoise, budget = QuotaBudget * noise.Count(n => n >= 0);
-            while (noise.Sum(n => times(n, aim) - 1) > budget) aim *= 1.05;
+            double aim = QuotaNoise, share = QuotaBudget * noise.Count(n => n > 0), extra;
+            while ((extra = noise.Sum(n => times(n, aim) - 1)) > share + spare / 2) aim *= 1.05;
+            spare += share - extra;
             for (int b = 0; b < quota.Length; b++) quota[b] = (uint)(samples * times(noise[b], aim)) / 4 * 4;
             most = (int)quota.Max();
             return quota;
@@ -2379,6 +2381,7 @@ namespace AnyBake
             if (lightData.Count == 0) lightData.AddRange(new Vector4[7]); // buffers cannot be empty
             var cellBuf = new ComputeBuffer(lightCells.Length / 4, 16); cellBuf.SetData(lightCells);
             var idBuf = new ComputeBuffer(lightIds.Length, 4); idBuf.SetData(lightIds);
+            double spare = QuotaSpare;
             var quotaBuf = new ComputeBuffer((A / QuotaBlock + 1) * (A / QuotaBlock + 1), 4);
             var nodeBuf = rt ? null : new ComputeBuffer(nodes.Length, Bvh.Stride);
             var triBuf = new ComputeBuffer(triCount, 48);
@@ -2698,7 +2701,7 @@ namespace AnyBake
                             RenderTexture.active = accum;
                             readback.ReadPixels(new Rect(0, 0, A, A), 0, 0);
                             int most;
-                            var quota = Quota(readback.GetRawTextureData<Vector4>().ToArray(), A, s.samples, out most);
+                            var quota = Quota(readback.GetRawTextureData<Vector4>().ToArray(), A, s.samples, ref spare, out most);
                             if (most > s.samples)
                             {
                                 label += ", noisy parts";
@@ -2712,14 +2715,6 @@ namespace AnyBake
                             }
                         }
 
-                        int sharpen = cs.FindKernel("Sharpen");
-                        cs.SetTexture(sharpen, "_DirectIn", direct); cs.SetTexture(sharpen, "_Pos", pos); cs.SetTexture(sharpen, "_Nrm", nrm); cs.SetFloat("_Total", s.samples);
-                        foreach (var target in useMask ? new[] { direct, mask } : new[] { direct })
-                        {
-                            cs.SetTexture(sharpen, "_Src", target); cs.SetTexture(sharpen, "_Dst", tmp); cs.SetInt("_IsMask", target == mask ? 1 : 0);
-                            cs.Dispatch(sharpen, groups, groups, 1);
-                            Graphics.CopyTexture(tmp, target);
-                        }
                         label += ", denoising";
                         report(1);
                         // 7. Resolve, denoise the noisy part, add exact direct light, dilate.

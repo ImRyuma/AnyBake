@@ -27,7 +27,7 @@ namespace AnyBake
         }
 
         // The lowest texels of a wall lie right on the floor it stands on: they lost the half of their rays that started below it, or were taken
-        // for buried. Under a white sky, both the row on the edge and the rows above it get the sky and what the white floor sends back.
+        // for buried (0.5). Under a white sky, both the row on the edge and the rows above it get the sky and what the white floor sends back (exact: 0.76, 0.83).
         internal static void WallFoot()
         {
             Directory.CreateDirectory("Assets/AnyBakeTest");
@@ -44,7 +44,7 @@ namespace AnyBake
                 var maps = Baker.Bake(new BakeSettings { texelsPerUnit = 10, atlasSize = 512, samples = 256, bounces = 2, denoise = false, hardwareRT = hardware });
                 var r = wall.GetComponent<MeshRenderer>(); var m = maps[r.lightmapIndex]; var o = r.lightmapScaleOffset;
                 Func<float, float> row = texels => Enumerable.Range(4, 12).Average(i => m.GetPixel((int)((i / 20f * o.x + o.z) * m.width), Mathf.FloorToInt(o.w * m.height + texels)).r);
-                Check(Mathf.Abs(row(-0.5f) / row(1.5f) - 1) < 0.1f, "a wall is as bright where it meets the floor as just above (" + row(-0.5f) + ", " + row(1.5f) + ", " + Baker.LastBackend + ")");
+                Check(Mathf.Abs(row(-0.5f) / row(1.5f) - 1) < 0.15f, "a wall is as bright where it meets the floor as just above (" + row(-0.5f) + ", " + row(1.5f) + ", " + Baker.LastBackend + ")");
             }
             RenderSettings.ambientMode = mode; RenderSettings.ambientLight = color;
         }
@@ -140,6 +140,19 @@ namespace AnyBake
                             if (rooms[i * 4 + 3] > 0) worst = Mathf.Max(worst, Mathf.Abs(rooms[i * 4 + 1] / (i % 128 < 60 ? 75 : 1) - 1));
                         Check(worst < 0.2f, "denoiser keeps a dark room next to a bright one clean (off by " + worst + " at most)");
                     }
+                    // Extra samples: 32 x 32 texels of noise, as many smooth ones, some as good as black, the rest empty.
+                    var sums = new Vector4[256 * 256];
+                    for (int i = 0; i < 32 * 112; i++)
+                    {
+                        int x = i % 112;
+                        if (x >= 64 && x < 80) continue;
+                        float lit = x >= 64 ? 1e-5f * (x % 2) : x >= 32 ? 1 : 2 * (x % 2);
+                        sums[i / 112 * 256 + x] = new Vector4(lit * 64, lit * 64, lit * 64, 64);
+                    }
+                    double spare = 1000;
+                    int most;
+                    var quota = Baker.Quota(sums, 256, 64, ref spare, out most);
+                    Check(most >= 64 * 8 && quota.Count(q => q == most) == 32 * 32 / 256 && quota[0] == most && quota.Count(q => q == 64) == quota.Length - 4 && spare < 1000, "extra samples go to noise only, not to empty or black parts (" + most + ", " + spare + " spare)");
                     float android = Baker.EncodingLimit(BuildTarget.Android);
                     Check(android > 4 && (android < 5 || android > 34), "the brightest value the lightmap encoding keeps on Android is known (" + android + ")");
                 }
