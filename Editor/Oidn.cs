@@ -28,10 +28,10 @@ namespace AnyBake
             return Denoise(grey, 8, 8, out error);
         }
 
-        // The average of every texel with those up to 16 before and after it on its line, never across a texel of another alpha.
+        // The average of every texel with those up to 8 before and after it on its line, never across a texel of another alpha.
         static void Average(float[] rgba, int lines, int nextLine, int length, int next)
         {
-            const int Reach = 16;
+            const int Reach = 8;
             System.Threading.Tasks.Parallel.For(0, lines, line =>
             {
                 var sum = new double[(length + 1) * 3]; // of everything before a texel
@@ -55,6 +55,7 @@ namespace AnyBake
         }
 
         // Denoises the RGB of an RGBA float image in place with the lightmap filter. False (with a reason) if OIDN is not usable.
+        // Alpha of lit texels becomes the noise there was around them, as a share of the light (never 0).
         // Alpha: 1 = lit texel, -1 = inside geometry (gets the average around it), 0 = no surface.
         // OIDN sees every texel relative to the light around it on its side of a wall: next to a room 75 times brighter it left
         // black and red fringes in the dark one, and blotches at the edges of charts. Gaps have that level too.
@@ -65,8 +66,11 @@ namespace AnyBake
             double light = 0;
             int texels = 0;
             var level = (float[])rgba.Clone();
-            Average(level, height, width, width, 1);
-            Average(level, width, 1, height, width);
+            for (int k = 0; k < 3; k++) // once, the level would jump where a glow comes in reach: a square around it
+            {
+                Average(level, height, width, width, 1);
+                Average(level, width, 1, height, width);
+            }
             for (int i = 0; i < rgba.Length; i += 4)
                 if (rgba[i + 3] != 0) { light += level[i] + level[i + 1] + level[i + 2]; texels++; }
             if (light == 0) return true;
@@ -119,10 +123,17 @@ namespace AnyBake
                 oidnExecuteFilter(filter);
                 IntPtr message;
                 if (oidnGetDeviceError(device, out message) != 0) { error = Marshal.PtrToStringAnsi(message); return false; }
+                var noise = (float[])rgba.Clone();
+                for (int i = 0; i < noise.Length; i++) if (i % 4 < 3) noise[i] = Math.Abs(rgba[i] - result[i]);
+                Average(noise, height, width, width, 1);
+                Average(noise, width, 1, height, width);
                 System.Threading.Tasks.Parallel.For(0, height, y =>
                 {
                     for (int i = y * width * 4; i < (y + 1) * width * 4; i += 4)
+                    {
                         for (int c = i; c < i + 3; c++) rgba[c] = rgba[i + 3] == 0 ? 0 : rgba[i + 3] < 0 ? level[c] : result[c] * level[c];
+                        if (rgba[i + 3] > 0) rgba[i + 3] = Math.Max(1e-4f, (noise[i] + noise[i + 1] + noise[i + 2]) / 3);
+                    }
                 });
                 return true;
             }

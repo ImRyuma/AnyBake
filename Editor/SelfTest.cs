@@ -153,10 +153,16 @@ namespace AnyBake
                         float lit = x >= 64 ? 1e-5f * (x % 2) : x >= 32 ? 1 : 2 * (x % 2);
                         sums[i / 112 * 256 + x] = new Vector4(lit * 64, lit * 64, lit * 64, 64);
                     }
+                    for (int i = 0; i < 16 * 16; i++) // a dark noisy surface and a bright smooth one in the same block
+                    {
+                        int x = i % 16;
+                        float lit = x < 6 ? 0.1f * (x % 2) : 50;
+                        if (x != 6 && x != 7) sums[(i / 16 + 128) * 256 + x] = new Vector4(lit * 64, lit * 64, lit * 64, 64);
+                    }
                     double spare = 1000;
                     int most;
                     var quota = Baker.Quota(sums, 256, 64, ref spare, out most);
-                    Check(most >= 64 * 8 && quota.Count(q => q == most) == 32 * 32 / 256 && quota[0] == most && quota.Count(q => q == 64) == quota.Length - 4 && spare < 1000, "extra samples go to noise only, not to empty or black parts (" + most + ", " + spare + " spare)");
+                    Check(most >= 64 * 8 && quota.Count(q => q == most) == 5 && quota[0] == most && quota[128] == most && quota.Count(q => q == 64) == quota.Length - 5 && spare < 1000, "extra samples go to noise only, even next to a bright surface, not to empty or black parts (" + most + ", " + spare + " spare)");
                     float android = Baker.EncodingLimit(BuildTarget.Android);
                     Check(android > 4 && (android < 5 || android > 34), "the brightest value the lightmap encoding keeps on Android is known (" + android + ")");
                 }

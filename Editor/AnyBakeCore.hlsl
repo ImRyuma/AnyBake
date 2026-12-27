@@ -846,7 +846,7 @@ void BakeTexel(uint2 id)
         {
             // Fewer and fewer spots up to the next texels: spread any less, thin slanted shadows come out as stairs.
             float2 spot = Sobol((done + s) / 4, MixBits(seed ^ 5)) * 2 - 1;
-            spot = sign(spot) * (1 - sqrt(1 - abs(spot)));
+            spot = 0.85 * sign(spot) * (1 - sqrt(1 - abs(spot)));
             float3 pj = p0 + TexelStep(id, int2(1, 0), spot.x, P.xyz, N) + TexelStep(id, int2(0, 1), spot.y, P.xyz, N);
             // A spot under a wall standing on this texel would be in the wall's shadow: keep the open side's light instead.
             // Only when the wall's front faces the texel's centre; a back face means the centre itself is buried.

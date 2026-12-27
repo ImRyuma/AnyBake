@@ -7,6 +7,8 @@
 - Large floors too long for one lightmap lose detail along their length only, and get up to half as much again across it.
 - **Less noise where light is hard to find** (a door ajar, a lit crack): those parts of a lightmap get up to 16 times the samples. The total is limited, so that a scene full of such places does
   not bake for hours, and parts too dark for their noise to be seen are left out.
+- **Cleaner bounced light**: the faint scratches and stray marks the denoiser left on dark walls and along edges are gone. Clean light keeps its peaks,
+  and lamps' own shadows are not touched. Glows no longer have a square around them.
 - Shadows of thin slanted things (blinds, fences) are smooth lines instead of stairs, and no longer come and go.
 - **Metals and mirrors reflect light** (Standard and URP Lit): they were nearly black to the bake, as in Unity's. A room of mirrors and metal balls goes
   from 25% to 5% away from Cycles. Scenes with metals bake brighter; *Metals Reflect* (Advanced mode) turns it off.

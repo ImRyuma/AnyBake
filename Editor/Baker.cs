@@ -942,7 +942,7 @@ namespace AnyBake
         }
 
         const int QuotaBlock = 16, QuotaMost = 16; // QUOTA_BLOCK in AnyBakeCore.hlsl
-        const float QuotaNoise = 0.09f, QuotaDark = 0.01f, QuotaBudget = 0.25f, QuotaSpare = 65536;
+        const float QuotaNoise = 0.12f, QuotaDark = 0.01f, QuotaBudget = 0.25f, QuotaSpare = 65536;
 
         // Samples each block of texels needs for its noise to come down to QuotaNoise of its light, at most QuotaMost times the usual ones.
         // Light below QuotaDark is too dark for its noise to be seen. All blocks together get at most QuotaBudget of the samples the lightmap already
@@ -955,15 +955,26 @@ namespace AnyBake
             var noise = new double[wide * wide]; // 0: nothing there
             System.Threading.Tasks.Parallel.For(0, quota.Length, b =>
             {
-                double off = 0, light = 0;
+                // Each surface on its own, the noisiest counts: next to a bright one, the noise of a dark one would not show.
+                var parts = new List<double[]>(); // noise, light, texels
+                var above = new double[QuotaBlock][];
                 for (int y = b / wide * QuotaBlock; y < Math.Min(size, (b / wide + 1) * QuotaBlock); y++)
-                    for (int x = Math.Max(1, b % wide * QuotaBlock); x < Math.Min(size - 1, (b % wide + 1) * QuotaBlock); x++)
+                {
+                    double[] part = null;
+                    for (int x = b % wide * QuotaBlock; x < Math.Min(size, (b % wide + 1) * QuotaBlock); x++)
                     {
-                        Vector4 l = sums[y * size + x - 1], c = sums[y * size + x], r = sums[y * size + x + 1];
-                        if (l.w == 0 || c.w == 0 || r.w == 0) continue;
-                        off += Math.Abs(2 * (c.x + c.y + c.z) - (l.x + l.y + l.z) - (r.x + r.y + r.z)); light += c.x + c.y + c.z + 3 * QuotaDark * c.w;
+                        Vector4 l = x > 0 ? sums[y * size + x - 1] : default(Vector4), c = sums[y * size + x], r = x < size - 1 ? sums[y * size + x + 1] : default(Vector4);
+                        if (l.w == 0 || c.w == 0 || r.w == 0) part = null;
+                        else
+                        {
+                            if (part == null && (part = above[x % QuotaBlock]) == null) parts.Add(part = new double[3]);
+                            part[0] += Math.Abs(2 * (c.x + c.y + c.z) - (l.x + l.y + l.z) - (r.x + r.y + r.z)); part[1] += c.x + c.y + c.z + 3 * QuotaDark * c.w; part[2]++;
+                        }
+                        above[x % QuotaBlock] = part;
                     }
-                noise[b] = light > 0 ? off / light / 1.95 : 0; // 1.95: the mean of |2c - l - r| for a noise of 1
+                }
+                // Of a few texels, the noise is anyone's guess.
+                foreach (var part in parts) if (part[2] >= QuotaBlock || parts.Count == 1) noise[b] = Math.Max(noise[b], part[0] / part[1] / 1.95); // 1.95: the mean of |2c - l - r| for a noise of 1
             });
             Func<double, double, double> times = (n, goal) => Math.Min(QuotaMost, Math.Max(1, n * n / (goal * goal)));
             double aim = QuotaNoise, share = QuotaBudget * noise.Count(n => n > 0), extra;
@@ -2750,6 +2761,9 @@ namespace AnyBake
                                     Graphics.Blit(cpu, dst);
                                     var swap = src; src = dst; dst = swap;
                                     LastDenoiser = "OIDN";
+                                    int smooth = cs.FindKernel("Smooth");
+                                    cs.SetTexture(smooth, "_Pos", pos); cs.SetTexture(smooth, "_Nrm", nrm);
+                                    pass("Smooth"); pass("Smooth");
                                 }
                                 Object.DestroyImmediate(cpu);
                             }
