@@ -235,7 +235,7 @@ namespace AnyBake
                 setBuf("_Tris", triBuf); setBuf("_TriUVs", uvBuf); setBuf("_Mats", matBuf); setBuf("_Lights", lightBuf); setBuf("_Emit", buffer(1, 8)); setInt("_EmitCount", 0);
                 var idBuf = buffer(2, 4); idBuf.SetData(new uint[] { 1, 0 }); // one light, tested everywhere
                 setBuf("_Cookies", buffer(1, 48)); setTex("_CookieTex", tex);
-                setBuf("_SkyCdf", buffer(1, 4)); setInt("_SkyRes", 0); setBuf("_LightIds", idBuf); setBuf("_LightCells", buffer(1, 16)); setVec("_LightGrid", Vector4.zero);
+                setBuf("_SkyCdf", buffer(1, 4)); setInt("_SkyRes", 0); setBuf("_LightIds", idBuf); setBuf("_LightCells", buffer(1, 16)); setVec("_LightGrid", Vector4.zero); setBuf("_Quota", buffer(1, 4)); setInt("_QuotaWidth", 0);
                 var axes = Baker.NewRT(4, 3); dispose.Add(() => { axes.Release(); Object.DestroyImmediate(axes); });
                 setTex("_Axes", axes); setTex("_Tan", pos); // only read and written for SH and RNM
                 setTex("_Tex", tex); setTex("_SkyCube", cube); setTex("_Pos", pos); setTex("_Nrm", nrm);

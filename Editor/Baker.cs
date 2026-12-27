@@ -941,15 +941,17 @@ namespace AnyBake
             }
         }
 
-        const int QuotaBlock = 32, QuotaMost = 16; // QUOTA_BLOCK in AnyBakeCore.hlsl
-        const float QuotaNoise = 0.09f;
+        const int QuotaBlock = 32, QuotaMost = 8; // QUOTA_BLOCK in AnyBakeCore.hlsl
+        const float QuotaNoise = 0.09f, QuotaBudget = 0.5f;
 
         // Samples each block of texels needs for its noise to come down to QuotaNoise of its light, at most QuotaMost times the usual ones.
+        // All together they get at most QuotaBudget of the samples the lightmap already took: beyond that, every block settles for a bit more noise.
         // Bounced light changes slowly, so what a texel differs from the middle of its two neighbors is noise.
         internal static uint[] Quota(Vector4[] sums, int size, int samples, out int most)
         {
             int wide = (size + QuotaBlock - 1) / QuotaBlock;
             var quota = new uint[wide * wide];
+            var noise = new double[wide * wide]; // -1: nothing there
             System.Threading.Tasks.Parallel.For(0, quota.Length, b =>
             {
                 double off = 0, light = 0;
@@ -960,11 +962,13 @@ namespace AnyBake
                         if (l.w == 0 || c.w == 0 || r.w == 0) continue;
                         off += Math.Abs(2 * (c.x + c.y + c.z) - (l.x + l.y + l.z) - (r.x + r.y + r.z)); light += c.x + c.y + c.z;
                     }
-                double noise = light > 0 ? off / light / 1.95 : 0; // 1.95: the mean of |2c - l - r| for a noise of 1
-                quota[b] = (uint)(samples * Math.Min(QuotaMost, Math.Max(1, noise * noise / (QuotaNoise * QuotaNoise)))) / 4 * 4;
+                noise[b] = light > 0 ? off / light / 1.95 : -1; // 1.95: the mean of |2c - l - r| for a noise of 1
             });
+            Func<double, double, double> times = (n, goal) => Math.Min(QuotaMost, Math.Max(1, n * n / (goal * goal)));
+            double aim = QuotaNoise, budget = QuotaBudget * noise.Count(n => n >= 0);
+            while (noise.Sum(n => times(n, aim) - 1) > budget) aim *= 1.05;
+            for (int b = 0; b < quota.Length; b++) quota[b] = (uint)(samples * times(noise[b], aim)) / 4 * 4;
             most = (int)quota.Max();
-            if (Application.isBatchMode) Debug.Log("QUOTA extra " + quota.Sum(q => (double)q / samples - 1) / quota.Length + " blocks x16 " + quota.Count(q => q == samples * QuotaMost) + " x4+ " + quota.Count(q => q >= samples * 4) + " x1 " + quota.Count(q => q < samples * 1.3f) + " of " + quota.Length);
             return quota;
         }
 
@@ -2114,8 +2118,8 @@ namespace AnyBake
             // 2. Atlas: each renderer gets the bounding box of its lightmap UVs plus a 2 texel border.
             // shortcut: one rectangle per renderer, never rotated (a renderer has one scale and offset), upgrade to packing by shape.
             // Equal ones by place: Unity lists a scene's objects in any order, and the same scene should get the same lightmaps every time.
-            Func<Receiver, (int, int, float, float, float)> order = r => (-Mathf.Max(r.w, r.h), -Mathf.Min(r.w, r.h), r.l2w.m03, r.l2w.m13, r.l2w.m23);
-            receivers = receivers.OrderBy(order).ToList();
+            Func<Receiver, (int, int, float, float, float)> byPlace = r => (-Mathf.Max(r.w, r.h), -Mathf.Min(r.w, r.h), r.l2w.m03, r.l2w.m13, r.l2w.m23);
+            receivers = receivers.OrderBy(byPlace).ToList();
             int atlasCount = partial ? 0 : Pack(receivers, A, 0, int.MaxValue);
             var sizes = Enumerable.Repeat(A, atlasCount).ToArray();
             if (partial)
