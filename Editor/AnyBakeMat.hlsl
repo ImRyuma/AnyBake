@@ -12,6 +12,9 @@ float2 MatUV(TriUV tu, Mat m, float2 bary)
     return (tu.uv01.xy * (1 - bary.x - bary.y) + tu.uv01.zw * bary.x + tu.uv2m.xy * bary.y) * m.st.xy + m.st.zw;
 }
 
+// Added to the number of the triangle where a ray stops, when colored glass let it through on the way or behind it: see Hit.
+#define TINTED 0x40000000
+
 uint MixBits(uint h) { h ^= h >> 16; h *= 0x7FEB352Du; h ^= h >> 15; h *= 0x846CA68Bu; h ^= h >> 16; return h; }
 
 // True when the material lets the ray through at this point of triangle prim: alpha cutout below its cutoff; transparent

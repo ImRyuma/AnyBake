@@ -669,6 +669,8 @@ namespace AnyBake
                         Light one = lampAt(new Vector3(-0.8f, 0.5f, 0.3f), LightType.Point), two = lampAt(new Vector3(0.7f, -0.2f, -1), LightType.Spot);
                         two.enabled = false; float first = glow(4); two.enabled = true; one.enabled = false; float other = glow(4); one.enabled = true; float both = glow(4);
                         Check(first > 0.01f && other > 0.01f && Mathf.Abs(both - first - other) < 0.01f * both, "two lamps give the sum of each alone (" + first + " + " + other + " = " + both + ")");
+                        float again = glow(4);
+                        Check(again == both, "two bakes of a scene come out the same, however long the card takes (" + both + ", " + again + ")");
                         UnityEngine.Object.DestroyImmediate(one.gameObject); UnityEngine.Object.DestroyImmediate(two.gameObject);
                         // 160 lamps, where only some are looked at for each point: as much light as 10 bakes of 16, where all are.
                         var spots = new System.Random(3); Func<float, float> off = m => ((float)spots.NextDouble() * 2 - 1) * m;

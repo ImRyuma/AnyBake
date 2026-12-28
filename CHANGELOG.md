@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Faster bakes**: one piece of colored glass no longer doubles the rays of the whole scene, a path of light that ends makes room for the next at
+  once, light too faint to be seen gets fewer rays, and the denoiser works on a lightmap while the card traces the next one. The 27 lightmaps of
+  the stress test take 10 min 22 s instead of 19 min on an RTX 4070 Laptop, and look the same.
+- The first bake of a scene with light probes, and the saving of its lightmaps, take less time.
 - **Sharper lightmaps**: *Texels Per Unit* is now what objects really get. An object whose lightmap UVs fill part of their square got fewer,
   and blurry shadows. **Scenes baked before get more and larger lightmaps, and longer bakes**; lower *Texels Per Unit* to go back.
 - Large floors too long for one lightmap lose detail along their length only, and get up to half as much again across it.
