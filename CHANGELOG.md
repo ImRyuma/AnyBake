@@ -17,7 +17,7 @@
   and lamps' own shadows are not touched. Glows no longer have a square around them.
 - Shadows of thin slanted things (blinds, fences) are smooth lines instead of stairs, and no longer come and go.
 - **Metals and mirrors reflect light** (Standard and URP Lit): they were nearly black to the bake, as in Unity's. A room of mirrors and metal balls goes
-  from 25% to 5% away from Cycles. Scenes with metals bake brighter; *Metals Reflect* (Advanced mode) turns it off.
+  from 25% to 6% away from Cycles. Scenes with metals bake brighter; *Metals Reflect* (Advanced mode) turns it off.
 - **Light probes keep their contrast**: *Remove Ringing* now takes away only what would be light below zero. On average they go from 22% to 11% away from Cycles.
 - Less noise in rooms lit by several glowing objects: each ray picks among a few of them the one that lights it most.
 - **Tiny glowing lamps** close to a wall: no more blotches, and no more light lost to the denoiser (a room lit by lamps of 1 cm was 10% too dark). Paths now also start from the lamp.
@@ -41,6 +41,7 @@
 - Fixed: colored glass could tint light twice with hardware ray tracing on some graphics cards.
 - Simple mode raises the lightmap size with High and Very High detail: large floors stayed at 10 texels per meter. This takes more video memory.
 - `BakeScenes` refuses a scene still set up for Bakery, instead of baking it without its lights.
+- Shorter README, with a [guide](Docs~/guide.md) to every setting and a [help page](Docs~/help.md) for the usual problems.
 
 ## 0.6.0-beta.1 - 2026-12-25
 
