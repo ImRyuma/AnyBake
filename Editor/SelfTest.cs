@@ -283,6 +283,14 @@ namespace AnyBake
                 // HDRP drives the probe through its own component (added by its menu item, not by AddComponent<ReflectionProbe>).
                 var hdProbeType = Type.GetType("UnityEngine.Rendering.HighDefinition.HDAdditionalReflectionData, Unity.RenderPipelines.HighDefinition.Runtime");
                 Component hdProbe = Baker.Hdrp && hdProbeType != null ? refl.gameObject.GetComponent(hdProbeType) ?? refl.gameObject.AddComponent(hdProbeType) : null;
+                // For the probe alone: a metal ball before it, and something bright behind it, which the ball reflects.
+                var reflBall = GameObject.CreatePrimitive(PrimitiveType.Sphere); reflBall.transform.position = new Vector3(0, 1, 2.5f);
+                var reflMetal = new Material(reflBall.GetComponent<MeshRenderer>().sharedMaterial);
+                foreach (var slider in new[] { "_Metallic", "_Glossiness", "_Smoothness" }) reflMetal.SetFloat(slider, 1);
+                reflBall.GetComponent<MeshRenderer>().sharedMaterial = reflMetal;
+                var reflBox = GameObject.CreatePrimitive(PrimitiveType.Cube); reflBox.transform.position = new Vector3(0, 1, -3); reflBox.transform.localScale = Vector3.one * 4;
+                reflBox.GetComponent<MeshRenderer>().sharedMaterial = new Material(Shader.Find("Unlit/Color")) { color = Color.white };
+                foreach (var g in new[] { reflBall, reflBox }) GameObjectUtility.SetStaticEditorFlags(g, StaticEditorFlags.ReflectionProbeStatic);
                 EditorSceneManager.SaveScene(scene, "Assets/AnyBakeTest/Test.unity");
 
                 // Software BVH always; hardware ray tracing too when the editor runs on a capable API (-force-d3d12).
@@ -292,6 +300,7 @@ namespace AnyBake
                     var s = new BakeSettings { texelsPerUnit = 10, atlasSize = 256, samples = 16, bounces = 0, hardwareRT = hw };
                     var bakeStart = DateTime.Now.AddSeconds(-1);
                     var raw = Baker.Bake(s);
+                    if (reflBall) { UnityEngine.Object.DestroyImmediate(reflBall); UnityEngine.Object.DestroyImmediate(reflBox); }
                     Check((Baker.LastBackend == "hardware ray tracing") == hw, "backend is " + Baker.LastBackend);
                     if (!Baker.Hdrp) Check(refl.bakedTexture && AssetDatabase.GetAssetPath(refl.bakedTexture).Contains("/ReflectionProbe-0"), "baked reflection probe is rendered with the new lightmaps");
                     else
@@ -302,6 +311,10 @@ namespace AnyBake
                     }
                     if (!Baker.Hdrp && !hw)
                     {
+                        var seenFront = new Texture2D(refl.bakedTexture.width, refl.bakedTexture.width, refl.bakedTexture.graphicsFormat, UnityEngine.Experimental.Rendering.TextureCreationFlags.None);
+                        Graphics.CopyTexture(refl.bakedTexture, (int)CubemapFace.PositiveZ, 0, seenFront, 0, 0);
+                        float onBall = Baker.Small(seenFront)[32 * 64 + 32].r;
+                        Check(onBall > 0.2f, "a metal seen in a reflection shows one of its own from the first bake on, not black (" + onBall + ")");
                         // A re-bake overwrites the probe's texture (same GUID) and removes one no probe uses any more.
                         string reflPath = AssetDatabase.GetAssetPath(refl.bakedTexture), stalePath = reflPath.Replace("ReflectionProbe-0", "ReflectionProbe-7");
                         string guid = AssetDatabase.AssetPathToGUID(reflPath);

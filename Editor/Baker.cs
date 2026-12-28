@@ -249,7 +249,7 @@ namespace AnyBake
         }).ToArray();
 
         // A texture, which need not be readable, downsampled to 64 x 64 on the GPU and read back (rows from the bottom).
-        static Color[] Small(Texture tex)
+        internal static Color[] Small(Texture tex)
         {
             var rt = RenderTexture.GetTemporary(64, 64, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
             Graphics.Blit(tex, rt);
@@ -1759,17 +1759,21 @@ namespace AnyBake
         {
             if (Hdrp) BakeHdrpProbes();
             var reflectionTex = new Texture[reflection.Length];
-            for (int i = 0; i < reflection.Length; i++)
+            // Metals are black in a reflection until they have one themselves: when a probe has none yet, all are rendered twice.
+            for (int round = reflection.All(p => p.bakedTexture) ? 1 : 0; round < 2; round++)
             {
-                string path = outDir + "/ReflectionProbe-" + i + ".exr";
-                if (Lightmapping.BakeReflectionProbe(reflection[i], path)) reflectionTex[i] = AssetDatabase.LoadAssetAtPath<Texture>(path);
-            }
-            foreach (var store in Stores())
-            {
-                var own = Enumerable.Range(0, reflection.Length).Where(i => reflection[i].gameObject.scene == store.gameObject.scene).ToArray();
-                store.reflectionProbes = own.Select(i => reflection[i]).ToArray();
-                store.reflectionTextures = own.Select(i => reflectionTex[i]).ToArray();
-                store.Apply();
+                for (int i = 0; i < reflection.Length; i++)
+                {
+                    string path = outDir + "/ReflectionProbe-" + i + ".exr";
+                    if (Lightmapping.BakeReflectionProbe(reflection[i], path)) reflectionTex[i] = AssetDatabase.LoadAssetAtPath<Texture>(path);
+                }
+                foreach (var store in Stores())
+                {
+                    var own = Enumerable.Range(0, reflection.Length).Where(i => reflection[i].gameObject.scene == store.gameObject.scene).ToArray();
+                    store.reflectionProbes = own.Select(i => reflection[i]).ToArray();
+                    store.reflectionTextures = own.Select(i => reflectionTex[i]).ToArray();
+                    store.Apply();
+                }
             }
         }
 
