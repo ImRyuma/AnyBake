@@ -10,7 +10,7 @@ using Object = UnityEngine.Object;
 namespace AnyBake
 {
     // Checks this computer before the first bake: graphics API, GPU features, memory, the denoiser, and a tiny bake of
-    // two texels with the real shaders (one in a shadow, one in the light) on each ray tracing backend. Runs again by
+    // two texels with the real shaders (one in a shadow, one in the light) on the ray tracing backend in use. Runs again by
     // itself when the GPU, graphics API or Unity version changes; the result is kept in EditorPrefs.
     public static class SystemCheck
     {
@@ -18,7 +18,7 @@ namespace AnyBake
         public class Item { public Level level; public string text; }
 
         const string Version = "4"; // bump when the checks change, so everyone runs them again
-        const string KeyDone = "AnyBake.Check.Done", KeyItems = "AnyBake.Check.Items", KeyRt = "AnyBake.Check.HardwareRT", KeyRunning = "AnyBake.Check.Running";
+        const string KeyDone = "AnyBake.Check.Done", KeyItems = "AnyBake.Check.Items", KeyRt = "AnyBake.Check.HardwareRT", KeyRunning = "AnyBake.Check.Running", KeySoftware = "AnyBake.Check.Software";
         const string ComputePath = "Packages/com.imryuma.anybake/Editor/AnyBake.compute";
         const string RtPath = "Packages/com.imryuma.anybake/Editor/AnyBakeRT.raytrace";
 
@@ -65,7 +65,8 @@ namespace AnyBake
         // Called by Baker.Bake: runs the check if it never ran on this setup, then refuses to bake if anything failed.
         public static void Require(BakeSettings s)
         {
-            if (!Done) Run(false);
+            bool software = !s.hardwareRT && EditorPrefs.GetString(KeySoftware) != Fingerprint;
+            if (!Done || software) Run(false, software);
             string warning = ProjectWarning();
             if (warning != null) Debug.LogWarning("AnyBake: " + warning);
             var fails = Items.Where(i => i.level == Level.Fail).Select(i => i.text).ToList();
@@ -74,8 +75,9 @@ namespace AnyBake
             if (fails.Count > 0) throw new InvalidOperationException("AnyBake cannot bake on this computer:\n- " + string.Join("\n- ", fails.ToArray()));
         }
 
-        // retry: also run a GPU test that crashed the editor last time (the Re-run button).
-        public static void Run(bool retry)
+        // retry: also run a GPU test that crashed the editor last time (the Re-run button). software: test software ray tracing even where
+        // hardware ray tracing works.
+        public static void Run(bool retry, bool software = false)
         {
             var list = new List<Item>();
             Action<Level, string> add = (l, t) => list.Add(new Item { level = l, text = t });
@@ -115,10 +117,7 @@ namespace AnyBake
             bool rtOk = false;
             if (compute)
             {
-                string error = crashed == "software again" ? "the editor closed twice during this test" : Test(false, crashed == "software");
-                if (error == null) add(Level.Ok, "GPU test passed (software ray tracing)");
-                else add(Level.Fail, "GPU test failed (software ray tracing): " + error + ". Update the graphics driver. Cards from before about 2015 may lack what AnyBake needs (reading and writing float textures).");
-
+                string error;
 #if UNITY_2022_1_OR_NEWER
                 if (!SystemInfo.supportsRayTracing)
                     add(Level.Info, api == GraphicsDeviceType.Direct3D12 ? "No hardware ray tracing on this GPU: software ray tracing is used."
@@ -133,6 +132,14 @@ namespace AnyBake
 #else
                 add(Level.Info, "Hardware ray tracing needs Unity 2022 or newer: software ray tracing is used.");
 #endif
+                // Once this big shader has run, hardware ray tracing takes 1.5 times as long until the editor restarts (RTX 4070 Laptop, driver 621.47).
+                if (software || !rtOk)
+                {
+                    error = crashed == "software again" ? "the editor closed twice during this test" : Test(false, crashed == "software");
+                    if (error == null) add(Level.Ok, "GPU test passed (software ray tracing)");
+                    else add(Level.Fail, "GPU test failed (software ray tracing): " + error + ". Update the graphics driver. Cards from before about 2015 may lack what AnyBake needs (reading and writing float textures).");
+                    if (error == null) EditorPrefs.SetString(KeySoftware, fp);
+                }
             }
 
             items = list;
