@@ -1,6 +1,8 @@
 #pragma kernel Bake
 #pragma kernel Resolve
+#pragma kernel Level
 #pragma kernel Filter
+#pragma kernel Smooth
 #pragma kernel Combine
 #pragma kernel Dilate
 #pragma kernel DirResolve
@@ -22,14 +24,27 @@ int _Axis;
 [numthreads(8, 8, 1)]
 void Bake(uint3 id : SV_DispatchThreadID) { BakeTexel(id.xy); }
 
-// (sum, count) -> (mean, coverage). Texels Combine drops (inside geometry, black) are left out here already: the denoiser would
+// After noisy blocks got more samples: every sum as if its texel had _Total of them, which the kernels below count on.
+[numthreads(8, 8, 1)]
+void Level(uint3 id : SV_DispatchThreadID)
+{
+    float4 a = _Accum[id.xy];
+    if (a.a <= _Total) return;
+    float f = _Total / a.a;
+    _Accum[id.xy] = a * f; _Direct[id.xy] = _Direct[id.xy] * f; _DirAcc[id.xy] = _DirAcc[id.xy] * f; _Mask[id.xy] = _Mask[id.xy] * f; _Occ[id.xy] = _Occ[id.xy] * f;
+    uint w, h, n;
+    _Axes.GetDimensions(w, h, n);
+    for (uint k = 0; k < n && id.x < w && id.y < h; k++) _Axes[uint3(id.xy, k)] = _Axes[uint3(id.xy, k)] * f; // 4 texels wide when not used
+}
+
+// (sum, count) -> (mean, coverage). Texels Combine drops (inside geometry, black) are marked -1: the denoiser would
 // spread their darkness to the texels next to them.
 [numthreads(8, 8, 1)]
 void Resolve(uint3 id : SV_DispatchThreadID)
 {
     float4 c = _Src[id.xy];
     bool valid = c.a > 0 && _DirectIn[id.xy].a <= BURIED * _Total;
-    _Dst[id.xy] = c.a > 0 ? float4(c.rgb / c.a, valid) : float4(0, 0, 0, 0); // left out: alpha 0, but its own light stays (see Dilate)
+    _Dst[id.xy] = c.a > 0 ? float4(c.rgb / c.a, valid ? 1 : -1) : float4(0, 0, 0, 0); // marked: its own light stays (see Dilate)
 }
 
 // Edge-avoiding a-trous filter on bounced light (direct light stays sharp): only texels on the same surface (close position, same normal) are averaged. Run with _Step = 1, 2, 4.
@@ -39,7 +54,7 @@ void Filter(uint3 id : SV_DispatchThreadID)
 {
     static const float K[3] = { 0.375, 0.25, 0.0625 };
     float4 c = _Src[id.xy];
-    if (c.a == 0) { _Dst[id.xy] = c; return; }
+    if (c.a <= 0) { _Dst[id.xy] = c; return; }
     uint w, h;
     _Src.GetDimensions(w, h);
     float3 P = _Pos[id.xy].xyz, N = normalize(_Nrm[id.xy].xyz);
@@ -53,7 +68,7 @@ void Filter(uint3 id : SV_DispatchThreadID)
             if (q.x < 0 || q.y < 0 || q.x >= (int)w || q.y >= (int)h) continue;
             float4 s = _Src[q];
             float3 n = _Nrm[q].xyz;
-            if (s.a == 0 || dot(n, n) < 1e-6) continue;
+            if (s.a <= 0 || dot(n, n) < 1e-6) continue;
             float3 dp = _Pos[q].xyz - P;
             float wt = K[abs(x)] * K[abs(y)]
                 * pow(saturate(dot(N, normalize(n))), 32)
@@ -62,6 +77,55 @@ void Filter(uint3 id : SV_DispatchThreadID)
             wsum += wt;
         }
     _Dst[id.xy] = float4(sum / max(wsum, 1e-6), 1);
+}
+
+float Luma(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
+
+// Sum of the light around a texel, on its surface, up to `reach` texels away; a: the sum of the weights. Light that differs from `light` counts less, by `range`.
+float4 Around(int2 at, int reach, float3 light, float range)
+{
+    uint w, h;
+    _Src.GetDimensions(w, h);
+    float3 P = _Pos[at].xyz, N = normalize(_Nrm[at].xyz);
+    float far = 2 * reach * _Pos[at].w;
+    float4 sum = 0;
+    for (int y = -reach; y <= reach; y++)
+        for (int x = -reach; x <= reach; x++)
+        {
+            int2 q = at + int2(x, y);
+            if (x * x + y * y > reach * reach || any(q < 0) || q.x >= (int)w || q.y >= (int)h) continue;
+            float4 s = _Src[q];
+            float3 n = _Nrm[q].xyz, to = _Pos[q].xyz - P;
+            if (s.a <= 0 || dot(n, N) < 0.9 * length(n) || dot(to, to) > far * far) continue; // another surface, or another chart
+            float3 off = (s.rgb - light) / range; // colors too: next to a blue wall, light turns blue without getting darker
+            sum += float4(s.rgb, 1) * exp(-2.0 * (x * x + y * y) / (reach * reach) - dot(off, off) / 2);
+        }
+    return sum;
+}
+
+// After Open Image Denoise, on bounced light: takes out the faint scratches it leaves where light was noisy, and the stray texels along the edges of
+// charts, where it sees neighbors on one side only. Only as much as there was noise (c.a, see Oidn.Denoise), or clean light would lose its peaks;
+// light changes by a tenth and more stay as they are.
+[numthreads(8, 8, 1)]
+void Smooth(uint3 id : SV_DispatchThreadID)
+{
+    int2 at = int2(id.xy);
+    float4 c = _Src[at];
+    if (c.a <= 0) { _Dst[at] = c; return; }
+    uint w, h;
+    _Src.GetDimensions(w, h);
+    float3 light = c.rgb;
+    float least = 1;
+    for (int k = 0; k < 8; k++) // up to two texels away from an edge
+        least = min(least, _Src[clamp(at + (k & 1 ? 1 : -1) * (k & 2 ? 2 : 1) * (k & 4 ? int2(1, 0) : int2(0, 1)), 0, int2(w, h) - 1)].a);
+    if (least <= 0 && c.a > 0.03)
+    {
+        float4 near = Around(at, 4, 0, 1e30);
+        float3 usual = near.rgb / near.a;
+        if (abs(Luma(light - usual)) > 0.2 * Luma(usual)) light = usual;
+    }
+    float4 sum = Around(at, 6, light, max(Luma(light), 1e-9) * min(c.a, 0.1));
+    _Dst[at] = sum.a > 1e-3 ? float4(sum.rgb / sum.a, c.a) : c;
 }
 
 [numthreads(8, 8, 1)]

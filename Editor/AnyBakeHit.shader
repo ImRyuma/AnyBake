@@ -15,8 +15,9 @@ Shader "Hidden/AnyBake/Hit"
             [shader("closesthit")]
             void Closest(inout Payload p : SV_RayPayload, Attr a : SV_IntersectionAttributes)
             {
+                bool tinted = any(float3(p.t, p.bary) != 1); // the tint so far, see Any
                 p.t = RayTCurrent();
-                p.prim = PrimitiveIndex() + (int)_PrimOffset;
+                p.prim = PrimitiveIndex() + (int)_PrimOffset + (tinted ? TINTED : 0);
                 p.bary = a.bary;
             }
 

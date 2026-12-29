@@ -10,7 +10,7 @@ using Object = UnityEngine.Object;
 namespace AnyBake
 {
     // Checks this computer before the first bake: graphics API, GPU features, memory, the denoiser, and a tiny bake of
-    // two texels with the real shaders (one in a shadow, one in the light) on each ray tracing backend. Runs again by
+    // two texels with the real shaders (one in a shadow, one in the light) on the ray tracing backend in use. Runs again by
     // itself when the GPU, graphics API or Unity version changes; the result is kept in EditorPrefs.
     public static class SystemCheck
     {
@@ -18,7 +18,7 @@ namespace AnyBake
         public class Item { public Level level; public string text; }
 
         const string Version = "4"; // bump when the checks change, so everyone runs them again
-        const string KeyDone = "AnyBake.Check.Done", KeyItems = "AnyBake.Check.Items", KeyRt = "AnyBake.Check.HardwareRT", KeyRunning = "AnyBake.Check.Running";
+        const string KeyDone = "AnyBake.Check.Done", KeyItems = "AnyBake.Check.Items", KeyRt = "AnyBake.Check.HardwareRT", KeyRunning = "AnyBake.Check.Running", KeySoftware = "AnyBake.Check.Software";
         const string ComputePath = "Packages/com.imryuma.anybake/Editor/AnyBake.compute";
         const string RtPath = "Packages/com.imryuma.anybake/Editor/AnyBakeRT.raytrace";
 
@@ -65,7 +65,8 @@ namespace AnyBake
         // Called by Baker.Bake: runs the check if it never ran on this setup, then refuses to bake if anything failed.
         public static void Require(BakeSettings s)
         {
-            if (!Done) Run(false);
+            bool software = !s.hardwareRT && EditorPrefs.GetString(KeySoftware) != Fingerprint;
+            if (!Done || software) Run(false, software);
             string warning = ProjectWarning();
             if (warning != null) Debug.LogWarning("AnyBake: " + warning);
             var fails = Items.Where(i => i.level == Level.Fail).Select(i => i.text).ToList();
@@ -74,8 +75,9 @@ namespace AnyBake
             if (fails.Count > 0) throw new InvalidOperationException("AnyBake cannot bake on this computer:\n- " + string.Join("\n- ", fails.ToArray()));
         }
 
-        // retry: also run a GPU test that crashed the editor last time (the Re-run button).
-        public static void Run(bool retry)
+        // retry: also run a GPU test that crashed the editor last time (the Re-run button). software: test software ray tracing even where
+        // hardware ray tracing works.
+        public static void Run(bool retry, bool software = false)
         {
             var list = new List<Item>();
             Action<Level, string> add = (l, t) => list.Add(new Item { level = l, text = t });
@@ -115,10 +117,7 @@ namespace AnyBake
             bool rtOk = false;
             if (compute)
             {
-                string error = crashed == "software again" ? "the editor closed twice during this test" : Test(false, crashed == "software");
-                if (error == null) add(Level.Ok, "GPU test passed (software ray tracing)");
-                else add(Level.Fail, "GPU test failed (software ray tracing): " + error + ". Update the graphics driver. Cards from before about 2015 may lack what AnyBake needs (reading and writing float textures).");
-
+                string error;
 #if UNITY_2022_1_OR_NEWER
                 if (!SystemInfo.supportsRayTracing)
                     add(Level.Info, api == GraphicsDeviceType.Direct3D12 ? "No hardware ray tracing on this GPU: software ray tracing is used."
@@ -133,6 +132,14 @@ namespace AnyBake
 #else
                 add(Level.Info, "Hardware ray tracing needs Unity 2022 or newer: software ray tracing is used.");
 #endif
+                // Once this big shader has run, hardware ray tracing takes 1.5 times as long until the editor restarts (RTX 4070 Laptop, driver 621.47).
+                if (software || !rtOk)
+                {
+                    error = crashed == "software again" ? "the editor closed twice during this test" : Test(false, crashed == "software");
+                    if (error == null) add(Level.Ok, "GPU test passed (software ray tracing)");
+                    else add(Level.Fail, "GPU test failed (software ray tracing): " + error + ". Update the graphics driver. Cards from before about 2015 may lack what AnyBake needs (reading and writing float textures).");
+                    if (error == null) EditorPrefs.SetString(KeySoftware, fp);
+                }
             }
 
             items = list;
@@ -235,13 +242,13 @@ namespace AnyBake
                 setBuf("_Tris", triBuf); setBuf("_TriUVs", uvBuf); setBuf("_Mats", matBuf); setBuf("_Lights", lightBuf); setBuf("_Emit", buffer(1, 8)); setInt("_EmitCount", 0);
                 var idBuf = buffer(2, 4); idBuf.SetData(new uint[] { 1, 0 }); // one light, tested everywhere
                 setBuf("_Cookies", buffer(1, 48)); setTex("_CookieTex", tex);
-                setBuf("_SkyCdf", buffer(1, 4)); setInt("_SkyRes", 0); setBuf("_LightIds", idBuf); setBuf("_LightCells", buffer(1, 16)); setVec("_LightGrid", Vector4.zero);
+                setBuf("_SkyCdf", buffer(1, 4)); setInt("_SkyRes", 0); setBuf("_LightIds", idBuf); setBuf("_LightCells", buffer(1, 16)); setVec("_LightGrid", Vector4.zero); setBuf("_Quota", buffer(1, 4)); setInt("_QuotaWidth", 0);
                 var axes = Baker.NewRT(4, 3); dispose.Add(() => { axes.Release(); Object.DestroyImmediate(axes); });
                 setTex("_Axes", axes); setTex("_Tan", pos); // only read and written for SH and RNM
                 setTex("_Tex", tex); setTex("_SkyCube", cube); setTex("_Pos", pos); setTex("_Nrm", nrm);
                 setTex("_Accum", accum); setTex("_Direct", direct); setTex("_DirAcc", dirAcc); setTex("_Mask", mask); setTex("_Occ", occ);
                 setVec("_SkyTop", Vector4.one); setVec("_SkyMid", Vector4.one); setVec("_SkyBot", Vector4.one); setVec("_GI", new Vector4(1, 1, 4, 0)); setVec("_AO", Vector4.zero);
-                setInt("_OriginX", 0); setInt("_OriginY", 0); setInt("_UseSkyCube", 0); setInt("_Bounces", 1); setInt("_Probe", 0); setInt("_Glass", 0); setInt("_Samples", 0);
+                setInt("_OriginX", 0); setInt("_OriginY", 0); setInt("_UseSkyCube", 0); setInt("_Bounces", 1); setInt("_Probe", 0); setInt("_Samples", 0);
                 dispatch(); // an empty pass first, as in Baker
                 var read = points();
                 var prev = RenderTexture.active;

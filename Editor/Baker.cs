@@ -38,6 +38,7 @@ namespace AnyBake
         public LightmapCompression compression = LightmapCompression.NormalQuality;
         public int probeDirections = 256;   // directions traced around each light probe
         public int probeSamples = 64;       // paths per probe direction
+        public bool metalsReflect = true;   // metals send on the light they reflect; off: next to nothing, as Unity's bake
         public int materialTextureSize = 256; // material textures are resampled to this size for bounce color
         public bool bakeryScene = false;    // set by BakeryImport.Switch: the sky and the glow of Bakery's Light Meshes come from its components
 
@@ -57,7 +58,7 @@ namespace AnyBake
         public static string LastDenoiser { get; private set; }
         public static string LastSummary { get; private set; } // one line for the bake window
 
-        class Receiver { public Component owner; public int texelFlags; public Matrix4x4 l2w, n2w; public Mesh mesh; public int w, h, atlas; public float scale; public Vector2 uvMin; public Vector4 st; public List<Vector4> seams; }
+        class Receiver { public Component owner; public int texelFlags; public Matrix4x4 l2w, n2w; public Mesh mesh; public int w, h, atlas; public Vector2 scale, uvMin; public Vector4 st; public List<Vector4> seams; }
 
 
         static string AlbedoMap(Material m) { return m.HasProperty("_BaseMap") ? "_BaseMap" : m.HasProperty("_MainTex") ? "_MainTex" : null; }
@@ -248,7 +249,7 @@ namespace AnyBake
         }).ToArray();
 
         // A texture, which need not be readable, downsampled to 64 x 64 on the GPU and read back (rows from the bottom).
-        static Color[] Small(Texture tex)
+        internal static Color[] Small(Texture tex)
         {
             var rt = RenderTexture.GetTemporary(64, 64, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
             Graphics.Blit(tex, rt);
@@ -280,17 +281,39 @@ namespace AnyBake
                 || (m.IsKeywordEnabled("_SMOOTHNESS_TEXTURE_ALBEDO_CHANNEL_A") && m.HasProperty("_Metallic") && m.GetFloat("_Metallic") > 0 && Cutoff(m) == 0);
         }
 
+        // How metallic and smooth a Standard / URP Lit material is.
+        // shortcut: a metallic map counts by its average, all metal or none, upgrade to per texel if half rusted objects need it.
+        static void Metal(Material m, bool maps, out float metal, out float smooth)
+        {
+            metal = m.GetFloat("_Metallic");
+            smooth = m.HasProperty("_Smoothness") ? m.GetFloat("_Smoothness") : m.HasProperty("_Glossiness") ? m.GetFloat("_Glossiness") : 0.5f;
+            if (!maps || !(m.IsKeywordEnabled("_METALLICGLOSSMAP") || m.IsKeywordEnabled("_METALLICSPECGLOSSMAP")) || !m.HasProperty("_MetallicGlossMap") || !m.GetTexture("_MetallicGlossMap")) return;
+            Color average = AverageColor(m.GetTexture("_MetallicGlossMap"));
+            metal = average.r;
+            smooth = average.a * (m.HasProperty("_GlossMapScale") && !GraphicsSettings.currentRenderPipeline ? m.GetFloat("_GlossMapScale") : smooth);
+        }
+
+        static bool IsMetal(Material m)
+        {
+            if (!KnownShader(m.shader) || !m.HasProperty("_Metallic") || m.IsKeywordEnabled("_SPECULAR_SETUP") || m.shader.name == "Standard (Specular setup)") return false;
+            float metal, smooth;
+            Metal(m, true, out metal, out smooth);
+            return metal >= 0.5f;
+        }
+
         // Bounce color as the Standard / URP Lit META pass gives it to Unity's bake: diffuse part plus a little specular.
         // spec: the part that does not depend on the albedo texture, added after it. Metallic workflow, sliders only.
-        static Color Albedo(Material m, out float spec)
+        // reflects: a metal, traced as one (see MetalDir in AnyBakeCore.hlsl); spec is then minus its roughness.
+        static Color Albedo(Material m, bool reflects, out float spec)
         {
             Color c = m.HasProperty("_BaseColor") ? m.GetColor("_BaseColor").linear : m.HasProperty("_Color") ? m.GetColor("_Color").linear : Color.white;
             if (!m.HasProperty("_Metallic")) { spec = 0; return c; } // unlit and simple shaders: their META pass gives the plain color
-            float metal = m.GetFloat("_Metallic");
-            float smooth = m.HasProperty("_Smoothness") ? m.GetFloat("_Smoothness") : m.HasProperty("_Glossiness") ? m.GetFloat("_Glossiness") : 0.5f;
+            float metal, smooth;
+            Metal(m, reflects, out metal, out smooth);
             float rough = (1 - smooth) * (1 - smooth);
             float k = 0.96f * (1 - metal) + metal * rough * 0.5f;
             spec = 0.04f * (1 - metal) * rough * 0.5f;
+            if (reflects) { k = 1; spec = -Mathf.Max(rough, 0.001f); }
             return new Color(c.r * k, c.g * k, c.b * k, c.a);
         }
 
@@ -538,9 +561,14 @@ namespace AnyBake
                 if (uv.Length != v.Length) continue;
                 var l2w = mr.localToWorldMatrix;
                 Func<int, Vector3> P = i => l2w.MultiplyPoint3x4(v[i]);
-                var all = Triangles(mesh, -1); float area = 0;
-                for (int i = 0; i < all.Length; i += 3) area += Vector3.Cross(P(all[i + 1]) - P(all[i]), P(all[i + 2]) - P(all[i])).magnitude * 0.5f;
-                float texels = Mathf.Sqrt(area) * texelsPerUnit * Mathf.Max(mr.scaleInLightmap, 1e-3f); // texels across the UV square, as in the bake
+                var all = Triangles(mesh, -1); float area = 0, uvArea = 0;
+                for (int i = 0; i < all.Length; i += 3)
+                {
+                    area += Vector3.Cross(P(all[i + 1]) - P(all[i]), P(all[i + 2]) - P(all[i])).magnitude * 0.5f;
+                    Vector2 e = uv[all[i + 1]] - uv[all[i]], f = uv[all[i + 2]] - uv[all[i]]; uvArea += Mathf.Abs(e.x * f.y - e.y * f.x) * 0.5f;
+                }
+                if (uvArea < 1e-8f) continue;
+                float texels = Mathf.Sqrt(area / uvArea) * texelsPerUnit * Mathf.Max(mr.scaleInLightmap, 1e-3f); // texels across the UV square, as in the bake
                 float glow = 0, thin = 0;
                 for (int sub = 0; sub < mesh.subMeshCount && sub < mats.Length; sub++)
                 {
@@ -659,7 +687,7 @@ namespace AnyBake
 
         // The path tracer's lights by place (layout: see _LightIds in AnyBakeCore.hlsl), so that a point only looks at the lights
         // whose range reaches it. lights: 7 vectors each, as in Baker. Returns _LightGrid.
-        const int LampHead = 48; // LAMP_HEAD in AnyBakeCore.hlsl
+        const int LampNear = 8; // LAMP_NEAR in AnyBakeCore.hlsl
         internal static Vector4 LightGrid(List<Vector4> lights, out int[] cells, out uint[] ids)
         {
             int count = lights.Count / 7;
@@ -697,7 +725,7 @@ namespace AnyBake
             int slots = Mathf.NextPowerOfTwo(lists.Count * 2 + 1);
             cells = new int[slots * 4];
             // Strongest first, as seen from the nearest point of the cell: the path tracer looks at all of these, and at a share of the rest.
-            System.Threading.Tasks.Parallel.ForEach(lists.Where(l => l.Value.Count > LampHead), kv =>
+            System.Threading.Tasks.Parallel.ForEach(lists.Where(l => l.Value.Count > LampNear), kv =>
             {
                 Vector3 min = (Vector3)kv.Key * size;
                 var power = kv.Value.ToDictionary(i => i, i =>
@@ -784,7 +812,7 @@ namespace AnyBake
             {
                 var r = receivers[i];
                 r.atlas = place[i].z;
-                r.st = new Vector4(r.scale, r.scale, place[i].x + 2 - r.uvMin.x * r.scale, place[i].y + 2 - r.uvMin.y * r.scale) / size;
+                r.st = new Vector4(r.scale.x, r.scale.y, place[i].x + 2 - r.uvMin.x * r.scale.x, place[i].y + 2 - r.uvMin.y * r.scale.y) / size;
             }
             return free.Count;
         }
@@ -911,6 +939,51 @@ namespace AnyBake
                     }
                 if (twice > 4 && twice > covered * 0.02f) found.Add((r.owner, twice / (float)covered));
             }
+        }
+
+        const int QuotaBlock = 16, QuotaMost = 16; // QUOTA_BLOCK in AnyBakeCore.hlsl
+        const float QuotaNoise = 0.12f, QuotaDark = 0.01f, QuotaBudget = 0.25f, QuotaSpare = 65536;
+
+        // Samples each block of texels needs for its noise to come down to QuotaNoise of its light, at most QuotaMost times the usual ones.
+        // Light below QuotaDark is too dark for its noise to be seen. All blocks together get at most QuotaBudget of the samples the lightmap already
+        // took, and half of what is spare (in blocks: QuotaSpare for a bake, and what the lightmaps before left): beyond that, all settle for more noise.
+        // Bounced light changes slowly, so what a texel differs from the middle of its two neighbors is noise.
+        internal static uint[] Quota(Vector4[] sums, int size, int samples, ref double spare, out int most)
+        {
+            int wide = (size + QuotaBlock - 1) / QuotaBlock;
+            var quota = new uint[wide * wide];
+            var noise = new double[wide * wide]; // 0: nothing there
+            System.Threading.Tasks.Parallel.For(0, quota.Length, b =>
+            {
+                // The whole block, and each big enough surface on its own: next to a bright one, the noise of a dark one would not show.
+                var parts = new List<double[]>(); // noise, light, texels
+                var above = new double[QuotaBlock][];
+                for (int y = b / wide * QuotaBlock; y < Math.Min(size, (b / wide + 1) * QuotaBlock); y++)
+                {
+                    double[] part = null;
+                    for (int x = b % wide * QuotaBlock; x < Math.Min(size, (b % wide + 1) * QuotaBlock); x++)
+                    {
+                        Vector4 l = x > 0 ? sums[y * size + x - 1] : default(Vector4), c = sums[y * size + x], r = x < size - 1 ? sums[y * size + x + 1] : default(Vector4);
+                        if (l.w == 0 || c.w == 0 || r.w == 0) part = null;
+                        else
+                        {
+                            if (part == null && (part = above[x % QuotaBlock]) == null) parts.Add(part = new double[3]);
+                            part[0] += Math.Abs(2 * (c.x + c.y + c.z) - (l.x + l.y + l.z) - (r.x + r.y + r.z)); part[1] += c.x + c.y + c.z + 3 * QuotaDark * c.w; part[2]++;
+                        }
+                        above[x % QuotaBlock] = part;
+                    }
+                }
+                parts.Add(new[] { parts.Sum(p => p[0]), parts.Sum(p => p[1]), parts.Sum(p => p[2]) });
+                // Of a few texels, the noise is anyone's guess: counted alone, small things took half the time of a bake.
+                foreach (var part in parts) if (part[2] >= QuotaBlock * QuotaBlock / 4 || part[2] > 0 && part == parts[parts.Count - 1]) noise[b] = Math.Max(noise[b], part[0] / part[1] / 1.95); // 1.95: the mean of |2c - l - r| for a noise of 1
+            });
+            Func<double, double, double> times = (n, goal) => Math.Min(QuotaMost, Math.Max(1, n * n / (goal * goal)));
+            double aim = QuotaNoise, share = QuotaBudget * noise.Count(n => n > 0), extra;
+            while ((extra = noise.Sum(n => times(n, aim) - 1)) > share + spare / 2) aim *= 1.05;
+            spare += share - extra;
+            for (int b = 0; b < quota.Length; b++) quota[b] = (uint)(samples * times(noise[b], aim)) / 4 * 4;
+            most = (int)quota.Max();
+            return quota;
         }
 
         internal static RenderTexture NewRT(int size, int slices = 0)
@@ -1082,15 +1155,19 @@ namespace AnyBake
             LightingSettings old;
             Lightmapping.TryGetLightingSettings(out old);
             // Unity only places probes when baked GI is on, so keep it on at the cheapest settings it accepts.
-            var off = new LightingSettings { bakedGI = true, realtimeGI = false, lightmapResolution = 0.01f, lightmapMaxSize = 32, directSampleCount = 1,
+            // It writes and imports its lightmaps one by one: at 32px, a scene of 12000 objects had 111 of them and took a minute.
+            var off = new LightingSettings { bakedGI = true, realtimeGI = false, lightmapResolution = 0.01f, lightmapMaxSize = 1024, directSampleCount = 1,
                 indirectSampleCount = 1, environmentSampleCount = 1, lightProbeSampleCountMultiplier = 1, maxBounces = 0, ao = false,
                 filteringMode = LightingSettings.FilterMode.None, directionalityMode = LightmapsMode.NonDirectional,
                 mixedBakeMode = old ? old.mixedBakeMode : Lightmapping.lightingSettingsDefaults.mixedBakeMode, // probe volumes read it
                 lightmapper = LightingSettings.Lightmapper.ProgressiveGPU }; // with the CPU one, Unity turns the Baking Set's Sky Occlusion off
+            var reflection = BakedReflectionProbes(); // rendered later, with AnyBake's light
+            foreach (var probe in reflection) probe.enabled = false;
             try { ownBake = true; Lightmapping.lightingSettings = off; LightVolumesBaker.KeepThrough(() => Lightmapping.Bake()); SessionState.SetBool(UnityBakedKey, false); }
             finally
             {
                 ownBake = false; Lightmapping.lightingSettings = old; Object.DestroyImmediate(off);
+                foreach (var probe in reflection) if (probe) probe.enabled = true;
                 // Unity bound its placeholder lightmaps: put the last bake back, in case this one is canceled.
                 var stores = Stores();
                 if (stores.Length > 0)
@@ -1275,6 +1352,10 @@ namespace AnyBake
         // two (the second, which compresses the texture again, took most of the save time).
         static Texture2D ImportTexture(string path, Action<TextureImporter> set)
         {
+            // A new one takes the settings of the first of its kind, already in this bake: one import as well.
+            string first = System.Text.RegularExpressions.Regex.Replace(path, "-[0-9]+(?=[^/]*$)", "-0") + ".meta";
+            if (!File.Exists(path + ".meta") && File.Exists(first))
+                File.WriteAllText(path + ".meta", new System.Text.RegularExpressions.Regex("guid: [0-9a-f]{32}").Replace(File.ReadAllText(first), "guid: " + Guid.NewGuid().ToString("N"), 1));
             AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate);
             var imp = (TextureImporter)AssetImporter.GetAtPath(path);
             string before = EditorJsonUtility.ToJson(imp);
@@ -1283,6 +1364,20 @@ namespace AnyBake
             set(imp);
             if (EditorJsonUtility.ToJson(imp) != before) imp.SaveAndReimport();
             return AssetDatabase.LoadAssetAtPath<Texture2D>(path);
+        }
+
+        // Remove Ringing for the scene's light probes: only as strong as it takes for no surface to get less than no light. Unity's own rule
+        // (RemoveRinging) flattens them much more: 22% from Cycles on average in our stress test, 11% this way.
+        internal static SphericalHarmonicsL2 KeepPositive(SphericalHarmonicsL2 sh)
+        {
+            var soft = sh;
+            for (int step = 0; step <= 20; step++)
+            {
+                float band1 = Mathf.Lerp(1, 0.5738f, step / 20f), band2 = Mathf.Pow(band1, 3.187f);
+                for (int c = 0; c < 3; c++) for (int b = 1; b < 9; b++) soft[c, b] = sh[c, b] * (b < 4 ? band1 : band2);
+                if (!Enumerable.Range(0, 3).Any(c => ArrivingLight.Any(d => Enumerable.Range(0, 9).Sum(b => soft[c, b] * d[b] / (b == 0 ? 1 : b < 4 ? 1.5f : 4)) < 0))) break;
+            }
+            return soft;
         }
 
         // The nine functions SphericalHarmonicsL2.Evaluate sums, seen as arriving light (band 1 x 3 / 2, band 2 x 4), in 100 directions.
@@ -1664,17 +1759,21 @@ namespace AnyBake
         {
             if (Hdrp) BakeHdrpProbes();
             var reflectionTex = new Texture[reflection.Length];
-            for (int i = 0; i < reflection.Length; i++)
+            // Metals are black in a reflection until they have one themselves: when a probe has none yet, all are rendered twice.
+            for (int round = reflection.All(p => p.bakedTexture) ? 1 : 0; round < 2; round++)
             {
-                string path = outDir + "/ReflectionProbe-" + i + ".exr";
-                if (Lightmapping.BakeReflectionProbe(reflection[i], path)) reflectionTex[i] = AssetDatabase.LoadAssetAtPath<Texture>(path);
-            }
-            foreach (var store in Stores())
-            {
-                var own = Enumerable.Range(0, reflection.Length).Where(i => reflection[i].gameObject.scene == store.gameObject.scene).ToArray();
-                store.reflectionProbes = own.Select(i => reflection[i]).ToArray();
-                store.reflectionTextures = own.Select(i => reflectionTex[i]).ToArray();
-                store.Apply();
+                for (int i = 0; i < reflection.Length; i++)
+                {
+                    string path = outDir + "/ReflectionProbe-" + i + ".exr";
+                    if (Lightmapping.BakeReflectionProbe(reflection[i], path)) reflectionTex[i] = AssetDatabase.LoadAssetAtPath<Texture>(path);
+                }
+                foreach (var store in Stores())
+                {
+                    var own = Enumerable.Range(0, reflection.Length).Where(i => reflection[i].gameObject.scene == store.gameObject.scene).ToArray();
+                    store.reflectionProbes = own.Select(i => reflection[i]).ToArray();
+                    store.reflectionTextures = own.Select(i => reflectionTex[i]).ToArray();
+                    store.Apply();
+                }
             }
         }
 
@@ -1755,13 +1854,11 @@ namespace AnyBake
                 return i;
             };
             // flags: 2 for a renderer with Cast Shadows Off, + 4 x its LOD group (see AnyBakeMat.hlsl).
-            bool glass = false;
             // A material with a _TransparencyLM texture lets that color through, and its alpha no longer counts: as Unity's GPU bake (measured).
             // shortcut: its tiling is drawn into one UV period, a tiling that is not whole repeats wrongly past it, upgrade if it shows.
             Func<Material, float> cutoffOf = m =>
             {
                 if (!m.HasProperty("_TransparencyLM")) return Cutoff(m);
-                glass = true;
                 var tiled = new RenderTexture(TexSize, TexSize, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB) { wrapMode = TextureWrapMode.Repeat, hideFlags = HideFlags.HideAndDontSave };
                 bool dark = !m.GetTexture("_TransparencyLM") && m.shader.GetPropertyTextureDefaultName(m.shader.FindPropertyIndex("_TransparencyLM")) == "black";
                 Graphics.Blit(m.GetTexture("_TransparencyLM") ? m.GetTexture("_TransparencyLM") : dark ? Texture2D.blackTexture : Texture2D.whiteTexture, tiled, m.GetTextureScale("_TransparencyLM"), m.GetTextureOffset("_TransparencyLM"));
@@ -1784,7 +1881,8 @@ namespace AnyBake
                 Vector2 sc = map != null ? m.GetTextureScale(map) : Vector2.one, of = map != null ? m.GetTextureOffset(map) : Vector2.zero;
                 matIndex[(m, flags)] = i = matData.Count / 4;
                 float spec;
-                if ((!KnownShader(m.shader) || MapDriven(m)) && MetaPass(m) >= 0)
+                bool reflects = s.metalsReflect && IsMetal(m);
+                if ((!KnownShader(m.shader) || MapDriven(m) && !reflects) && MetaPass(m) >= 0)
                 {
                     // Cutout: some passes clip by their own threshold and leave alpha 0 there; Standard's and others draw alpha 1
                     // everywhere, so the albedo map's alpha is multiplied in. Transparent: the same, with the material color's alpha.
@@ -1817,7 +1915,7 @@ namespace AnyBake
                     if (glowMap == 0) metaMats.Add(i);
                     return i;
                 }
-                matData.Add(Albedo(m, out spec));
+                matData.Add(Albedo(m, reflects, out spec));
                 matData.Add(emission(m, flags));
                 matData.Add(new Vector4(sc.x, sc.y, of.x, of.y));
                 matData.Add(new Vector4(map != null ? slice(m.GetTexture(map)) : 0, EmissionMapSlice(m, slice), cutoffOf(m), spec));
@@ -1990,14 +2088,18 @@ namespace AnyBake
                 }
                 if (uvArea < 1e-8f) continue; // no usable lightmap UVs
                 Vector2 ext = Vector2.Max(uvMax - uvMin, Vector2.one * 1e-5f);
-                // Same convention as Unity and Bakery: the whole UV square of an object gets sqrt(area) * texelsPerUnit pixels.
-                float scale = Mathf.Sqrt(area) * s.texelsPerUnit * src.lmScale;
+                // The surface itself gets texelsPerUnit, whatever its UVs leave empty (Unity counts the empty part too: about half the detail on a box).
+                float scale = Mathf.Sqrt(area / uvArea) * s.texelsPerUnit * src.lmScale;
                 float wanted = scale;
-                scale = Mathf.Min(scale, (A - 4) / Mathf.Max(ext.x, ext.y)); // one object, with its border, cannot be larger than a lightmap
+                // One object, with its border, cannot be larger than a lightmap. Only the side that is too long loses detail, the other one keeps it.
+                var scales = new Vector2(Mathf.Min(scale, (A - 4) / ext.x), Mathf.Min(scale, (A - 4) / ext.y));
+                scale = Mathf.Min(scales.x, scales.y);
                 if (scale < wanted * 0.99f)
                 {
+                    // The other side takes the texels that one loses, up to half as many again: sharper shadows on big floors, for no more texels than asked.
+                    scales = Vector2.Min(Vector2.one * Mathf.Min(wanted * wanted / scale, wanted * 1.5f), new Vector2((A - 4) / ext.x, (A - 4) / ext.y));
                     shrunk++;
-                    if (scale / Mathf.Sqrt(area) < shrunkTo) { shrunkTo = scale / Mathf.Sqrt(area); shrunkMost = src.owner; }
+                    if (scale * Mathf.Sqrt(uvArea / area) < shrunkTo) { shrunkTo = scale * Mathf.Sqrt(uvArea / area); shrunkMost = src.owner; }
                 }
                 Mesh lit;
                 if (!shaded.TryGetValue(mesh, out lit))
@@ -2009,8 +2111,8 @@ namespace AnyBake
                 List<Vector4> seams;
                 if (!s.fixSeams) seams = new List<Vector4>();
                 else if (!meshSeams.TryGetValue(mesh, out seams)) meshSeams[mesh] = seams = Seams(mesh, luv);
-                receivers.Add(new Receiver { owner = src.owner, texelFlags = src.texelFlags, l2w = l2w, n2w = NormalMatrix(l2w), mesh = mesh, scale = scale, uvMin = uvMin, seams = seams,
-                    w = Mathf.Clamp(Mathf.CeilToInt(ext.x * scale), 2, A - 4), h = Mathf.Clamp(Mathf.CeilToInt(ext.y * scale), 2, A - 4) });
+                receivers.Add(new Receiver { owner = src.owner, texelFlags = src.texelFlags, l2w = l2w, n2w = NormalMatrix(l2w), mesh = mesh, scale = scales, uvMin = uvMin, seams = seams,
+                    w = Mathf.Clamp(Mathf.CeilToInt(ext.x * scales.x), 2, A - 4), h = Mathf.Clamp(Mathf.CeilToInt(ext.y * scales.y), 2, A - 4) });
             }
             if (shrunk > 0 && !probesOnly) Debug.LogWarning(string.Format("AnyBake: {0} object(s) are bigger than one lightmap and get less detail than asked (most: '{1}', {2:0.#} texels per unit). Raise Lightmap Size or split them.", shrunk, shrunkMost.name, shrunkTo), shrunkMost);
             // A scene lit by probes only still bakes them.
@@ -2041,7 +2143,9 @@ namespace AnyBake
 
             // 2. Atlas: each renderer gets the bounding box of its lightmap UVs plus a 2 texel border.
             // shortcut: one rectangle per renderer, never rotated (a renderer has one scale and offset), upgrade to packing by shape.
-            receivers.Sort((a, b) => Mathf.Max(b.w, b.h).CompareTo(Mathf.Max(a.w, a.h)));
+            // Equal ones by place: Unity lists a scene's objects in any order, and the same scene should get the same lightmaps every time.
+            Func<Receiver, (int, int, float, float, float)> byPlace = r => (-Mathf.Max(r.w, r.h), -Mathf.Min(r.w, r.h), r.l2w.m03, r.l2w.m13, r.l2w.m23);
+            receivers = receivers.OrderBy(byPlace).ToList();
             int atlasCount = partial ? 0 : Pack(receivers, A, 0, int.MaxValue);
             var sizes = Enumerable.Repeat(A, atlasCount).ToArray();
             if (partial)
@@ -2056,9 +2160,9 @@ namespace AnyBake
                         if (at < 0) continue;
                         r.atlas = r.owner is Terrain ? store.terrainIndices[at] : store.indices[at];
                         r.st = r.owner is Terrain ? store.terrainScaleOffsets[at] : store.scaleOffsets[at];
-                        float was = r.scale;
-                        r.scale = r.st.x * sizes[r.atlas];
-                        r.w = Mathf.CeilToInt(r.w * r.scale / was - 0.01f); r.h = Mathf.CeilToInt(r.h * r.scale / was - 0.01f); // rounding must not reach into a neighbor
+                        var was = r.scale;
+                        r.scale = new Vector2(r.st.x, r.st.y) * sizes[r.atlas];
+                        r.w = Mathf.CeilToInt(r.w * r.scale.x / was.x - 0.01f); r.h = Mathf.CeilToInt(r.h * r.scale.y / was.y - 0.01f); // rounding must not reach into a neighbor
                     }
             }
             // The last lightmap is often mostly empty: take the smallest size its objects fit in (half the side, a quarter of the memory).
@@ -2282,6 +2386,10 @@ namespace AnyBake
                 int i = (int)emit[k].x;
                 uvs2[i * 2 + 1].w = (emit[k].y - (k > 0 ? emit[k - 1].y : 0)) / emitTotal;
                 emit[k] = new Vector2(i, emit[k].y / emitTotal);
+                // How often Joined starts from each spot of it: half the time by power, half the time any triangle, so that a lamp of 1 cm gets its turn.
+                Vector4 e1 = tris[i * 3 + 1];
+                e1.w = (uvs2[i * 2 + 1].w + 1f / emit.Count) / Vector3.Cross(e1, tris[i * 3 + 2]).magnitude;
+                tris[i * 3 + 1] = e1;
             }
             if (emit.Count > 0) emit[emit.Count - 1] = new Vector2(emit[emit.Count - 1].x, 1);
 #if UNITY_2022_1_OR_NEWER
@@ -2295,6 +2403,8 @@ namespace AnyBake
             if (lightData.Count == 0) lightData.AddRange(new Vector4[7]); // buffers cannot be empty
             var cellBuf = new ComputeBuffer(lightCells.Length / 4, 16); cellBuf.SetData(lightCells);
             var idBuf = new ComputeBuffer(lightIds.Length, 4); idBuf.SetData(lightIds);
+            double spare = QuotaSpare;
+            var quotaBuf = new ComputeBuffer((A / QuotaBlock + 1) * (A / QuotaBlock + 1), 4);
             var nodeBuf = rt ? null : new ComputeBuffer(nodes.Length, Bvh.Stride);
             var triBuf = new ComputeBuffer(triCount, 48);
             var uvBuf = new ComputeBuffer(triCount, 32);
@@ -2333,6 +2443,10 @@ namespace AnyBake
             bool useMask = mixedMode == MixedLightingMode.Shadowmask && channel.Count > 0;
             var maskPng = new byte[useMask ? atlasCount : 0][];
             int probeCount = 0, buriedProbes = 0;
+            // The processor denoises a lightmap while the card traces the next one. finish: what is left to do on it then; held: the textures in use.
+            System.Threading.Tasks.Task<string> denoised = null; // gives the error, null when it went well
+            Action finish = null;
+            var held = new List<RenderTexture>();
             var sync = new Texture2D(1, 1, TextureFormat.RGBAFloat, false, true);
             var prevActive = RenderTexture.active;
             try
@@ -2453,7 +2567,7 @@ namespace AnyBake
                     // Hit shaders read these as globals.
                     Shader.SetGlobalBuffer("_TriUVs", uvBuf); Shader.SetGlobalBuffer("_Mats", matBuf); Shader.SetGlobalTexture("_Tex", texArray);
                     var opaqueFlags = RayTracingSubMeshFlags.Enabled | RayTracingSubMeshFlags.ClosestHitOnly;
-                    var cutFlags = RayTracingSubMeshFlags.Enabled | (glass ? RayTracingSubMeshFlags.UniqueAnyHitCalls : 0); // twice through a pane would tint twice
+                    var cutFlags = RayTracingSubMeshFlags.Enabled | (Enumerable.Range(0, matData.Count / 4).Any(i => matData[i * 4 + 3].z < 0) ? RayTracingSubMeshFlags.UniqueAnyHitCalls : 0); // twice through a pane would tint twice
                     rtGo = new GameObject("AnyBake RT", typeof(MeshFilter), typeof(MeshRenderer)) { hideFlags = HideFlags.HideAndDontSave };
                     rtGo.GetComponent<MeshFilter>().sharedMesh = rtMesh;
                     var rtRenderer = rtGo.GetComponent<MeshRenderer>();
@@ -2492,15 +2606,15 @@ namespace AnyBake
 #else
                 setInt("_Bounces", s.bounces);
 #endif
-                setInt("_Probe", 0); setInt("_Glass", glass ? 1 : 0);
+                setInt("_Probe", 0); setBuf("_Quota", quotaBuf); setInt("_QuotaWidth", 0);
                 setVec("_GI", new Vector4(Mathf.Max(0, s.indirectIntensity), 1 / Mathf.Max(1, s.albedoBoost), s.samples / Mathf.Ceil(s.samples / 4f), Mathf.Max(0, s.Format - 1)));
                 setVec("_AO", new Vector4(s.ambientOcclusion ? Mathf.Max(1e-4f, s.aoMaxDistance) : 0, 0, 0, 0));
 
-                // Runs `total` samples per texel in GPU passes of about 200 ms, timed as they go: Windows resets the GPU (and
-                // the editor crashes) when one pass runs over 2 s, and how long a sample takes depends on the scene.
-                // One sample of a whole lightmap can take that long on a slow GPU: it starts in tiles, and goes on in tiles unless the
-                // whole lightmap fits in a pass. Only every 4th sample takes the lamps' light, and can cost many times the others: a pass
-                // is one sample, or as many groups of 4 as fit going by the last group.
+                // Runs `total` samples per texel in GPU passes of up to about 250 ms, timed as they go: Windows resets the GPU (and
+                // the editor crashes) when one pass runs over 2 s, and how long a sample takes depends on the scene. The tiles adapt to that, never the
+                // number of samples in a pass, which the noise depends on: two bakes of a scene come out the same.
+                // After the first one, alone since lamps make it cost many times the next three, a pass is 4 samples: a texel whose path ends goes on with
+                // the next one, which keeps the card busy. More when fewer blocks of texels are left (blocks: how many after so many samples).
                 bool warm = false;
                 // Progress: one unit per lightmap, one for all light probes. Cancel throws, and the finally blocks free the GPU;
                 // AnyBake writes nothing before step 8 (only the one-time probe placement may already have run).
@@ -2523,10 +2637,9 @@ namespace AnyBake
                         label, LastBackend, SystemInfo.graphicsDeviceType, triCount, A, slowest));
                     if (Application.isBatchMode) Debug.Log(string.Format("AnyBake: {0} ({1:0.0} s)", label, spent)); // no progress bar there: each step goes to the log as it starts
                 };
-                Action<RenderTexture, int, Action<float>> trace = (waitOn, total, at) =>
+                Action<RenderTexture, int, Func<int, int>, Action<float>> trace = (waitOn, total, blocks, at) =>
                 {
-                    int perPass = 1, tile = Mathf.Min(256, A); // the next target may cost far more per sample than the last one
-                    double worst = 0, wholeWorst = 0, group = 0; // in the last 4 samples: slowest dispatch, slowest whole pass, total
+                    int tile = Mathf.Min(256, A), n = 1; // the next target may cost far more per sample than the last one
                     if (!warm)
                     {
                         // An empty first pass: the driver compiles the shader then, for seconds, and in Unity 6 the first hardware pass of a session
@@ -2538,9 +2651,8 @@ namespace AnyBake
                     }
                     for (int done = 0; done < total;)
                     {
-                        int n = Mathf.Min(perPass, total - done);
                         setInt("_Samples", n);
-                        double ms = 1, whole = 0; // of the slowest tile, of all of them
+                        double ms = 0, whole = 0; // of the slowest tile, of all of them
                         for (int y = 0; y < A; y += tile)
                             for (int x = 0; x < A; x += tile)
                             {
@@ -2553,100 +2665,128 @@ namespace AnyBake
                                 if (tile < A) at(done / (float)total);
                             }
                         done += n;
-                        worst = Math.Max(worst, ms); wholeWorst = Math.Max(wholeWorst, whole); group += whole;
-                        if (ms > 300 && n == 1 && tile > 32) { tile = Mathf.Min(tile, Mathf.NextPowerOfTwo(A)) / 2; worst = 0; }
-                        if (done % 4 == 0)
-                        {
-                            if (tile < A && worst > 0) tile = wholeWorst <= 200 ? A : worst <= 50 ? Mathf.Min(A, tile * 2) : tile;
-                            double four = Math.Max(1, group * 4 / Math.Max(4, n));
-                            perPass = tile < A || four > 200 ? 1 : 4 * Mathf.Clamp((int)(200 / four), 1, Mathf.Min(16, Mathf.Max(4, n) * 2));
-                            worst = wholeWorst = group = 0;
-                        }
                         at(done / (float)total);
+                        int next = Mathf.Min(total - done, done < 4 ? 4 - done : Mathf.Min(2 * Mathf.Max(4, n), 4 * Mathf.Clamp(4096 / Mathf.Max(1, blocks(done)), 1, 16)));
+                        ms *= next / (double)n; whole *= next / (double)n; // what the next pass would take
+                        n = next;
+                        if (whole <= 250) tile = A;
+                        else if (ms > 250 && tile > 32) tile = Mathf.Min(tile, Mathf.NextPowerOfTwo(A)) / 2;
+                        else if (ms <= 60) tile = Mathf.Min(A, tile * 2);
                     }
                 };
 
                 for (int atlas = 0; atlas < (probesOnly ? 0 : atlasCount); atlas++, unitsDone++)
                 {
                     if (partial && !receivers.Any(r => r.atlas == atlas)) continue;
+                    if (finish != null && sizes[atlas] != A) finish(); // it goes by A
                     A = sizes[atlas]; groups = (A + 7) / 8;
                     if (readback.width != A) { Object.DestroyImmediate(readback); readback = new Texture2D(A, A, TextureFormat.RGBAFloat, false, true); }
                     label = string.Format("Lightmap {0} of {1}", atlas + 1, atlasCount);
                     report(0);
                     RenderTexture pos = NewRT(A), nrm = NewRT(A), accum = NewRT(A), tmp = NewRT(A), direct = NewRT(A), dirAcc = NewRT(A), mask = NewRT(A), occ = NewRT(A);
                     RenderTexture axes = NewRT(s.Format > 2 ? A : 4, 3), tan = NewRT(s.Format == 4 ? A : 4);
-                    try
+                    var targets = new[] { pos, nrm, accum, tmp, direct, dirAcc, mask, occ, axes, tan };
+                    held.AddRange(targets);
+                    // 5. World position + normal of every lightmap texel.
+                    Graphics.SetRenderTarget(s.Format == 4 ? new[] { pos.colorBuffer, nrm.colorBuffer, tan.colorBuffer } : new[] { pos.colorBuffer, nrm.colorBuffer }, pos.depthBuffer);
+                    GL.Clear(false, true, Color.clear);
+                    foreach (var r in receivers)
                     {
-                        // 5. World position + normal of every lightmap texel.
-                        Graphics.SetRenderTarget(s.Format == 4 ? new[] { pos.colorBuffer, nrm.colorBuffer, tan.colorBuffer } : new[] { pos.colorBuffer, nrm.colorBuffer }, pos.depthBuffer);
-                        GL.Clear(false, true, Color.clear);
-                        foreach (var r in receivers)
+                        if (r.atlas != atlas) continue;
+                        bool noUv2 = r.mesh.uv2.Length == 0;
+                        if (noUv2) Debug.LogWarning("AnyBake: mesh '" + r.mesh.name + "' has no lightmap UVs (UV2), using UV0. Enable 'Generate Lightmap UVs' on the model.", r.owner);
+                        rasterMat.SetFloat("_UseUV0", noUv2 ? 1 : 0);
+                        rasterMat.SetFloat("_Flags", r.texelFlags);
+                        rasterMat.SetMatrix("_N2W", r.n2w);
+                        rasterMat.SetFloat("_Mirror", !r.mesh.HasVertexAttribute(VertexAttribute.Tangent) ? 0 : r.l2w.determinant < 0 ? -1 : 1);
+                        // Conservative: draw nudged by half a texel in 8 directions first, so thin triangles that cover no
+                        // texel center still get texels; the exact draw comes last and wins wherever it covers.
+                        for (int k = 8; k >= 0; k--)
                         {
-                            if (r.atlas != atlas) continue;
-                            bool noUv2 = r.mesh.uv2.Length == 0;
-                            if (noUv2) Debug.LogWarning("AnyBake: mesh '" + r.mesh.name + "' has no lightmap UVs (UV2), using UV0. Enable 'Generate Lightmap UVs' on the model.", r.owner);
-                            rasterMat.SetFloat("_UseUV0", noUv2 ? 1 : 0);
-                            rasterMat.SetFloat("_Flags", r.texelFlags);
-                            rasterMat.SetMatrix("_N2W", r.n2w);
-                            rasterMat.SetFloat("_Mirror", !r.mesh.HasVertexAttribute(VertexAttribute.Tangent) ? 0 : r.l2w.determinant < 0 ? -1 : 1);
-                            // Conservative: draw nudged by half a texel in 8 directions first, so thin triangles that cover no
-                            // texel center still get texels; the exact draw comes last and wins wherever it covers.
-                            for (int k = 8; k >= 0; k--)
-                            {
-                                Vector2 o = k == 0 ? Vector2.zero : new Vector2(Mathf.Round(Mathf.Cos(k * Mathf.PI / 4)), Mathf.Round(Mathf.Sin(k * Mathf.PI / 4))) * (0.5f / A);
-                                rasterMat.SetVector("_ST", r.st + new Vector4(0, 0, o.x, o.y));
-                                rasterMat.SetPass(0);
-                                for (int sub = 0; sub < r.mesh.subMeshCount; sub++)
-                                    Graphics.DrawMeshNow(r.mesh, r.l2w, sub);
-                            }
+                            Vector2 o = k == 0 ? Vector2.zero : new Vector2(Mathf.Round(Mathf.Cos(k * Mathf.PI / 4)), Mathf.Round(Mathf.Sin(k * Mathf.PI / 4))) * (0.5f / A);
+                            rasterMat.SetVector("_ST", r.st + new Vector4(0, 0, o.x, o.y));
+                            rasterMat.SetPass(0);
+                            for (int sub = 0; sub < r.mesh.subMeshCount; sub++)
+                                Graphics.DrawMeshNow(r.mesh, r.l2w, sub);
                         }
-                        FindOverlaps(receivers, atlas, rasterMat, tmp, readback, overlaps);
-                        foreach (var target in new[] { accum, direct, dirAcc, mask, occ }) { Graphics.SetRenderTarget(target); GL.Clear(false, true, Color.clear); }
-                        for (int k = 0; k < 3; k++) { Graphics.SetRenderTarget(axes, 0, CubemapFace.Unknown, k); GL.Clear(false, true, Color.clear); }
+                    }
+                    FindOverlaps(receivers, atlas, rasterMat, tmp, readback, overlaps);
+                    foreach (var target in new[] { accum, direct, dirAcc, mask, occ }) { Graphics.SetRenderTarget(target); GL.Clear(false, true, Color.clear); }
+                    for (int k = 0; k < 3; k++) { Graphics.SetRenderTarget(axes, 0, CubemapFace.Unknown, k); GL.Clear(false, true, Color.clear); }
 
-                        // 6. Path trace.
-                        setTex("_Pos", pos); setTex("_Nrm", nrm); setTex("_Accum", accum); setTex("_Direct", direct); setTex("_DirAcc", dirAcc); setTex("_Mask", mask); setTex("_Occ", occ); setTex("_Axes", axes); setTex("_Tan", tan);
-                        trace(accum, s.samples, report);
-
-                        label += ", denoising";
-                        report(1);
-                        // 7. Resolve, denoise the noisy part, add exact direct light, dilate.
-                        RenderTexture src = accum, dst = tmp;
-                        Color[] first = null;
-                        Action<string> pass = kernel =>
+                    // 6. Path trace.
+                    setTex("_Pos", pos); setTex("_Nrm", nrm); setTex("_Accum", accum); setTex("_Direct", direct); setTex("_DirAcc", dirAcc); setTex("_Mask", mask); setTex("_Occ", occ); setTex("_Axes", axes); setTex("_Tan", tan);
+                    trace(accum, s.samples, done => groups * groups / 4, report);
+                    // Light that comes through a door left ajar is found by one ray in a hundred: what is still noisy gets more samples.
+                    if (s.samples >= 16 && s.samples % 4 == 0) // direct light is weighted for whole groups of 4
+                    {
+                        RenderTexture.active = accum;
+                        readback.ReadPixels(new Rect(0, 0, A, A), 0, 0);
+                        int most;
+                        var quota = Quota(readback.GetRawTextureData<Vector4>().ToArray(), A, s.samples, ref spare, out most);
+                        if (most > s.samples)
                         {
-                            int k = cs.FindKernel(kernel);
-                            cs.SetTexture(k, "_Src", src); cs.SetTexture(k, "_Dst", dst);
-                            cs.Dispatch(k, groups, groups, 1);
-                            var swap = src; src = dst; dst = swap;
-                        };
-                        cs.SetTexture(cs.FindKernel("Resolve"), "_DirectIn", direct); cs.SetFloat("_Total", s.samples);
-                        pass("Resolve");
+                            label += ", noisy parts";
+                            quotaBuf.SetData(quota); setInt("_QuotaWidth", (A + QuotaBlock - 1) / QuotaBlock);
+                            trace(accum, most - s.samples, done => quota.Count(q => q > s.samples + done), report);
+                            setInt("_QuotaWidth", 0);
+                            int level = cs.FindKernel("Level");
+                            cs.SetTexture(level, "_Accum", accum); cs.SetTexture(level, "_Direct", direct); cs.SetTexture(level, "_DirAcc", dirAcc); cs.SetTexture(level, "_Mask", mask); cs.SetTexture(level, "_Occ", occ); cs.SetTexture(level, "_Axes", axes);
+                            cs.SetFloat("_Total", s.samples);
+                            cs.Dispatch(level, groups, groups, 1);
+                        }
+                    }
+
+                    label += ", denoising";
+                    report(1);
+                    if (finish != null) finish(); // of the lightmap before
+                    // 7. Resolve, denoise the noisy part, add exact direct light, dilate.
+                    RenderTexture src = accum, dst = tmp;
+                    int index = atlas;
+                    Color[] first = null;
+                    Action<string> pass = kernel =>
+                    {
+                        int k = cs.FindKernel(kernel);
+                        cs.SetTexture(k, "_Src", src); cs.SetTexture(k, "_Dst", dst);
+                        cs.Dispatch(k, groups, groups, 1);
+                        var swap = src; src = dst; dst = swap;
+                    };
+                    cs.SetTexture(cs.FindKernel("Resolve"), "_DirectIn", direct); cs.SetFloat("_Total", s.samples);
+                    pass("Resolve");
+                    float[] pixels = null;
+                    denoised = null;
+                    if (useOidn)
+                    {
+                        RenderTexture.active = src;
+                        readback.ReadPixels(new Rect(0, 0, A, A), 0, 0);
+                        pixels = readback.GetRawTextureData<float>().ToArray();
+                        int size = A;
+                        denoised = System.Threading.Tasks.Task.Run(() => { string error; return Oidn.Denoise(pixels, size, size, out error) ? null : error ?? "no reason given"; });
+                    }
+                    finish = () =>
+                    {
+                        finish = null;
                         if (s.denoise)
                         {
                             bool oidnDone = false;
-                            if (useOidn)
+                            if (denoised != null)
                             {
-                                // Grow charts first so the denoiser does not pull the black gaps into chart edges.
-                                for (int i = 0; i < 4; i++) pass("Dilate");
-                                var cpu = new Texture2D(A, A, TextureFormat.RGBAFloat, false, true);
-                                RenderTexture.active = src;
-                                cpu.ReadPixels(new Rect(0, 0, A, A), 0, 0);
-                                var pixels = cpu.GetRawTextureData<float>().ToArray();
-                                string error;
-                                oidnDone = Oidn.Denoise(pixels, A, A, out error);
+                                string error = denoised.Result;
+                                oidnDone = error == null;
                                 if (!oidnDone) { Debug.LogWarning("AnyBake: Open Image Denoise failed (" + error + "), using the built-in filter."); useOidn = false; }
                                 else
                                 {
-                                    var pin = System.Runtime.InteropServices.GCHandle.Alloc(pixels, System.Runtime.InteropServices.GCHandleType.Pinned);
-                                    cpu.LoadRawTextureData(pin.AddrOfPinnedObject(), pixels.Length * 4);
-                                    pin.Free();
+                                    var cpu = new Texture2D(A, A, TextureFormat.RGBAFloat, false, true);
+                                    cpu.SetPixelData(pixels, 0);
                                     cpu.Apply();
                                     Graphics.Blit(cpu, dst);
+                                    Object.DestroyImmediate(cpu);
                                     var swap = src; src = dst; dst = swap;
                                     LastDenoiser = "OIDN";
+                                    int smooth = cs.FindKernel("Smooth");
+                                    cs.SetTexture(smooth, "_Pos", pos); cs.SetTexture(smooth, "_Nrm", nrm);
+                                    pass("Smooth"); pass("Smooth");
                                 }
-                                Object.DestroyImmediate(cpu);
                             }
                             if (!oidnDone)
                             {
@@ -2677,8 +2817,8 @@ namespace AnyBake
 
                         RenderTexture.active = src;
                         readback.ReadPixels(new Rect(0, 0, A, A), 0, 0);
-                        rawPx[atlas] = readback.GetPixels();
-                        FixSeams(rawPx[atlas], nrm, A, receivers, atlas);
+                        rawPx[index] = readback.GetPixels();
+                        FixSeams(rawPx[index], nrm, A, receivers, index);
 
                         if (useMask)
                         {
@@ -2690,7 +2830,7 @@ namespace AnyBake
                             readback.ReadPixels(new Rect(0, 0, A, A), 0, 0);
                             var mtex = new Texture2D(A, A, TextureFormat.RGBA32, false, true);
                             mtex.SetPixels(DilateMask(readback.GetPixels(), A));
-                            maskPng[atlas] = mtex.EncodeToPNG();
+                            maskPng[index] = mtex.EncodeToPNG();
                             Object.DestroyImmediate(mtex);
                         }
 
@@ -2712,16 +2852,16 @@ namespace AnyBake
                             var px = readback.GetPixels();
                             if (s.Format == 4)
                             {
-                                var light = rawPx[atlas];
+                                var light = rawPx[index];
                                 for (int i = 0; i < px.Length; i++) px[i] = new Color(px[i].r * light[i].r, px[i].g * light[i].g, px[i].b * light[i].b, light[i].a);
-                                if (axis == 0) first = px; else axisPx[atlas * 2 + axis - 1] = px;
-                                if (axis == 2) rawPx[atlas] = first; // the lightmap itself is the first of the three
+                                if (axis == 0) first = px; else axisPx[index * 2 + axis - 1] = px;
+                                if (axis == 2) rawPx[index] = first; // the lightmap itself is the first of the three
                                 continue;
                             }
                             for (int i = 0; i < px.Length; i++) px[i] = new Color(px[i].r * 0.5f + 0.5f, px[i].g * 0.5f + 0.5f, px[i].b * 0.5f + 0.5f);
                             var atex = new Texture2D(A, A, TextureFormat.RGB24, false, true);
                             atex.SetPixels(px);
-                            axisPng[atlas * 3 + axis] = atex.EncodeToPNG();
+                            axisPng[index * 3 + axis] = atex.EncodeToPNG();
                             Object.DestroyImmediate(atex);
                         }
                         if (s.Format == 1 || s.Format == 2)
@@ -2742,16 +2882,16 @@ namespace AnyBake
                             var dtex = new Texture2D(A, A, TextureFormat.RGBA32, false, true);
                             RenderTexture.active = src;
                             dtex.ReadPixels(new Rect(0, 0, A, A), 0, 0);
-                            dirPng[atlas] = dtex.EncodeToPNG();
+                            dirPng[index] = dtex.EncodeToPNG();
                             Object.DestroyImmediate(dtex);
                         }
-                    }
-                    finally
-                    {
                         RenderTexture.active = prevActive;
-                        foreach (var target in new[] { pos, nrm, accum, tmp, direct, dirAcc, mask, occ, axes, tan }) { target.Release(); Object.DestroyImmediate(target); }
-                    }
+                        foreach (var target in targets) { held.Remove(target); target.Release(); Object.DestroyImmediate(target); }
+                    };
+                    // Two lightmaps' textures at once: not when that would take over an eighth of the video memory.
+                    if (16L * 8 * A * A > SystemInfo.graphicsMemorySize * 131072L) finish();
                 }
+                if (finish != null) finish();
 
                 A = s.atlasSize;
                 // 7b. Light probes: one texel per probe and direction (light arriving from there), one per probe and light
@@ -2777,8 +2917,16 @@ namespace AnyBake
                     var peak = new Color[1];
                     unit.Evaluate(new[] { Vector3.up }, peak);
                     float norm = 17f / 16 / peak[0].r;
-                    int per = ProbeDirs + bakedLights.Count, cap = A * A / per;
-                    if (cap == 0) throw new InvalidOperationException("Atlas too small for light probes with this many lights.");
+                    // The lights that reach each probe. A texel for every light and probe took most of the time with 1500 lamps.
+                    var lampAt = bakedLights.Select(l => l.transform.position).ToArray();
+                    var lampFrom = bakedLights.Select(l => l.type == LightType.Directional ? -l.transform.forward : Vector3.zero).ToArray();
+                    var reach = bakedLights.Select((l, i) => lightData[i * 7].w > 0 ? Mathf.Max(lightData[i * 7 + 1].w, l.range) : float.PositiveInfinity).ToArray();
+                    var lamps = new int[pp.Length][];
+                    System.Threading.Tasks.Parallel.For(0, pp.Length, i => lamps[i] = Enumerable.Range(0, reach.Length).Where(li => (lampAt[li] - pp[i]).magnitude <= reach[li]).ToArray());
+                    if (ProbeDirs + lamps.Max(l => l.Length) > A * A) throw new InvalidOperationException("Atlas too small for light probes with this many lights.");
+                    double wanted = lamps.Sum(l => (double)ProbeDirs + l.Length);
+                    while (A > 64 && A / 2 * (A / 2) >= wanted) A /= 2; // as few empty texels as possible
+                    var at = new int[pp.Length]; // each probe's first texel
                     var posTex = new Texture2D(A, A, TextureFormat.RGBAFloat, false, true);
                     var nrmTex = new Texture2D(A, A, TextureFormat.RGBAFloat, false, true);
                     var read = new Texture2D(A, A, TextureFormat.RGBAFloat, false, true);
@@ -2790,27 +2938,27 @@ namespace AnyBake
                         setInt("_Probe", ProbeDirs);
                         setTex("_Pos", posTex); setTex("_Nrm", nrmTex); setTex("_Accum", accum); setTex("_Direct", direct); setTex("_DirAcc", lightDir); setTex("_Mask", occ); setTex("_Occ", noOcc); setTex("_Axes", noAxes); setTex("_Tan", nrmTex); // probes take no ambient occlusion, SH nor RNM: never written
                         label = string.Format("Light probes ({0})", pp.Length);
-                        for (int start = 0; start < pp.Length; start += cap)
+                        for (int start = 0, end; start < pp.Length; start = end)
                         {
-                            int n = Mathf.Min(cap, pp.Length - start);
+                            int used = 0;
+                            for (end = start; end < pp.Length && used + ProbeDirs + lamps[end].Length <= A * A; end++) { at[end] = used; used += ProbeDirs + lamps[end].Length; }
                             report(start / (float)pp.Length);
                             var pos = new Color[A * A]; var nrm = new Color[A * A];
-                            for (int i = 0; i < n; i++)
+                            System.Threading.Tasks.Parallel.For(start, end, i =>
                             {
-                                Vector3 p = pp[start + i];
-                                for (int k = 0; k < per; k++)
+                                Vector3 p = pp[i];
+                                for (int k = 0; k < ProbeDirs + lamps[i].Length; k++)
                                 {
                                     Vector3 d;
-                                    if (k < ProbeDirs) d = dirs[k];
+                                    int li = k < ProbeDirs ? -1 : lamps[i][k - ProbeDirs];
+                                    if (li < 0) d = dirs[k];
                                     else
                                     {
                                         // The axis the light is measured about: toward its centre, for an area light toward its point nearest the
                                         // probe (seen from the side, a big panel's centre is far off where its light comes from). The probe then
                                         // places that light where it came from on average. shortcut: each light enters the probe as one
                                         // direction, so a big panel's light is less spread out than it should be, upgrade by splitting it into parts.
-                                        int li = k - ProbeDirs;
-                                        var l = bakedLights[li];
-                                        Vector3 c = l.transform.position;
+                                        Vector3 c = lampAt[li];
                                         if (lightData[li * 7].w > 2)
                                         {
                                             Vector3 lu = lightData[li * 7 + 4], lv = lightData[li * 7 + 5], q = p - c;
@@ -2818,17 +2966,17 @@ namespace AnyBake
                                             ab = lightData[li * 7].w > 3 ? Vector2.ClampMagnitude(ab, 1) : new Vector2(Mathf.Clamp(ab.x, -1, 1), Mathf.Clamp(ab.y, -1, 1));
                                             c += lu * ab.x + lv * ab.y;
                                         }
-                                        d = l.type == LightType.Directional ? -l.transform.forward : (c - p).normalized;
+                                        d = lampFrom[li] != Vector3.zero ? lampFrom[li] : (c - p).normalized;
                                         if (d == Vector3.zero) d = Vector3.up;
                                     }
-                                    pos[i * per + k] = new Color(p.x, p.y, p.z, 1);
-                                    nrm[i * per + k] = new Color(d.x, d.y, d.z, k < ProbeDirs ? 0 : k - ProbeDirs + 1);
+                                    pos[at[i] + k] = new Color(p.x, p.y, p.z, 1);
+                                    nrm[at[i] + k] = new Color(d.x, d.y, d.z, li + 1);
                                 }
-                            }
+                            });
                             posTex.SetPixels(pos); posTex.Apply(); nrmTex.SetPixels(nrm); nrmTex.Apply();
                             foreach (var target in new[] { accum, direct, lightDir, occ }) { Graphics.SetRenderTarget(target); GL.Clear(false, true, Color.clear); }
-                            float batchStart = start / (float)pp.Length, batchSpan = Mathf.Min(cap, pp.Length - start) / (float)pp.Length;
-                            trace(accum, ProbeSamples, f => report(batchStart + f * batchSpan));
+                            float batchStart = start / (float)pp.Length, batchSpan = (end - start) / (float)pp.Length;
+                            trace(accum, ProbeSamples, done => used / (QuotaBlock * QuotaBlock), f => report(batchStart + f * batchSpan));
                             RenderTexture.active = accum; read.ReadPixels(new Rect(0, 0, A, A), 0, 0);
                             var seen = read.GetPixels();
                             RenderTexture.active = direct; read.ReadPixels(new Rect(0, 0, A, A), 0, 0);
@@ -2837,14 +2985,14 @@ namespace AnyBake
                             var vis = read.GetPixels();
                             RenderTexture.active = lightDir; read.ReadPixels(new Rect(0, 0, A, A), 0, 0);
                             var came = read.GetPixels(); // per light slot: the arriving directions, weighted by brightness
-                            for (int i = 0; i < n; i++)
-                                for (int k = 0; k < per; k++)
+                            for (int i = start; i < end; i++)
+                                for (int k = 0; k < ProbeDirs + lamps[i].Length; k++)
                                 {
-                                    int t = i * per + k;
+                                    int t = at[i] + k;
                                     Vector4 dn = nrm[t];
                                     // 4 / N turns an evenly spread sample into a directional light (a uniform sky bakes to its color).
-                                    if (k < ProbeDirs) sh[start + i].AddDirectionalLight(dn, seen[t], norm * 4 / (ProbeDirs * ProbeSamples));
-                                    if (k < ProbeDirs) back[start + i] += lit[t].a / (ProbeDirs * ProbeSamples); // back-face hits of this direction's first rays
+                                    if (k < ProbeDirs) sh[i].AddDirectionalLight(dn, seen[t], norm * 4 / (ProbeDirs * ProbeSamples));
+                                    if (k < ProbeDirs) back[i] += lit[t].a / (ProbeDirs * ProbeSamples); // back-face hits of this direction's first rays
                                     // An area light seen from the side lights the probe mostly from its near part: its average direction.
                                     // How spread out its light is (focus: length of the average direction, 1 = one direction) softens
                                     // it: band 1 scaled by focus (exact), band 2 by focus x (2 focus - 1), exact for a light that looks evenly round.
@@ -2855,15 +3003,15 @@ namespace AnyBake
                                         var one = new SphericalHarmonicsL2();
                                         one.AddDirectionalLight(came[t].a > 0 && m != Vector3.zero ? m.normalized : (Vector3)dn, lit[t], norm / ProbeSamples);
                                         for (int c = 0; c < 3; c++)
-                                            for (int b = 0; b < 9; b++) shDirect[start + i][c, b] += one[c, b] * (b == 0 ? 1 : b < 4 ? focus : focus * Mathf.Max(0, 2 * focus - 1));
+                                            for (int b = 0; b < 9; b++) shDirect[i][c, b] += one[c, b] * (b == 0 ? 1 : b < 4 ? focus : focus * Mathf.Max(0, 2 * focus - 1));
                                     }
                                     if (k < ProbeDirs) continue;
-                                    var o = outputs[k - ProbeDirs];
-                                    var ol = bakedLights[k - ProbeDirs];
+                                    int li = lamps[i][k - ProbeDirs];
+                                    var o = outputs[li];
                                     // Unity lists a light only for probes within its range.
-                                    if (o.probeOcclusionLightIndex < 0 || (ol.type != LightType.Directional && (ol.transform.position - pp[start + i]).magnitude > ol.range)) continue;
-                                    if (occlusion[start + i] == null) occlusion[start + i] = new List<Vector3>();
-                                    occlusion[start + i].Add(new Vector3(o.probeOcclusionLightIndex, vis[t][o.occlusionMaskChannel] / ProbeSamples, o.occlusionMaskChannel));
+                                    if (o.probeOcclusionLightIndex < 0 || (bakedLights[li].type != LightType.Directional && (lampAt[li] - pp[i]).magnitude > bakedLights[li].range)) continue;
+                                    if (occlusion[i] == null) occlusion[i] = new List<Vector3>();
+                                    occlusion[i].Add(new Vector3(o.probeOcclusionLightIndex, vis[t][o.occlusionMaskChannel] / ProbeSamples, o.occlusionMaskChannel));
                                 }
                         }
                         if (probesOnly)
@@ -2882,7 +3030,7 @@ namespace AnyBake
                             // shortcut: one flag for the whole set (the majority of the groups), upgrade to per group if scenes mix them.
                             var probeGroups = All<LightProbeGroup>().Where(g => g.isActiveAndEnabled).ToArray();
                             bool dering = probeGroups.Count(g => g.dering) * 2 > probeGroups.Length;
-                            System.Threading.Tasks.Parallel.For(0, pp.Length, i => sh[i] = dering ? RemoveRinging(shDirect[i], sh[i]) : sh[i] + shDirect[i]);
+                            System.Threading.Tasks.Parallel.For(0, pp.Length, i => sh[i] = dering ? KeepPositive(sh[i] + shDirect[i]) : sh[i] + shDirect[i]);
                             // A probe buried in a wall sees only back faces and bakes black, darkening whatever samples it:
                             // it takes the average of its 4 nearest open probes instead (Unity's legacy probes have no validity).
                             var open = Enumerable.Range(0, pp.Length).Where(i => back[i] <= 0.25f).ToArray();
@@ -2921,18 +3069,22 @@ namespace AnyBake
                         RenderTexture.active = prevActive;
                         foreach (var o in new Object[] { posTex, nrmTex, read }) Object.DestroyImmediate(o);
                         foreach (var target in new[] { accum, direct, lightDir, occ, noOcc }) { target.Release(); Object.DestroyImmediate(target); }
+                        A = s.atlasSize;
                     }
                 }
                 traced = true;
             }
             finally
             {
+                if (denoised != null) try { denoised.Wait(); } catch (AggregateException) { } // after a cancel: nothing may go on behind the editor's back
+                RenderTexture.active = prevActive;
+                foreach (var target in held) { target.Release(); Object.DestroyImmediate(target); }
                 EditorUtility.ClearProgressBar();
                 File.Delete(RunningFile);
                 if (!traced) foreach (var t in volumeTex.SelectMany(t => t)) Object.DestroyImmediate(t);
                 if (nodeBuf != null) nodeBuf.Release();
                 if (skyBuf != null) skyBuf.Release();
-                triBuf.Release(); uvBuf.Release(); matBuf.Release(); lightBuf.Release(); emitBuf.Release(); cellBuf.Release(); idBuf.Release(); cookieBuf.Release();
+                triBuf.Release(); uvBuf.Release(); matBuf.Release(); lightBuf.Release(); emitBuf.Release(); cellBuf.Release(); idBuf.Release(); cookieBuf.Release(); quotaBuf.Release();
                 texArray.Release(); cube.Release(); cookieArray.Release();
 #if UNITY_2022_1_OR_NEWER
                 if (accel != null) accel.Dispose();

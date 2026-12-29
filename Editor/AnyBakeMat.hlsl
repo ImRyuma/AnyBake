@@ -12,6 +12,9 @@ float2 MatUV(TriUV tu, Mat m, float2 bary)
     return (tu.uv01.xy * (1 - bary.x - bary.y) + tu.uv01.zw * bary.x + tu.uv2m.xy * bary.y) * m.st.xy + m.st.zw;
 }
 
+// Added to the number of the triangle where a ray stops, when colored glass let it through on the way or behind it: see Hit.
+#define TINTED 0x40000000
+
 uint MixBits(uint h) { h ^= h >> 16; h *= 0x7FEB352Du; h ^= h >> 15; h *= 0x846CA68Bu; h ^= h >> 16; return h; }
 
 // True when the material lets the ray through at this point of triangle prim: alpha cutout below its cutoff; transparent
@@ -38,6 +41,7 @@ bool Cut(int prim, float2 bary, uint ray, inout float3 tint)
     }
     else a = m.albedo.a * _Tex.SampleLevel(sampler_linear_repeat, float3(MatUV(tu, m, bary), m.slices.x), 0).a;
     if (m.slices.z > 0) return a < m.slices.z;
+    if (ray & 1) { tint *= through * (1 - a); return a < 1; } // on the way to a light the exact share goes through: no noise
     // The hit point itself is the random seed: no state reaches the any-hit shader, and every ray hits somewhere else.
     uint h = MixBits((uint)prim);
     h = MixBits(h ^ asuint(bary.x));

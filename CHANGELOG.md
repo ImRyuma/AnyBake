@@ -1,7 +1,32 @@
 # Changelog
 
-## Unreleased
+## 0.7.0-beta.1 - 2026-12-29
 
+- **Time saved**: one piece of colored glass no longer doubles the rays of the whole scene, a path of light that ends makes room for the next at
+  once, light too faint to be seen gets fewer rays, and the denoiser works on a lightmap while the card traces the next one. This pays for
+  part of the work below: the stress test takes 7 min 26 s on an RTX 4070 Laptop (3.3% off, 281 MB of lightmaps). It took 5 min 00 s with 0.6.0-beta.1, with one zone less
+  (5.5% off, 171 MB).
+- The first bake of a scene with light probes, and the saving of its lightmaps, take less time.
+- With a ray tracing card, the check of the computer before the first bake takes seconds instead of minutes, and no longer makes the bakes after it
+  1.5 times slower: software ray tracing is only tested when it is used.
+- **Sharper lightmaps**: *Texels Per Unit* is now what objects really get. An object whose lightmap UVs fill part of their square got fewer,
+  and blurry shadows. **Scenes baked before get more and larger lightmaps, and longer bakes**; lower *Texels Per Unit* to go back.
+- Large floors too long for one lightmap lose detail along their length only, and get up to half as much again across it.
+- **Less noise where light is hard to find** (a door ajar, a lit crack): those parts of a lightmap get up to 16 times the samples. The total is limited, so that a scene full of such places does
+  not bake for hours, and parts too dark for their noise to be seen are left out.
+- **Cleaner bounced light**: the faint scratches and stray marks the denoiser left on dark walls and along edges are gone. Clean light keeps its peaks,
+  and lamps' own shadows are not touched. Glows no longer have a square around them.
+- Shadows of thin slanted things (blinds, fences) are smooth lines instead of stairs, and no longer come and go.
+- **Metals and mirrors reflect light** (Standard and URP Lit): they were nearly black to the bake, as in Unity's. A room of mirrors and metal balls goes
+  from 25% to 6% away from Cycles. Scenes with metals bake brighter; *Metals Reflect* (Advanced mode) turns it off.
+- **Light probes keep their contrast**: *Remove Ringing* now takes away only what would be light below zero. On average they go from 22% to 11% away from Cycles.
+- Less noise in rooms lit by several glowing objects: each ray picks among a few of them the one that lights it most.
+- **Tiny glowing lamps** close to a wall: no more blotches, and no more light lost to the denoiser (a room lit by lamps of 1 cm was 10% too dark). Paths now also start from the lamp.
+- Fixed: black and dark red fringes where a dark room meets a much brighter one across a wall, and blotches along the edges of dark surfaces. The denoiser now
+  sees every texel relative to the light around it; shadows in dark rooms are sharper too.
+- Panes of glass and other transparent surfaces let the exact share of a lamp's light through, without grain.
+- Fixed: the lowest row of texels of a wall or a box standing on a floor could lose up to half of its light (a dotted dark line).
+- Fixed: far from the origin (kilometers), shadows of small objects were too light.
 - Shorter passes on the graphics card: some took up to three times longer than planned, enough for Windows to reset the driver on some cards.
 - **Unity 6.5 and newer**: AnyBake no longer stops at compile errors there (checked against Unity's published sources, not yet run).
 - After a crash or a closed editor, the AnyBake window and *Copy Report* say where the bake was.
@@ -17,6 +42,7 @@
 - Fixed: colored glass could tint light twice with hardware ray tracing on some graphics cards.
 - Simple mode raises the lightmap size with High and Very High detail: large floors stayed at 10 texels per meter. This takes more video memory.
 - `BakeScenes` refuses a scene still set up for Bakery, instead of baking it without its lights.
+- Shorter README, with a [guide](Docs~/guide.md) to every setting and a [help page](Docs~/help.md) for the usual problems.
 
 ## 0.6.0-beta.1 - 2026-12-25
 
