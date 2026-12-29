@@ -6,19 +6,21 @@
 
 <p align="center"><b><a href="#install">Install</a> · <a href="#quick-start">Quick start</a> · <a href="#documentation">Documentation</a> · <a href="#help">Help</a></b></p>
 
-[![The same scenes in Cycles, AnyBake, Unity and Bakery](https://raw.githubusercontent.com/ImRyuma/lightmap-bake-test/main/comparison.webp)](https://github.com/ImRyuma/lightmap-bake-test/releases/download/comparison-video/comparison-4k.mp4)
+[![The same scenes in Cycles, AnyBake, Unity and Bakery](https://raw.githubusercontent.com/ImRyuma/lightmap-bake-test/main/comparison.webp)](https://youtu.be/mhSFHdUq6tM)
+
+<p align="center"><b><a href="https://youtu.be/mhSFHdUq6tM">▶ Watch the video in 4K on YouTube</a></b></p>
 
 | 24 test scenes in one bake | AnyBake | Unity Progressive GPU | Bakery 1.98 |
 |---|---|---|---|
 | Time, RTX 4070 Laptop | **7 min 26 s** | 17 min 23 s | 22 min 38 s |
 | Average error against Blender's Cycles | **3.3%** | 8.5% | 8.7% |
 
-*Measured by the author of AnyBake, with the version after 0.6.0-beta.1: [details, and how to check](Docs~/accuracy.md#comparison-with-unity-and-bakery). Click the picture for the video in 4K.*
+*Measured by the author of AnyBake, with version 0.7.0-beta.1: [details, and how to check](Docs~/accuracy.md#comparison-with-unity-and-bakery).*
 
 AnyBake runs on any graphics card with compute shaders, and uses its ray tracing hardware when it has some. Nothing else to install. Only NVIDIA cards were
 tested so far: reports from AMD and Intel cards are welcome.
 
-**It is a beta** (0.6.0-beta.1): back up your scene before baking.
+**It is a beta** (0.7.0-beta.1): back up your scene before baking.
 
 ## Features
 
@@ -38,7 +40,7 @@ Unity 2021.3 or newer. Tested on Windows with 2021.3, 2022.3 and 6000.0. Pick on
 - **Package Manager** (needs [Git](https://git-scm.com)): *Window > Package Manager > + > Add package from git URL*, then
 
   ```
-  https://github.com/ImRyuma/AnyBake.git#v0.6.0-beta.1
+  https://github.com/ImRyuma/AnyBake.git#v0.7.0-beta.1
   ```
 
 - **VRChat Creator Companion**: *Add to VCC* on the [listing page](https://imryuma.github.io/vpm-listing/), then turn on *Settings > Packages > Show Pre-Release Packages*.

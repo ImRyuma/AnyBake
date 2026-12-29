@@ -8,7 +8,7 @@
 
 ## Comparison with Unity and Bakery
 
-**[Video of the 24 scenes in 4K](https://github.com/ImRyuma/lightmap-bake-test/releases/download/comparison-video/comparison-4k.mp4)**
+**[Video of the 24 scenes in 4K](https://youtu.be/mhSFHdUq6tM)**
 
 A stress test made to find the limits of all three: 24 zones, 12,449 objects, 6.8 million triangles, 1,512 lights and 228 glowing meshes, baked in one go and measured against
 Blender's Cycles. Unity 6000.0 (URP), RTX 4070 Laptop 8 GB, December 2026. **It was written by the author of AnyBake**, so check it: the project, its scripts and every zone's result
@@ -29,7 +29,7 @@ The error is the average gap to Cycles at 500 points per zone (32,768 samples ea
 Bakery's lamps fade a little differently with distance, so it is compared with a Cycles render that fades the same way. Unity's light probes have *Remove Ringing* on, its default, which
 softens them; AnyBake's too, but it takes away only what would be light below zero. Bakery's own setting for this is off, its default.
 
-AnyBake is the version after 0.6.0-beta.1, with hardware ray tracing. Software ray tracing, for cards without it, was not measured again: with 0.6.0-beta.1 it took 1.8 times as long.
+AnyBake is version 0.7.0-beta.1, with hardware ray tracing. Software ray tracing, for cards without it, was not measured again: with 0.6.0-beta.1 it took 1.8 times as long.
 
 - **AnyBake is the most accurate** in 21 of the 24 zones, Bakery in 6, Unity in 3 (ties count for each). Most of its lead comes from a few zones: mirrors, neon on metal, glass, tiny lamps, objects 5 km away.
 - **Mirrors and polished metal** send light on in AnyBake (6% off in the room of mirrors). Unity and Bakery 1.98 leave such rooms more than 20% too dark, and those with glass panes almost as much.

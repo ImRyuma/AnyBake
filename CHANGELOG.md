@@ -1,10 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.7.0-beta.1 - 2026-12-29
 
-- **Faster bakes**: one piece of colored glass no longer doubles the rays of the whole scene, a path of light that ends makes room for the next at
-  once, light too faint to be seen gets fewer rays, and the denoiser works on a lightmap while the card traces the next one. The 27 lightmaps of
-  the stress test take 7 min 26 s instead of 19 min on an RTX 4070 Laptop, and look the same.
+- **Time saved**: one piece of colored glass no longer doubles the rays of the whole scene, a path of light that ends makes room for the next at
+  once, light too faint to be seen gets fewer rays, and the denoiser works on a lightmap while the card traces the next one. This pays for
+  part of the work below: the stress test takes 7 min 26 s on an RTX 4070 Laptop (3.3% off, 281 MB of lightmaps). It took 5 min 00 s with 0.6.0-beta.1, with one zone less
+  (5.5% off, 171 MB).
 - The first bake of a scene with light probes, and the saving of its lightmaps, take less time.
 - With a ray tracing card, the check of the computer before the first bake takes seconds instead of minutes, and no longer makes the bakes after it
   1.5 times slower: software ray tracing is only tested when it is used.

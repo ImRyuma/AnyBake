@@ -128,6 +128,8 @@ In its material, tick *Emission* and set *Global Illumination* to **Baked**. The
 
 Reflections come from reflection probes. Add one, with its *Type* set to **Baked**: AnyBake renders it again after every bake.
 
+If metals look black inside a reflection, raise *Reflection Bounces* to 2, in *Window > Rendering > Lighting > Environment*, and bake.
+
 ### Normal maps look flat
 
 Set *Directional* (Advanced mode) to *Dominant Direction*, or to *MonoSH* if your shader reads it, and bake.

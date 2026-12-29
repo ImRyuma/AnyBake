@@ -317,6 +317,11 @@ namespace AnyBake
                 // HDRP drives the probe through its own component (added by its menu item, not by AddComponent<ReflectionProbe>).
                 var hdProbeType = Type.GetType("UnityEngine.Rendering.HighDefinition.HDAdditionalReflectionData, Unity.RenderPipelines.HighDefinition.Runtime");
                 Component hdProbe = Baker.Hdrp && hdProbeType != null ? refl.gameObject.GetComponent(hdProbeType) ?? refl.gameObject.AddComponent(hdProbeType) : null;
+                // At 1, its default, Unity draws the metals of a reflection black whatever they reflect, except with URP on Unity 6.
+#if UNITY_6000_0_OR_NEWER
+                if (!UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline)
+#endif
+                RenderSettings.reflectionBounces = 2;
                 // For the probe alone: a metal ball before it, and something bright behind it, which the ball reflects.
                 var reflBall = GameObject.CreatePrimitive(PrimitiveType.Sphere); reflBall.transform.position = new Vector3(0, 1, 2.5f);
                 var reflMetal = new Material(reflBall.GetComponent<MeshRenderer>().sharedMaterial);
