@@ -6,12 +6,12 @@
 
 <p align="center"><b><a href="#install">Install</a> · <a href="#quick-start">Quick start</a> · <a href="#documentation">Documentation</a> · <a href="#help">Help</a></b></p>
 
-[![The same scenes in Cycles, AnyBake, Unity and Bakery](https://raw.githubusercontent.com/ImRyuma/lightmap-bake-test/main/comparison.webp)](https://github.com/ImRyuma/lightmap-bake-test/releases/download/video-2026-12-28/comparison-4k.mp4)
+[![The same scenes in Cycles, AnyBake, Unity and Bakery](https://raw.githubusercontent.com/ImRyuma/lightmap-bake-test/main/comparison.webp)](https://github.com/ImRyuma/lightmap-bake-test/releases/download/comparison-video/comparison-4k.mp4)
 
 | 24 test scenes in one bake | AnyBake | Unity Progressive GPU | Bakery 1.98 |
 |---|---|---|---|
-| Time, RTX 4070 Laptop | **7 min 49 s** | 17 min 23 s | 21 min 40 s |
-| Average error against Blender's Cycles | **3.3%** | 8.5% | 8.5% |
+| Time, RTX 4070 Laptop | **7 min 26 s** | 17 min 23 s | 22 min 38 s |
+| Average error against Blender's Cycles | **3.3%** | 8.5% | 8.7% |
 
 *Measured by the author of AnyBake: [details, and how to check](Docs~/accuracy.md#comparison-with-unity-and-bakery). Click the picture for the video in 4K.*
 

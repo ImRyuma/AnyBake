@@ -8,20 +8,23 @@
 
 ## Comparison with Unity and Bakery
 
-**[Video of the 24 scenes in 4K](https://github.com/ImRyuma/lightmap-bake-test/releases/download/video-2026-12-28/comparison-4k.mp4)**
+**[Video of the 24 scenes in 4K](https://github.com/ImRyuma/lightmap-bake-test/releases/download/comparison-video/comparison-4k.mp4)**
 
 A stress test made to find the limits of all three: 24 zones, 12,449 objects, 6.8 million triangles, 1,512 lights and 228 glowing meshes, baked in one go and measured against
-Blender's Cycles. Unity 6000.0 (URP), RTX 4070 Laptop 8 GB, 2026-12-28. **It was written by the author of AnyBake**, so check it: the project, its scripts and every zone's result
+Blender's Cycles. Unity 6000.0 (URP), RTX 4070 Laptop 8 GB, December 2026. **It was written by the author of AnyBake**, so check it: the project, its scripts and every zone's result
 are in [lightmap-bake-test](https://github.com/ImRyuma/lightmap-bake-test).
 
 | | Time | Average error | Light probes, error | Lightmaps | Video memory on top of the desktop |
 |---|---|---|---|---|---|
-| **AnyBake** | **7 min 49 s** | **3.3%** | **8.4%** | 27 (281 MB) | 3.7 GB |
+| **AnyBake** | **7 min 26 s** | **3.3%** | **8.7%** | 27 (281 MB) | 3.3 GB |
 | Unity Progressive GPU | 17 min 23 s | 8.5% | 37.6% | 20 (214 MB) | 3.3 GB |
-| Bakery 1.98 | 21 min 40 s | 8.5% | 14.0% | 55 (440 MB) | 5.1 GB |
+| Bakery 1.98 | 22 min 38 s | 8.7% | 14.1% | 55 (440 MB) | 4.9 GB |
 
 Settings: 40 texels per unit, 2048 px lightmaps, 5 bounces, no directional maps, and each baker's own defaults for the rest: AnyBake 256 samples, Unity 32 direct,
 512 indirect and 256 environment samples, Bakery 16 GI samples. All three denoise. Each was timed on one bake, in an editor just started.
+Two defaults were changed, both on Bakery's area lights: *Self shadow* is off and *Samples Near* is 0, or a lamp just below a ceiling leaves a black square on it. What is close to
+these lamps comes out a little too bright that way. In the zone of the door ajar nobody sees that square, so its result comes from another whole bake, with the defaults. That one took
+21 min 40 s, and its average error was 8.5%.
 The error is the average gap to Cycles at 500 points per zone (32,768 samples each, 524,288 in the eight hardest zones), leaving out the few points right next to a lamp.
 Bakery's lamps fade a little differently with distance, so it is compared with a Cycles render that fades the same way. Unity's light probes have *Remove Ringing* on, its default, which
 softens them; AnyBake's too, but it takes away only what would be light below zero. Bakery does not have it.
@@ -31,8 +34,8 @@ AnyBake is the version after 0.6.0-beta.1, with hardware ray tracing. Software r
 - **AnyBake is the most accurate** in 21 of the 24 zones, Bakery in 6, Unity in 3 (ties count for each). Most of its lead comes from a few zones: mirrors, neon on metal, glass, tiny lamps, objects 5 km away.
 - **Mirrors and polished metal** send light on in AnyBake (6% off in the room of mirrors). Unity and Bakery leave such rooms more than 20% too dark, and those with glass panes almost as much.
 - **All three** blur shadows finer than a texel: 16% to 25% off behind the blinds.
-- **Bakery** is ahead on the sculptures and in the cube sponge. It spreads this scene over twice as many lightmaps as the others. Two things to know in its pictures:
-  its area lights cast a shadow by default (*Self shadow*), which leaves a black square on four ceilings, and the shadow of the fence is too large, as it leaves out the tiling of cut out textures.
+- **Bakery** is ahead on the sculptures and in the cube sponge. It spreads this scene over twice as many lightmaps as the others. The shadow of its fence is too large: it
+  leaves out the tiling of cut out textures.
 - **Unity** makes the smallest lightmaps. Its lamps 1 cm across leave the room blotchy, and account for almost half of the error of its light probes.
 - **AnyBake** makes lightmaps a third larger than Unity's, for sharper shadows.
 - Reflections in the pictures come from reflection probes in all three, and are ray traced in Cycles.
