@@ -52,12 +52,46 @@ namespace AnyBake
             RenderSettings.ambientMode = mode; RenderSettings.ambientLight = color;
         }
 
+        // Where many lamps meet, those that count for little get a ray now and then and go to the denoiser, the others do not. Where a lamp passed from one to the
+        // other at once, the denoiser left a ring around it: a step of 11% to 20% in this scene, by a simulation. The sun counts for much of the light here, but the roof keeps it out.
+        internal static void LampRings()
+        {
+            Directory.CreateDirectory("Assets/AnyBakeTest");
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var floor = GameObject.CreatePrimitive(PrimitiveType.Quad); floor.transform.eulerAngles = new Vector3(90, 0, 0); floor.transform.localScale = new Vector3(4, 4, 1);
+            var roof = GameObject.CreatePrimitive(PrimitiveType.Cube); roof.transform.position = new Vector3(0, 3, 0); roof.transform.localScale = new Vector3(10, 0.2f, 10); roof.GetComponent<MeshRenderer>().scaleInLightmap = 0.1f;
+            foreach (var g in new[] { floor, roof }) GameObjectUtility.SetStaticEditorFlags(g, StaticEditorFlags.ContributeGI);
+            Action<LightType, Vector3, float> add = (type, at, power) =>
+            {
+                var l = NewLight("Lamp"); l.type = type; l.lightmapBakeType = LightmapBakeType.Baked; l.shadows = LightShadows.Hard; l.range = 6; l.color = Color.white; l.transform.position = at; l.transform.eulerAngles = new Vector3(90, 0, 0);
+                l.intensity = UnityEngine.Rendering.GraphicsSettings.lightsUseLinearIntensity ? power : Mathf.LinearToGammaSpace(power);
+            };
+            add(LightType.Directional, Vector3.zero, 2);
+            add(LightType.Point, new Vector3(0, 2.2f, 0), 1);
+            for (int i = 0; i < 20; i++) add(LightType.Point, new Vector3(-1.8f + i % 5 * 0.9f, 2.2f, -1.8f + i / 5 * 1.2f), 0.02f);
+            EditorSceneManager.SaveScene(scene, "Assets/AnyBakeTest/Rings.unity");
+            foreach (bool hardware in new[] { true, false })
+            {
+                var maps = Baker.Bake(new BakeSettings { texelsPerUnit = 20, atlasSize = 512, samples = 256, bounces = 0, hardwareRT = hardware });
+                var r = floor.GetComponent<MeshRenderer>(); var m = maps[r.lightmapIndex]; var o = r.lightmapScaleOffset;
+                var far = new float[32]; var count = new int[32]; // the average light at each distance from under the lamp, in texels
+                for (int i = 0; i < 6400; i++)
+                {
+                    int d = (int)new Vector2(i % 80 - 39.5f, i / 80 - 39.5f).magnitude;
+                    if (d < 32) { far[d] += m.GetPixelBilinear((i % 80 + 0.5f) / 80 * o.x + o.z, (i / 80 + 0.5f) / 80 * o.y + o.w).r; count[d]++; }
+                }
+                for (int d = 0; d < 32; d++) far[d] /= count[d];
+                float kink = Enumerable.Range(3, 28).Max(d => Mathf.Abs(far[d - 1] + far[d + 1] - 2 * far[d]) / far[d]);
+                Check(far[0] > 0.05f && far[0] < 0.5f && kink < 0.03f, "a lamp's light fades without a ring (" + far[0] + " under it, steps of " + kink * 100 + "%, " + Baker.LastBackend + ")");
+            }
+        }
+
         public static void Run()
         {
             try
             {
                 failed = 0;
-                if (!Baker.Hdrp) WallFoot(); // HDRP has no flat sky
+                if (!Baker.Hdrp) { WallFoot(); LampRings(); } // HDRP has no flat sky, and other units
                 var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                 Directory.CreateDirectory("Assets/AnyBakeTest");
 

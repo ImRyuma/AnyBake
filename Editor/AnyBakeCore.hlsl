@@ -573,14 +573,17 @@ float3 Direct(float3 p, float3 n, bool first, bool unshadowed, int one, inout ui
         if (!any(c != 0)) continue; // outside a spot's cone: no light, and no shadowmask, as in Unity's bake
         float t = l.pos.w > 2 ? dist * 0.999 : dist; // a lamp's own mesh may lie in the area light's plane
         float2 unused;
-        bool clear = (fz & 1) == 0 || unshadowed, soft = l.pos.w > 2;
+        bool clear = (fz & 1) == 0 || unshadowed;
+        float soft = l.pos.w > 2 ? 1 : 0; // the share of its light that goes to the denoiser
         [branch] if (gPick != 0 && !maskOnly && !clear)
         {
             float w = Lum(c) * ndl;
             if (gPick < 0) { gReach += w; continue; }
             float chance = min(1, w * gPick), turn = gTurn;
             gTurn += chance;
-            if (chance < 1) { if (floor(gTurn) == floor(turn)) continue; c /= chance; soft = true; }
+            if (chance < 1) { if (floor(gTurn) == floor(turn)) continue; c /= chance; }
+            // All of it where it gets a ray now and then, less and less where it is brighter: a sudden change left a faint ring around each lamp.
+            soft = max(soft, saturate(2 - w * gPick));
         }
         gTint = 1;
         [branch] if (!clear) clear = Hit(p, S, t, LIGHT_RAY, unused) < 0;
@@ -591,7 +594,9 @@ float3 Direct(float3 p, float3 n, bool first, bool unshadowed, int one, inout ui
             // bounce off take the cosine as any surface does.
             c *= gTint;
             float w = !first ? ndl : _Probe ? 1 : TexelCos(ndl);
-            [branch] if (gSpot.y > 0 && soft && _AO.x == 0) gSoft += c * w; else sum += c * w;
+            float3 blur = c * w * (gSpot.y > 0 && _AO.x == 0 ? soft : 0);
+            gSoft += blur;
+            sum += c * w - blur;
             Came(from, c * w, L);
         }
     }
