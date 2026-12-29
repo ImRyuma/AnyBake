@@ -27,12 +27,13 @@ these lamps comes out a little too bright that way. In the zone of the door ajar
 21 min 40 s, and its average error was 8.5%.
 The error is the average gap to Cycles at 500 points per zone (32,768 samples each, 524,288 in the eight hardest zones), leaving out the few points right next to a lamp.
 Bakery's lamps fade a little differently with distance, so it is compared with a Cycles render that fades the same way. Unity's light probes have *Remove Ringing* on, its default, which
-softens them; AnyBake's too, but it takes away only what would be light below zero. Bakery does not have it.
+softens them; AnyBake's too, but it takes away only what would be light below zero. Bakery's own setting for this is off, its default.
 
 AnyBake is the version after 0.6.0-beta.1, with hardware ray tracing. Software ray tracing, for cards without it, was not measured again: with 0.6.0-beta.1 it took 1.8 times as long.
 
 - **AnyBake is the most accurate** in 21 of the 24 zones, Bakery in 6, Unity in 3 (ties count for each). Most of its lead comes from a few zones: mirrors, neon on metal, glass, tiny lamps, objects 5 km away.
-- **Mirrors and polished metal** send light on in AnyBake (6% off in the room of mirrors). Unity and Bakery leave such rooms more than 20% too dark, and those with glass panes almost as much.
+- **Mirrors and polished metal** send light on in AnyBake (6% off in the room of mirrors). Unity and Bakery 1.98 leave such rooms more than 20% too dark, and those with glass panes almost as much.
+  Bakery 1.986 and later can bake this light too, once turned on and set on each shiny object: not tested here.
 - **All three** blur shadows finer than a texel: 16% to 25% off behind the blinds.
 - **Bakery** is ahead on the sculptures and in the cube sponge. It spreads this scene over twice as many lightmaps as the others. The shadow of its fence is too large: it
   leaves out the tiling of cut out textures.
