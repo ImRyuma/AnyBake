@@ -13,7 +13,7 @@
 | Time, RTX 4070 Laptop | **7 min 26 s** | 17 min 23 s | 22 min 38 s |
 | Average error against Blender's Cycles | **3.3%** | 8.5% | 8.7% |
 
-*Measured by the author of AnyBake: [details, and how to check](Docs~/accuracy.md#comparison-with-unity-and-bakery). Click the picture for the video in 4K.*
+*Measured by the author of AnyBake, with the version after 0.6.0-beta.1: [details, and how to check](Docs~/accuracy.md#comparison-with-unity-and-bakery). Click the picture for the video in 4K.*
 
 AnyBake runs on any graphics card with compute shaders, and uses its ray tracing hardware when it has some. Nothing else to install. Only NVIDIA cards were
 tested so far: reports from AMD and Intel cards are welcome.
