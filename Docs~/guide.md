@@ -136,7 +136,7 @@ Open the scene and press **Switch from Bakery** in the window (or **Bake**, whic
 - Its settings are copied: texels per unit, bounces, samples, lightmap size, directional mode, denoising, seams, ambient occlusion.
 - Its volumes become AnyBake Volumes, which the same shaders read. Those that turn around Y do so still.
 - Its lightmap groups become [AnyBake Lightmap Groups](#lightmap-groups): one lightmap each, of the same size.
-- Its IES files become [cookies](#ies-files): check how bright these lights are. Its Light Filters keep coloring the light.
+- Its IES files become [cookies](#ies-files) that give the same light. Its Light Filters keep coloring the light.
 - SH, RNM and MonoSH scenes stay in their format, and their materials are left as they are. In a VRChat world, SH and RNM become MonoSH, on the materials
   too (Bakery's own shaders, Mochie, Poiyomi, Filamented, z3y; only Bakery's and Mochie's were tried), since VRChat removes the script that binds
   them. A Poiyomi material that is locked has to be unlocked first.

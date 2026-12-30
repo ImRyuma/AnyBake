@@ -277,19 +277,20 @@ namespace AnyBake
             Func<Texture2D[], Renderer, float, float> read = (maps, r, x) => { var o = r.lightmapScaleOffset; return maps[r.lightmapIndex].GetPixelBilinear(x * o.x + o.z, 0.5f * o.y + o.w).r; };
             var ground = floor.GetComponent<MeshRenderer>();
             var moving = Baker.Bake(s);
-            bool left = skin.lightmapIndex < 0 && read(moving, ground, 0.8f) > 0.9f; // not marked static: as any object that moves
+            float full = read(moving, ground, 0.8f); // 1, in HDRP in its own unit
+            bool left = skin.lightmapIndex < 0 && full > 0.1f; // not marked static: as any object that moves
             GameObjectUtility.SetStaticEditorFlags(body, StaticEditorFlags.ContributeGI);
             var still = Baker.Bake(s);
-            float under = read(still, ground, 0.8f), rest = read(still, ground, 0.5f), top = read(still, skin, 0.5f);
+            float under = read(still, ground, 0.8f) / full, rest = read(still, ground, 0.5f) / full, top = read(still, skin, 0.5f) / full;
             Check(left && under < 0.02f && rest > 0.9f && top > 0.9f, "a skinned mesh marked Contribute GI is baked in its pose (shadow " + under + ", at its rest pose " + rest + ", its own lightmap " + top + ", moving one left out " + left + ")");
             // The same shape without bones, from a mesh scripts cannot read (as models are by default); then one an animation moves.
             var closed = UnityEngine.Object.Instantiate(quad); closed.bindposes = new Matrix4x4[0]; closed.boneWeights = new BoneWeight[0]; closed.UploadMeshData(true);
             skin.sharedMesh = closed; skin.bones = new Transform[0]; skin.rootBone = null; skin.localBounds = new Bounds(Vector3.zero, Vector3.one * 2);
-            var loose = Baker.Bake(s); float right = read(loose, ground, 0.8f), below = read(loose, ground, 0.5f);
+            var loose = Baker.Bake(s); float right = read(loose, ground, 0.8f) / full, below = read(loose, ground, 0.5f) / full;
             Check(right > 0.9f && below < 0.02f && skin.lightmapIndex >= 0, "a skinned mesh without bones, not readable, is baked where it is drawn (" + right + ", " + below + ")");
             var moves = body.AddComponent<Animation>(); moves.clip = new AnimationClip { legacy = true };
             var animated = Baker.Bake(s);
-            Check(skin.lightmapIndex < 0 && read(animated, ground, 0.5f) > 0.9f, "a skinned mesh that an animation moves is left out, static or not");
+            Check(skin.lightmapIndex < 0 && read(animated, ground, 0.5f) > full * 0.9f, "a skinned mesh that an animation moves is left out, static or not");
             UnityEngine.Object.DestroyImmediate(moves); skin.sharedMesh = quad; skin.bones = new[] { bone }; skin.rootBone = bone;
             int count; float share; var plan = Baker.Plan(s, out count, out share);
             Check(plan.Count == 2 && count == 1 && plan.Any(t => t.posed && Mathf.Abs(t.detail - 8) < 0.5f), "the texel view counts a skinned mesh");
@@ -309,6 +310,7 @@ namespace AnyBake
                 room.transform.position = new Vector3(i * 9, 0, 0); g.transform.eulerAngles = new Vector3(90, 0, 0); g.transform.localScale = Vector3.one * 4;
                 GameObjectUtility.SetStaticEditorFlags(g, StaticEditorFlags.ContributeGI); return g.GetComponent<MeshRenderer>();
             }).ToArray();
+            var sun = NewLight("Sun"); sun.type = LightType.Directional; sun.lightmapBakeType = LightmapBakeType.Baked; sun.color = Color.white; sun.intensity = 1; sun.transform.eulerAngles = new Vector3(60, 0, 0);
             EditorSceneManager.SaveScene(scene, "Assets/AnyBakeTest/Groups.unity");
             var s = new BakeSettings { texelsPerUnit = 16, atlasSize = 256, samples = 16, bounces = 1, denoise = false, lightProbes = false };
             Baker.Bake(s);
@@ -319,7 +321,7 @@ namespace AnyBake
             var light = floors.Select(r => { var o = r.lightmapScaleOffset; return maps[r.lightmapIndex].GetPixelBilinear(0.5f * o.x + o.z, 0.5f * o.y + o.w).r; }).ToArray();
             int size = maps[floors[1].lightmapIndex].width;
             int count; float share; Baker.Plan(s, out count, out share);
-            Check(together && apart && size == 64 && light.Max() - light.Min() < 0.02f && light[0] > 0.1f && count == 2 && share < 0.6f, "a lightmap group gets lightmaps of its own, of its size (" + together + ", " + apart + ", " + size + "px, light " + string.Join(" ", light) + ", planned " + count + ", detail " + share + ")");
+            Check(together && apart && size == 64 && light.Max() - light.Min() < light.Max() * 0.03f && light[0] > 0.1f && count == 2 && share < 0.6f, "a lightmap group gets lightmaps of its own, of its size (" + together + ", " + apart + ", " + size + "px, light " + string.Join(" ", light) + ", planned " + count + ", detail " + share + ")");
             foreach (int i in new[] { 1, 3 }) floors[i].GetComponentInParent<AnyBakeLightmapGroup>().group = "";
             maps = Baker.Bake(s);
             Check(maps.Length == 3 && floors[1].lightmapIndex != floors[3].lightmapIndex, "lightmap groups without a name share with nobody");
@@ -353,7 +355,7 @@ namespace AnyBake
             Baker.AssignVolumeToMaterials(v, false); Shader.SetGlobalTexture("_Volume0", null); Shader.SetGlobalVector("_GlobalVolumeInvSize", Vector4.zero); var own = read(held);
             float worst = Enumerable.Range(0, straight.Length).Max(i => Mathf.Abs(straight[i] - turned[i])), most = straight.Max(), apart = Enumerable.Range(0, own.Length).Max(i => Mathf.Abs(own[i] - turned[i]));
             var end = v.transform.position + Quaternion.Euler(0, 30, 0) * new Vector3(3.8f, 0, 0);
-            Check(most > 0.1f && worst < most * 0.05f && apart < 0.001f, "a turned volume reads like one along the axes (off by " + worst + " at most, of " + most + ", from a material " + apart + ")");
+            Check(most > 0.01f && worst < most * 0.05f && apart < most * 0.001f, "a turned volume reads like one along the axes (off by " + worst + " at most, of " + most + ", from a material " + apart + ")");
             Check(v.Contains(end) && !v.Contains(v.transform.position + new Vector3(3.8f, 0, 0)), "only what is in a turned volume's own box is inside");
             foreach (var o in new UnityEngine.Object[] { mat, held, px }) UnityEngine.Object.DestroyImmediate(o); one.Release();
             RenderSettings.ambientMode = mode; RenderSettings.ambientLight = color;
@@ -385,14 +387,16 @@ namespace AnyBake
             if (UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline && (!LightmapSettings.lightProbes || LightmapSettings.lightProbes.count == 0)) return; // the project uses Adaptive Probe Volumes
             var byUnity = LightmapSettings.lightProbes; var placed = byUnity.positions; int cells = byUnity.cellCount; var right = read(byUnity);
             bool again = Baker.ProbesMoved(placed, wanted);
-            var moved = start(new[] { 0, 1, 2, 3, 4, 5, 6, 7 }.Select(i => new Vector3(i & 1, i >> 1 & 1, i >> 2) * 3).ToArray()); Baker.Bake(s);
+            var moved = start(new[] { 0, 1, 2, 3, 4, 5, 6, 7 }.Select(i => new Vector3(i & 1, i >> 1 & 1, i >> 2) * 3).ToArray());
+            var more = new GameObject("More").AddComponent<LightProbeGroup>(); more.probePositions = new[] { Vector3.one * 5 }; Baker.Bake(s); // Unity keeps each group's probes apart
             int bakes = 0; Action count = () => bakes++; Lightmapping.bakeCompleted += count;
-            moved.probePositions = placed; Baker.Bake(s); Lightmapping.bakeCompleted -= count;
+            moved.probePositions = placed.Take(20).ToArray(); more.probePositions = placed.Skip(20).ToArray(); Baker.Bake(s); Lightmapping.bakeCompleted -= count;
             var ours = LightmapSettings.lightProbes; int made = ours.cellCount; var light = read(ours);
             EditorSceneManager.SaveScene(EditorSceneManager.GetActiveScene()); EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single); EditorUtility.UnloadUnusedAssetsImmediate(true);
             EditorSceneManager.OpenScene("Assets/AnyBakeTest/Moved.unity"); var kept = LightmapSettings.lightProbes;
             var off = right.Zip(light, (a, b) => Mathf.Abs(a - b)).OrderBy(x => x).ToArray();
             Check(bakes == 0 && made == cells && off[990] < 0.001f && kept && kept.count == placed.Length && kept.cellCount == cells, "moved and added light probes are placed without Unity's bake, as it places them (" + bakes + " bakes, " + made + " cells of " + cells + ", off by " + off[990] + ", reopened " + (kept ? kept.cellCount : 0) + ")");
+            UnityEngine.Object.DestroyImmediate(GameObject.Find("More"));
             // Moved, then canceled: the last bake stays on show. And a copy of the scene, which uses the same lighting data, leaves it alone.
             var cube2 = GameObject.Find("Cube").GetComponent<Renderer>(); Func<string> shown = () => cube2.lightmapIndex < 0 ? "none" : AssetDatabase.GetAssetPath(LightmapSettings.lightmaps[cube2.lightmapIndex].lightmapColor) + cube2.lightmapScaleOffset;
             var was = shown(); var probes = UnityEngine.Object.FindObjectOfType<LightProbeGroup>(); probes.probePositions = flat.Concat(new[] { Vector3.up * 2, Vector3.up * 2 }).ToArray();
@@ -403,6 +407,9 @@ namespace AnyBake
             EditorSceneManager.OpenScene("Assets/AnyBakeTest/MovedCopy.unity"); UnityEngine.Object.FindObjectOfType<LightProbeGroup>().probePositions = placed; Baker.Bake(s); int copied = LightmapSettings.lightProbes.count;
             EditorSceneManager.SaveScene(EditorSceneManager.GetActiveScene()); EditorSceneManager.OpenScene("Assets/AnyBakeTest/Moved.unity");
             Check(copied == placed.Length && LightmapSettings.lightProbes.count == 31, "moving the light probes of a copied scene leaves the first one's alone (" + copied + ", " + LightmapSettings.lightProbes.count + ")");
+            var both = EditorSceneManager.OpenScene("Assets/AnyBakeTest/MovedCopy.unity", OpenSceneMode.Additive); LightProbes.Tetrahedralize(); int together = LightmapSettings.lightProbes.count;
+            EditorSceneManager.CloseScene(both, true); LightProbes.Tetrahedralize(); int alone = LightmapSettings.lightProbes.count;
+            Check(together > 31 && alone == 31, "placed light probes join those of a scene opened beside, and part from them (" + together + ", " + alone + ")");
             Check(!again, "light probes Unity shifts a little when it places them do not count as moved");
         }
 
@@ -446,7 +453,8 @@ namespace AnyBake
             try
             {
                 failed = 0;
-                if (!Baker.Hdrp) { WallFoot(); LampRings(); RoundShapes(); Joints(); Skins(); Groups(); TurnedVolume(); MovedProbes(); OwnShaders(); } // HDRP has no flat sky, and other units
+                if (!Baker.Hdrp) { WallFoot(); LampRings(); RoundShapes(); Joints(); OwnShaders(); } // HDRP has no flat sky, and other units
+                Skins(); Groups(); TurnedVolume(); MovedProbes();
                 var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                 Directory.CreateDirectory("Assets/AnyBakeTest");
 

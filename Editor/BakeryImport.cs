@@ -129,7 +129,6 @@ namespace AnyBake
 
             if (Baker.Hdrp) notes.Add("HDRP gives lights other units: check their brightness.");
             int masked = 0, clouds = 0, cookies = 0;
-            var ies = new List<string>();
             foreach (var c in Waiting())
             {
                 string type = c.GetType().Name;
@@ -171,7 +170,6 @@ namespace AnyBake
                         var file = Asset<Object>(c, "iesFile");
                         try { l.cookie = file ? IesCookie.Make(AssetDatabase.GetAssetPath(file), Number(c, "directionMode") > 0, scene.path == "" ? "Assets" : System.IO.Path.GetDirectoryName(scene.path).Replace('\\', '/')) : null; }
                         catch (InvalidOperationException e) { notes.Add(c.name + " shines evenly now. " + e.Message); }
-                        if (l.cookie) ies.Add(c.name);
                     }
                     if (l.cookie) cookies++;
                 }
@@ -229,7 +227,6 @@ namespace AnyBake
 
             if (masked > 0) notes.Add(masked + " light(s) use Bakery's Bitmask: AnyBake lets every light reach every object.");
             if (clouds > 0) notes.Add(clouds + " sun(s) lose their cloud shadow texture.");
-            if (ies.Count > 0) notes.Add(ies.Count + " light(s) keep the shape of their IES file, now a cookie: check how bright they are (" + string.Join(", ", ies.Take(3)) + (ies.Count > 3 ? "..." : "") + ").");
             if (cookies > 0 && !EditorSettings.enableCookiesInLightmapper) notes.Add(cookies + " light(s) have a cookie, and this project bakes none: turn on Project Settings > Editor > Enable baked cookies support.");
             if (Find("BakerySkyLight").Count(c => c.isActiveAndEnabled) > 1) notes.Add("Only one Sky Light is used.");
             int near = Find("BakeryLightMesh").Count(c => c.isActiveAndEnabled && c.GetComponent<MeshRenderer>() && Number(c, "cutoff", 100) < 100);

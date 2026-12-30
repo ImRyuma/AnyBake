@@ -23,7 +23,7 @@ namespace AnyBake
             var so = new SerializedObject(set);
             var sets = so.FindProperty("m_Data.m_ProbeSets"); var places = so.FindProperty("m_Data.m_Positions");
             var light = so.FindProperty("m_BakedCoefficients"); var occlusion = so.FindProperty("m_BakedLightOcclusion");
-            if (sets == null || sets.arraySize != 1 || places == null || light == null || occlusion == null) return false;
+            if (sets == null || sets.arraySize == 0 || places == null || light == null || occlusion == null) return false;
             int[] corners; Vector3[] at;
             Lightmapping.Tetrahedralize(wanted, out corners, out at); // leaves out probes in the same place
             string cells = Cells(corners, at);
@@ -32,6 +32,8 @@ namespace AnyBake
             // The light there now, so that a canceled bake does not leave them black.
             var sh = new SphericalHarmonicsL2[at.Length];
             for (int i = 0; i < at.Length; i++) LightProbes.GetInterpolatedProbe(at[i], null, out sh[i]);
+            sets.arraySize = 1; // Unity keeps a stretch of the list for each probe group, only to put scenes together: one holds them all
+            sets.GetArrayElementAtIndex(0).FindPropertyRelative("m_Offset").intValue = 0;
             sets.GetArrayElementAtIndex(0).FindPropertyRelative("m_Size").intValue = at.Length;
             // shortcut: until the bake ends, moved probes keep the shadowmask values of the ones before them, upgrade if canceled bakes matter there.
             places.arraySize = light.arraySize = occlusion.arraySize = at.Length;
