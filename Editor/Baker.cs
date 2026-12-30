@@ -899,7 +899,7 @@ namespace AnyBake
                 for (int i = 0; i < all.Length; i += 3) area += Vector3.Cross(at[all[i + 1]] - at[all[i]], at[all[i + 2]] - at[all[i]]).magnitude * 0.5f;
                 if (area <= 0) continue;
                 var r = new Receiver { owner = mr };
-                float detail = AtlasRect(mesh, luv, area, s.texelsPerUnit * LightmapScale(mr), s.atlasSize, out r.uvMin, out r.scale, out r.w, out r.h);
+                float detail = AtlasRect(mesh, luv, area, s.texelsPerUnit * LightmapScale(mr), MapSize(GroupOf(mr), s), out r.uvMin, out r.scale, out r.w, out r.h);
                 if (detail <= 0) continue;
                 receivers.Add(r); plan.Add(new Texels { renderer = mr, mesh = mesh, uvMin = r.uvMin, scale = r.scale, detail = detail, posed = mr is SkinnedMeshRenderer });
             }
@@ -909,23 +909,37 @@ namespace AnyBake
             return plan;
         }
 
+        static AnyBakeLightmapGroup GroupOf(Component c) { return c.GetComponentsInParent<AnyBakeLightmapGroup>(true).FirstOrDefault(); }
+        static int MapSize(AnyBakeLightmapGroup g, BakeSettings s) { return g && g.lightmapSize != 0 ? Mathf.Min((int)g.lightmapSize, s.atlasSize) : s.atlasSize; }
+        // Objects with the same key share lightmaps. A group without a name goes by its place in the scene, the same at every bake.
+        static string GroupKey(AnyBakeLightmapGroup g)
+        {
+            if (!g) return "";
+            if (!string.IsNullOrEmpty(g.group)) return "name " + g.group;
+            string key = "";
+            for (var t = g.transform; t; t = t.parent) key = "/" + t.GetSiblingIndex().ToString("D6") + key;
+            return "place " + g.gameObject.scene.path + key;
+        }
+
         // Gives every object its place. Returns the size of each lightmap, null when they do not fit in as many as allowed; share: of the detail asked, where the least is left.
         static int[] PackAll(List<Receiver> receivers, BakeSettings s, out float share)
         {
             share = 1;
             var sizes = new List<int>();
-            foreach (var g in receivers.GroupBy(r => s.splitByScene ? r.owner.gameObject.scene.path : "").OrderBy(g => g.Key, StringComparer.Ordinal))
+            foreach (var g in receivers.GroupBy(r => (scene: s.splitByScene ? r.owner.gameObject.scene.path : "", group: GroupKey(GroupOf(r.owner)))).OrderBy(g => g.Key.scene, StringComparer.Ordinal).ThenBy(g => g.Key.group, StringComparer.Ordinal))
             {
                 var group = g.ToList();
+                var asked = group.Select(r => GroupOf(r.owner)).Distinct().ToArray(); // several of one name: the largest size and count
+                int full = asked.Max(a => MapSize(a, s)), most = !asked[0] ? s.maxLightmaps : asked.Any(a => a.mostLightmaps == 0) ? 0 : asked.Max(a => a.mostLightmaps);
                 float part;
-                int count = PackWithin(group, s.atlasSize, sizes.Count, s.maxLightmaps, out part);
+                int count = PackWithin(group, full, sizes.Count, most, out part);
                 if (count == 0) return null;
                 share = Mathf.Min(share, part);
                 // The last lightmap is often mostly empty: take the smallest size its objects fit in (half the side, a quarter of the memory).
-                int size = s.atlasSize, last = sizes.Count + count - 1;
+                int size = full, last = sizes.Count + count - 1;
                 var tail = group.Where(r => r.atlas == last).ToList();
                 while (size > 64 && Pack(tail, size / 2, last, 1) == 1) size /= 2;
-                sizes.AddRange(Enumerable.Repeat(s.atlasSize, count - 1)); sizes.Add(size);
+                sizes.AddRange(Enumerable.Repeat(full, count - 1)); sizes.Add(size);
             }
             return sizes.ToArray();
         }
@@ -2275,7 +2289,7 @@ namespace AnyBake
                 var luv = mesh.uv2.Length == local.Length ? mesh.uv2 : uv;
                 Vector2 uvMin, scales;
                 int w, h;
-                float detail = AtlasRect(mesh, luv, area, s.texelsPerUnit * src.lmScale, A, out uvMin, out scales, out w, out h);
+                float detail = AtlasRect(mesh, luv, area, s.texelsPerUnit * src.lmScale, MapSize(GroupOf(src.owner), s), out uvMin, out scales, out w, out h);
                 if (detail <= 0) continue; // no usable lightmap UVs
                 if (detail < s.texelsPerUnit * src.lmScale * 0.99f) { shrunk++; if (detail < shrunkTo) { shrunkTo = detail; shrunkMost = src.owner; } }
                 Mesh lit;
@@ -2291,7 +2305,7 @@ namespace AnyBake
                 else rims = meshRims[mesh];
                 receivers.Add(new Receiver { owner = src.owner, texelFlags = src.texelFlags, l2w = l2w, n2w = NormalMatrix(l2w), mesh = mesh, scale = scales, uvMin = uvMin, seams = seams, rims = rims, w = w, h = h });
             }
-            if (shrunk > 0 && !probesOnly) Debug.LogWarning(string.Format("AnyBake: {0} object(s) are bigger than one lightmap and get less detail than asked (most: '{1}', {2:0.#} texels per unit). Raise Lightmap Size or split them.", shrunk, shrunkMost.name, shrunkTo), shrunkMost);
+            if (shrunk > 0 && !probesOnly) Debug.LogWarning(string.Format("AnyBake: {0} object(s) are bigger than one lightmap and get less detail than asked (most: '{1}', {2:0.#} texels per unit). Raise Lightmap Size (theirs, for those in an AnyBake Lightmap Group) or split them.", shrunk, shrunkMost.name, shrunkTo), shrunkMost);
             // A scene lit by probes only still bakes them.
             var probeSetNow = LightmapSettings.lightProbes;
             bool anyProbes = apvBaked || (s.lightProbes && probeSetNow && probeSetNow.count > 0) || voxels > 0 || All<AnyBakeVolume>().Any(v => v.isActiveAndEnabled);
@@ -2325,8 +2339,8 @@ namespace AnyBake
             receivers = receivers.OrderBy(byPlace).ToList();
             float share = 1;
             var sizes = partial ? new int[0] : PackAll(receivers, s, out share);
-            if (sizes == null) throw new InvalidOperationException("The scene does not fit in " + s.maxLightmaps + " lightmap(s) of " + A + "px, at any detail: raise Most Lightmaps or Lightmap Size.");
-            if (share < 1 && !probesOnly) Debug.Log(string.Format("AnyBake: to fit in {0} lightmap(s), objects get {1:0.#} texels per unit instead of {2:0.#}.", s.maxLightmaps, s.texelsPerUnit * share, s.texelsPerUnit));
+            if (sizes == null) throw new InvalidOperationException("The objects do not fit in the lightmaps allowed, at any detail: raise Most Lightmaps or Lightmap Size, in the window or on the AnyBake Lightmap Group.");
+            if (share < 1 && !probesOnly) Debug.Log(string.Format("AnyBake: to fit in the lightmaps allowed, objects get down to {0:0.#} texels per unit instead of {1:0.#}.", s.texelsPerUnit * share, s.texelsPerUnit));
             if (partial)
             {
                 // In the place and at the size they already have.
@@ -3459,7 +3473,7 @@ namespace AnyBake
             RenderReflectionProbes(reflection, outDir);
 
             if (BakesOnLoad) Debug.LogWarning("AnyBake: Unity is set to bake this scene when it opens and will drop these lightmaps. Turn it off in the AnyBake window, or set Lightmapping.bakeOnSceneLoad to Never.");
-            string sizeText = sizes.Length > 0 && sizes[atlasCount - 1] < A ? A + "px (the last one " + sizes[atlasCount - 1] + "px)" : A + "px";
+            string sizeText = sizes.Take(sizes.Length - 1).Any(x => x < A) ? A + "px or less" : sizes.Length > 0 && sizes[atlasCount - 1] < A ? A + "px (the last one " + sizes[atlasCount - 1] + "px)" : A + "px";
             LastSummary = string.Format("{0} lightmap(s) of {1}, {2} light probes in {3:0.0}s ({4}, denoiser: {5})",
                 atlasCount, sizeText, probeCount + voxels, clock.Elapsed.TotalSeconds, LastBackend, LastDenoiser);
             Debug.Log(string.Format("AnyBake: {0} triangles ({11} alpha cutout), {1} renderers, {2} lightmap(s) of {3}, {10} light probes ({12} inside geometry, filled from neighbours), {4} samples, {5} bounces in {6:0.00}s on {7} ({8}, denoiser: {9})",

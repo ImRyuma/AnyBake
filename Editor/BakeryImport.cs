@@ -233,8 +233,19 @@ namespace AnyBake
             if (Find("BakerySkyLight").Count(c => c.isActiveAndEnabled) > 1) notes.Add("Only one Sky Light is used.");
             int near = Find("BakeryLightMesh").Count(c => c.isActiveAndEnabled && c.GetComponent<MeshRenderer>() && Number(c, "cutoff", 100) < 100);
             if (near > 0) notes.Add(near + " glowing mesh(es) stop at Bakery's Cutoff: AnyBake lets their light go on, fading.");
-            int groups = Find("BakeryLightmapGroupSelector").Count();
-            if (groups > 0) notes.Add(groups + " object(s) are in a Bakery Lightmap Group: AnyBake packs them with the others.");
+            int bigger = 0, unpacked = 0;
+            foreach (var c in Find("BakeryLightmapGroupSelector").ToArray())
+            {
+                var reference = Get(c, "lmgroupAsset"); var asset = reference == null ? null : reference.objectReferenceValue;
+                if (!asset || c.GetComponent<AnyBakeLightmapGroup>()) continue;
+                int side = Mathf.ClosestPowerOfTwo(Mathf.Clamp((int)Number(asset, "resolution", 512), 64, 4096));
+                if (side > s.atlasSize) bigger++;
+                if ((int)Number(asset, "mode", 1) != 1) unpacked++;
+                var g = Undo.AddComponent<AnyBakeLightmapGroup>(c.gameObject);
+                g.group = asset.name; g.lightmapSize = (AnyBakeLightmapGroup.Size)side; g.mostLightmaps = 1; // a group of Bakery's is one lightmap
+            }
+            if (bigger > 0) notes.Add(bigger + " Lightmap Group(s) ask for more than Lightmap Size (" + s.atlasSize + "px), which is the most they get: raise it to keep their detail.");
+            if (unpacked > 0) notes.Add(unpacked + " Lightmap Group(s) use Original UV or Vertex: AnyBake packs their objects into one lightmap instead.");
             int plain = Baker.All<Light>().Count(l => l.isActiveAndEnabled && Baker.ModeOf(l) != LightmapBakeType.Realtime && !LightTypes.Any(t => l.GetComponent(t)));
             if (plain > 0) notes.Add(plain + " Baked or Mixed light(s) have no Bakery component: Bakery left them out, AnyBake bakes them. Set those you do not want to Realtime.");
             // Kept in the scene until the bake: closed before, it would come back with other settings and Unity's sky.

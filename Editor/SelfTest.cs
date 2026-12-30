@@ -288,6 +288,37 @@ namespace AnyBake
             RenderSettings.ambientMode = mode; RenderSettings.ambientLight = color;
         }
 
+        // Four floors, two of them in groups of one name: these share a lightmap of the size asked, alone, and are lit as the others.
+        internal static void Groups()
+        {
+            Directory.CreateDirectory("Assets/AnyBakeTest");
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var mode = RenderSettings.ambientMode; var color = RenderSettings.ambientLight; RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat; RenderSettings.ambientLight = Color.white * 0.5f;
+            var floors = Enumerable.Range(0, 4).Select(i =>
+            {
+                var room = new GameObject("Room"); var g = GameObject.CreatePrimitive(PrimitiveType.Quad); g.transform.SetParent(room.transform, false);
+                room.transform.position = new Vector3(i * 9, 0, 0); g.transform.eulerAngles = new Vector3(90, 0, 0); g.transform.localScale = Vector3.one * 4;
+                GameObjectUtility.SetStaticEditorFlags(g, StaticEditorFlags.ContributeGI); return g.GetComponent<MeshRenderer>();
+            }).ToArray();
+            EditorSceneManager.SaveScene(scene, "Assets/AnyBakeTest/Groups.unity");
+            var s = new BakeSettings { texelsPerUnit = 16, atlasSize = 256, samples = 16, bounces = 1, denoise = false, lightProbes = false };
+            Baker.Bake(s);
+            bool together = floors.All(r => r.lightmapIndex == floors[0].lightmapIndex);
+            foreach (int i in new[] { 1, 3 }) { var g = floors[i].transform.parent.gameObject.AddComponent<AnyBakeLightmapGroup>(); g.group = "Upstairs"; g.lightmapSize = AnyBakeLightmapGroup.Size._64; g.mostLightmaps = 1; }
+            var maps = Baker.Bake(s);
+            bool apart = floors[0].lightmapIndex == floors[2].lightmapIndex && floors[1].lightmapIndex == floors[3].lightmapIndex && floors[0].lightmapIndex != floors[1].lightmapIndex && maps.Length == 2;
+            var light = floors.Select(r => { var o = r.lightmapScaleOffset; return maps[r.lightmapIndex].GetPixelBilinear(0.5f * o.x + o.z, 0.5f * o.y + o.w).r; }).ToArray();
+            int size = maps[floors[1].lightmapIndex].width;
+            int count; float share; Baker.Plan(s, out count, out share);
+            Check(together && apart && size == 64 && light.Max() - light.Min() < 0.02f && light[0] > 0.1f && count == 2 && share < 0.6f, "a lightmap group gets lightmaps of its own, of its size (" + together + ", " + apart + ", " + size + "px, light " + string.Join(" ", light) + ", planned " + count + ", detail " + share + ")");
+            foreach (int i in new[] { 1, 3 }) floors[i].GetComponentInParent<AnyBakeLightmapGroup>().group = "";
+            maps = Baker.Bake(s);
+            Check(maps.Length == 3 && floors[1].lightmapIndex != floors[3].lightmapIndex, "lightmap groups without a name share with nobody");
+            var ran = floors[1].lightmapScaleOffset; Baker.BakeSelected(s, new[] { floors[1].gameObject });
+            Check(floors[1].lightmapScaleOffset == ran && maps.Length == 3, "an object of a group bakes again in its place");
+            RenderSettings.ambientMode = mode; RenderSettings.ambientLight = color;
+        }
+
         // Two pieces of floor side by side, one turned: along the edge they share, the lightmap and the direction map must read the same through both.
         internal static void Joints()
         {
@@ -328,7 +359,7 @@ namespace AnyBake
             try
             {
                 failed = 0;
-                if (!Baker.Hdrp) { WallFoot(); LampRings(); RoundShapes(); Joints(); Skins(); OwnShaders(); } // HDRP has no flat sky, and other units
+                if (!Baker.Hdrp) { WallFoot(); LampRings(); RoundShapes(); Joints(); Skins(); Groups(); OwnShaders(); } // HDRP has no flat sky, and other units
                 var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                 Directory.CreateDirectory("Assets/AnyBakeTest");
 
