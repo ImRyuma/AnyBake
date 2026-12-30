@@ -22,6 +22,8 @@
 - **Show Texels In Scene View**: before a bake, the lightmap texels each object would get, and about how many lightmaps to expect.
 - Scenes switched from Bakery keep the color of its *Light Filters*.
 - **Fixed**: the progress bar went back, and the time left jumped up, when a lightmap's noisy parts got their extra samples.
+- **Bake says when it will take long** (10 minutes or more, very roughly), with the settings that make it so, and offers lighter ones: those taken over from Bakery can be
+  heavy. *Simple* now shows the numbers behind *Quality* and *Lightmap Detail*, and the progress bar those of the bake.
 
 ## 0.7.0-beta.1 - 2026-12-29
 

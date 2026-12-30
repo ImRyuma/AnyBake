@@ -886,7 +886,7 @@ namespace AnyBake
 
         // What a bake with these settings would give each object, without baking: for the texel view.
         // shortcut: terrains are left out of the count, upgrade if their share of the lightmaps matters.
-        internal class Texels { public Renderer renderer; public Mesh mesh; public Vector2 uvMin, scale; public float detail; public bool posed, cut; } // posed: the mesh was made for this list. cut: too big for one lightmap
+        internal class Texels { public Renderer renderer; public Mesh mesh; public Vector2 uvMin, scale; public float detail; public double count; public bool posed, cut; } // posed: the mesh was made for this list. cut: too big for one lightmap
         internal static List<Texels> Plan(BakeSettings s, out int lightmaps, out float share)
         {
             var plan = new List<Texels>();
@@ -908,9 +908,15 @@ namespace AnyBake
             }
             var sizes = PackAll(receivers.OrderByDescending(r => Mathf.Max(r.w, r.h)).ThenByDescending(r => Mathf.Min(r.w, r.h)).ToList(), s, out share);
             lightmaps = sizes == null ? 0 : sizes.Length;
-            for (int i = 0; i < plan.Count; i++) { plan[i].detail *= receivers[i].scale.x / plan[i].scale.x; plan[i].scale = receivers[i].scale; }
+            for (int i = 0; i < plan.Count; i++) { plan[i].detail *= receivers[i].scale.x / plan[i].scale.x; plan[i].scale = receivers[i].scale; plan[i].count = (double)receivers[i].w * receivers[i].h; }
             return plan;
         }
+
+        // About how long a bake takes on a card such as an RTX 4060 Ti, to warn before a long one. Measured on two VRChat worlds of 53 and 107 lights (software
+        // ray tracing) and the stress test (hardware): 0.17 to 0.23 and 0.35 billion texels x samples x path steps per second.
+        // shortcut: other cards, and the number of lights, are not counted, upgrade by timing this computer's own bakes.
+        internal static double Minutes(double texels, BakeSettings s, bool hardware) { return texels * s.samples * (s.bounces + 1) / (hardware ? 0.35e9 : 0.2e9) / 60; }
+        internal static string Describe(BakeSettings s) { return string.Format("{0} samples, {1} bounces, {2:0.#} texels per meter, lightmaps up to {3}px", s.samples, s.bounces, s.texelsPerUnit, s.atlasSize); }
 
         static AnyBakeLightmapGroup GroupOf(Component c) { return c.GetComponentsInParent<AnyBakeLightmapGroup>(true).FirstOrDefault(); }
         static int MapSize(AnyBakeLightmapGroup g, BakeSettings s) { return g && g.lightmapSize != 0 ? Mathf.Min((int)g.lightmapSize, s.atlasSize) : s.atlasSize; }
@@ -2830,13 +2836,14 @@ namespace AnyBake
                 var traceClock = System.Diagnostics.Stopwatch.StartNew();
                 string loggedLabel = null;
                 float shown = 0;
+                string title = "AnyBake: " + Describe(s); // the window behind still shows what was set before a switch from Bakery
                 Action<float> report = f =>
                 {
                     float p = Mathf.Clamp01((unitsDone + f) / units);
                     WentBack = Mathf.Max(WentBack, shown - p); shown = p;
                     double spent = traceClock.Elapsed.TotalSeconds, left = p > 0.02f ? spent / p - spent : -1;
                     string eta = left < 0 ? "" : left < 60 ? string.Format("  ·  about {0:0} s left", left) : string.Format("  ·  about {0:0} min {1:00} s left", Math.Floor(left / 60), left % 60);
-                    if (EditorUtility.DisplayCancelableProgressBar("AnyBake", label + eta, p)) throw new OperationCanceledException("AnyBake: bake canceled.");
+                    if (EditorUtility.DisplayCancelableProgressBar(title, label + eta, p)) throw new OperationCanceledException("AnyBake: bake canceled.");
                     if (CancelNow && atlasCount > 0) throw new OperationCanceledException("AnyBake: bake canceled.");
                     if (label == loggedLabel) return;
                     loggedLabel = label;

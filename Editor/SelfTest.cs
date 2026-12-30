@@ -1660,6 +1660,13 @@ namespace AnyBake
                 Baker.Clear();
                 Check(Baker.All<AnyBakeStorage>().Length == 0 && floorR.lightmapIndex == -1 && LightmapSettings.lightmaps.Length == 0
                     && !light.bakingOutput.isBaked && !AssetDatabase.IsValidFolder(Baker.OutputFolder(scene)), "Clear removes the baked lighting");
+                // The warning before a long bake: a real one of 5 lightmaps took 38 min, and what it offers instead is never heavier.
+                {
+                    var heavy = new BakeSettings { samples = 900, bounces = 6, texelsPerUnit = 30, atlasSize = 4096 }; var eased = BakeWindow.Lighter(heavy); var low = BakeWindow.Lighter(new BakeSettings { samples = 64, bounces = 2, texelsPerUnit = 5, atlasSize = 1024 });
+                    double minutes = Baker.Minutes(5 * 4096.0 * 4096 * 0.72, heavy, false); int maps; float part; var one = Baker.Plan(new BakeSettings { texelsPerUnit = 4, atlasSize = 256 }, out maps, out part).Sum(t => t.count);
+                    Check(minutes > 25 && minutes < 50 && eased.samples == 256 && eased.bounces == 3 && eased.texelsPerUnit == 20 && eased.atlasSize == 2048 && low.samples == 64 && low.texelsPerUnit == 5 && low.atlasSize == 1024 && one > 0 && one <= maps * 65536.0,
+                        "a long bake is told, with lighter settings (" + minutes + " min, " + one + " texels in " + maps + " lightmaps)");
+                }
                 // Switched from Bakery, a scene keeps its settings before its first bake, and they are not another scene's.
                 {
                     BakeryImport.Switch(new BakeSettings { samples = 77 }, new System.Collections.Generic.List<string>());

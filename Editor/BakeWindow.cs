@@ -235,6 +235,39 @@ namespace AnyBake
             return answer != 1;
         }
 
+        // Standard quality and High detail, or what is set where that is less.
+        internal static BakeSettings Lighter(BakeSettings s)
+        {
+            var l = JsonUtility.FromJson<BakeSettings>(JsonUtility.ToJson(s));
+            l.samples = Mathf.Min(s.samples, PresetSamples[1]); l.bounces = Mathf.Min(s.bounces, PresetBounces[1]);
+            l.texelsPerUnit = Mathf.Min(s.texelsPerUnit, PresetTexels[2]); l.atlasSize = Mathf.Min(s.atlasSize, PresetSizes[2]);
+            return l;
+        }
+
+        // A bake of 10 minutes or more: say so, with the settings that make it long. Those of a scene switched from Bakery are Bakery's, often heavy.
+        bool LongAnswered()
+        {
+            bool hardware = settings.hardwareRT && SystemCheck.HardwareRT;
+            int count;
+            double texels = Count(settings, out count), minutes = Baker.Minutes(texels, settings, hardware);
+            if (minutes < 10) return true;
+            string text = string.Format("This bake is long: very roughly {0:0} min on an RTX 4060 Ti.\n\nAbout {1} lightmap(s). {2}, {3} ray tracing.", minutes, count, Baker.Describe(settings), hardware ? "hardware" : "software");
+            if (noUv != null && noUv.Count + noUvOther > 0) text += "\n\nSome models have no lightmap UVs and may take far more room than they need: Generate Lightmap UVs first.";
+            var light = Lighter(settings);
+            if (JsonUtility.ToJson(light) == JsonUtility.ToJson(settings)) return EditorUtility.DisplayDialog("AnyBake", text, "Bake", "Cancel");
+            text += string.Format("\n\nLighter: {0}. Very roughly {1:0} min.", Baker.Describe(light), Math.Max(1, Baker.Minutes(Count(light, out count), light, hardware)));
+            int answer = EditorUtility.DisplayDialogComplex("AnyBake", text, "Bake", "Cancel", "Bake Lighter");
+            if (answer == 2) settings = light;
+            return answer != 1;
+        }
+        static double Count(BakeSettings s, out int lightmaps)
+        {
+            float share;
+            var plan = Baker.Plan(s, out lightmaps, out share);
+            foreach (var t in plan) if (t.posed && t.mesh) DestroyImmediate(t.mesh);
+            return plan.Sum(t => t.count);
+        }
+
         void QualityGUI()
         {
             int q = Array.FindIndex(PresetSamples, n => n == settings.samples);
@@ -256,7 +289,7 @@ namespace AnyBake
                 settings.atlasSize = PresetSizes[picked];
                 while (settings.atlasSize > 1024 && SystemCheck.MemoryProblem(settings) != null) settings.atlasSize /= 2;
             }
-            if (d == 4 || Array.FindIndex(PresetSamples, n => n == settings.samples) < 0) GUILayout.Label("Custom: set in Advanced mode.", sub);
+            GUILayout.Label(Baker.Describe(settings) + (d == 4 || Array.FindIndex(PresetSamples, n => n == settings.samples) < 0 ? ". Custom: set in Advanced mode." : ""), sub);
         }
 
         void AdvancedGUI()
@@ -361,7 +394,7 @@ namespace AnyBake
                 using (new EditorGUILayout.HorizontalScope())
                 {
                     using (new EditorGUI.DisabledScope(!canBake))
-                    if (GUILayout.Button("Bake", bakeButton, GUILayout.Height(32)) && BakeryAnswered() && ReplaceShared())
+                    if (GUILayout.Button("Bake", bakeButton, GUILayout.Height(32)) && BakeryAnswered() && LongAnswered() && ReplaceShared())
                         RunBake(() => Baker.Bake(settings, false));
                     using (new EditorGUI.DisabledScope(!hasStorage || !idle))
                     if (GUILayout.Button(new GUIContent("Clear", "Removes AnyBake's lightmaps from this scene. The lightmap folder goes to the system trash, unless other scenes use it."), GUILayout.Height(32), GUILayout.Width(70))
