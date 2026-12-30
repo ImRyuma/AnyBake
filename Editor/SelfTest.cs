@@ -1888,6 +1888,7 @@ namespace AnyBake
                     EditorSceneManager.SaveOpenScenes();
                     Check(Baker.BakeScenes(new[] { "Assets/AnyBakeTest/UnityThenAnyBake.unity" }) && Baker.Stores().Length == 1 && !EditorSceneManager.GetActiveScene().isDirty, "scenes bake one after the other from a script and are saved");
                 }
+                Check(Baker.WentBack < 0.0001f, "the progress bar never goes back (" + Baker.WentBack + ")");
                 if (failed > 0) throw new Exception(failed + " checks failed");
             }
             catch (Exception e)

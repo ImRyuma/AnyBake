@@ -21,6 +21,7 @@
 - **IES files**: right-click one, *Create > AnyBake > Light Cookie From IES File*, and set the cookie on a point light. Switching from Bakery does it for its IES lights.
 - **Show Texels In Scene View**: before a bake, the lightmap texels each object would get, and about how many lightmaps to expect.
 - Scenes switched from Bakery keep the color of its *Light Filters*.
+- **Fixed**: the progress bar went back, and the time left jumped up, when a lightmap's noisy parts got their extra samples.
 
 ## 0.7.0-beta.1 - 2026-12-29
 

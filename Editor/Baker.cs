@@ -1313,6 +1313,7 @@ namespace AnyBake
         // Where the last bake was when the editor closed or crashed in the middle of it, null when it ended.
         internal static string Unfinished { get { return File.Exists(RunningFile) ? File.ReadAllText(RunningFile) : null; } }
         internal static bool CancelNow; // the self-test's Cancel button
+        internal static float WentBack; // the most the progress bar went back, for the self-test
 
         const string KeptFiles = "Temp/AnyBakeUnityBake";
         static string keptBake; // the folder of the Unity bake kept in KeptFiles
@@ -2828,9 +2829,11 @@ namespace AnyBake
                 double slowest = 0; // GPU pass so far, in ms
                 var traceClock = System.Diagnostics.Stopwatch.StartNew();
                 string loggedLabel = null;
+                float shown = 0;
                 Action<float> report = f =>
                 {
                     float p = Mathf.Clamp01((unitsDone + f) / units);
+                    WentBack = Mathf.Max(WentBack, shown - p); shown = p;
                     double spent = traceClock.Elapsed.TotalSeconds, left = p > 0.02f ? spent / p - spent : -1;
                     string eta = left < 0 ? "" : left < 60 ? string.Format("  ·  about {0:0} s left", left) : string.Format("  ·  about {0:0} min {1:00} s left", Math.Floor(left / 60), left % 60);
                     if (EditorUtility.DisplayCancelableProgressBar("AnyBake", label + eta, p)) throw new OperationCanceledException("AnyBake: bake canceled.");
@@ -2920,9 +2923,11 @@ namespace AnyBake
 
                     // 6. Path trace.
                     setTex("_Pos", pos); setTex("_Nrm", nrm); setTex("_Accum", accum); setTex("_Direct", direct); setTex("_DirAcc", dirAcc); setTex("_Mask", mask); setTex("_Occ", occ); setTex("_Axes", axes); setTex("_Tan", tan);
-                    trace(accum, s.samples, done => groups * groups / 4, report);
+                    bool more = s.samples >= 16 && s.samples % 4 == 0; // direct light is weighted for whole groups of 4
+                    float even = more ? 0.65f : 1; // of the lightmap's time, before its noisy parts: 254 of the stress test's 398 s
+                    trace(accum, s.samples, done => groups * groups / 4, f => report(f * even));
                     // Light that comes through a door left ajar is found by one ray in a hundred: what is still noisy gets more samples.
-                    if (s.samples >= 16 && s.samples % 4 == 0) // direct light is weighted for whole groups of 4
+                    if (more)
                     {
                         RenderTexture.active = accum;
                         readback.ReadPixels(new Rect(0, 0, A, A), 0, 0);
@@ -2932,7 +2937,10 @@ namespace AnyBake
                         {
                             label += ", noisy parts";
                             quotaBuf.SetData(quota); setInt("_QuotaWidth", (A + QuotaBlock - 1) / QuotaBlock);
-                            trace(accum, most - s.samples, done => quota.Count(q => q > s.samples + done), report);
+                            // Few blocks need the last of these samples: progress goes by the work done, not by the samples.
+                            Func<float, double> work = f => quota.Sum(q => Math.Min(Math.Max(0, q - (double)s.samples), f * (most - s.samples)));
+                            double all = work(1);
+                            trace(accum, most - s.samples, done => quota.Count(q => q > s.samples + done), f => report(even + (1 - even) * (float)(work(f) / all)));
                             setInt("_QuotaWidth", 0);
                             int level = cs.FindKernel("Level");
                             cs.SetTexture(level, "_Accum", accum); cs.SetTexture(level, "_Direct", direct); cs.SetTexture(level, "_DirAcc", dirAcc); cs.SetTexture(level, "_Mask", mask); cs.SetTexture(level, "_Occ", occ); cs.SetTexture(level, "_Axes", axes);
