@@ -143,6 +143,11 @@ namespace AnyBake
             var moved = new Material(plain) { globalIlluminationFlags = MaterialGlobalIlluminationFlags.BakedEmissive }; moved.SetColor("_EmissionColor", Color.red); moved.SetFloat("_SpecularHighlights", 0); moved.EnableKeyword("_SPECULARHIGHLIGHTS_OFF");
             new LitShaderGUI().AssignNewShaderToMaterial(moved, plain.shader, own.shader);
             Check(moved.shader == own.shader && !moved.IsKeywordEnabled("_EMISSION") && moved.IsKeywordEnabled("_SPECULARHIGHLIGHTS_OFF"), "a material that takes AnyBake's shader keeps its glow and highlights off");
+            // All of a scene's at once: only files of the project, and back with one undo.
+            var file = new Material(plain); AssetDatabase.CreateAsset(file, "Assets/AnyBakeTest/Taken.mat"); r.sharedMaterials = new[] { file, plain };
+            var could = LitShaderGUI.CouldTake(); LitShaderGUI.Take(could); bool took = file.shader == own.shader && plain.shader != own.shader; Undo.PerformUndo();
+            Check(could.Length == 1 && took && file.shader == plain.shader, "a scene's materials take AnyBake's shader at once, and give it back");
+            r.sharedMaterials = new[] { own }; AssetDatabase.DeleteAsset("Assets/AnyBakeTest/Taken.mat");
             // Baked highlight: a glossy black floor, seen from where the sun mirrors and from elsewhere.
             own.SetTexture("_BumpMap", null); own.SetColor(urp ? "_BaseColor" : "_Color", Color.black); own.SetFloat(urp ? "_Smoothness" : "_Glossiness", 0.8f);
             foreach (int format in new[] { 2, 3 })

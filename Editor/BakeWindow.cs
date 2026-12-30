@@ -277,6 +277,14 @@ namespace AnyBake
                 "SH and RNM show right only on materials set to them, and a script binds them: not for VRChat worlds."),
                 settings.Format, DirectionalNames);
             settings.Format = dir;
+            if (dir != 0 && !Baker.Hdrp && GUILayout.Button(new GUIContent("Use AnyBake's Shaders", "Switches this scene's materials from Unity's lit shader to AnyBake's, which adds highlights from baked light and shows every Directional format. Colors, textures and settings stay."), EditorStyles.miniButton, GUILayout.Width(160)))
+            {
+                var could = LitShaderGUI.CouldTake();
+                if (could.Length == 0) EditorUtility.DisplayDialog("AnyBake", "No material of this scene's lightmapped objects uses Unity's lit shader from a file of the project.", "OK");
+                else if (EditorUtility.DisplayDialog("AnyBake", "Switch " + could.Length + " material(s) to AnyBake's shader? They keep their colors, textures and settings, and change in every scene that uses them. Edit > Undo takes it back. Bake afterwards.", "Switch", "Cancel"))
+                    LitShaderGUI.Take(could);
+                GUIUtility.ExitGUI();
+            }
             settings.lightProbes = EditorGUILayout.Toggle(new GUIContent("Light Probes", "Also bakes the scene's light probes, which light moving and non-lightmapped objects."), settings.lightProbes);
             settings.denoise = EditorGUILayout.Toggle(new GUIContent("Denoise", "Edge-aware filter on bounced light. Direct light is never blurred."), settings.denoise);
             settings.fixSeams = EditorGUILayout.Toggle(new GUIContent("Fix Seams", "Matches lightmap texels on both sides of UV seams, so smooth surfaces show no line there."), settings.fixSeams);

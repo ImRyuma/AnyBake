@@ -97,7 +97,7 @@ Once a scene is baked (Advanced and Expert modes):
 ## AnyBake's shaders
 
 **AnyBake/Standard** (built-in pipeline, VRChat worlds) and **AnyBake/URP Lit** (URP 12 or newer) are Unity's own lit shaders, with what those leave out of baked light. Pick one in a
-material's shader menu: its colors, textures and settings stay. They are optional: AnyBake bakes for any shader. They add, under *Baked Light*:
+material's shader menu, or press **Use AnyBake's Shaders** in the window (Advanced mode, with *Directional* on) for all of a scene's: colors, textures and settings stay. They are optional: AnyBake bakes for any shader. They add, under *Baked Light*:
 
 | | At first | |
 |---|---|---|

@@ -523,7 +523,8 @@ namespace AnyBake
                 apply(x, mdir);
                 double rr = 0;
                 for (int v = 0; v < nv; v++) { res[v] = Keep * x0[v] - mdir[v]; dir[v] = res[v]; rr += res[v] * res[v]; }
-                for (int iter = 0; iter < 100 && rr > 1e-12; iter++)
+                double enough = Math.Max(1e-12, rr * 1e-6); // what is left of the steps: a thousandth, too little to see
+                for (int iter = 0; iter < 100 && rr > enough; iter++)
                 {
                     apply(dir, mdir);
                     double dm = 0; for (int v = 0; v < nv; v++) dm += dir[v] * mdir[v];
