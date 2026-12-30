@@ -116,6 +116,7 @@ namespace AnyBake
                 s.samples = Mathf.Clamp(n * n, 64, 1024); // Bakery's number is the side of a square of rays
                 s.atlasSize = Mathf.ClosestPowerOfTwo(Mathf.Clamp((int)Number(storage, "renderSettingsMaxAutoResolution", 4096), 256, 4096));
                 int dir = (int)Number(storage, "renderSettingsRenderDirMode"); // 2 dominant direction, 3 RNM, 4 SH, 6 MonoSH
+                s.splitByScene = Number(storage, "renderSettingsSplitByScene") > 0;
                 s.denoise = Number(storage, "renderSettingsDenoise", 1) > 0; s.fixSeams = Number(storage, "renderSettingsFixSeams", 1) > 0;
                 s.indirectIntensity = Number(storage, "renderSettingsHackIndirectBoost", 1);
                 s.ambientOcclusion = Number(storage, "renderSettingsHackAOIntensity") > 0;

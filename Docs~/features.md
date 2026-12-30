@@ -172,7 +172,7 @@ Each one is marked with a `shortcut:` comment in the code.
 - One atlas rectangle per renderer (the bounding box of its lightmap UVs, packed tightly but never rotated), no per-chart repacking.
 - Directional lightmaps fall back to plain lighting on texels where differently oriented faces touch (small objects).
 - Scenes baked separately can be loaded additively. Baking several open scenes at once gives them shared lightmaps, in
-  the active scene's folder, and one AnyBake Storage each.
+  the active scene's folder, and one AnyBake Storage each. *Lightmaps Per Scene* gives each its own instead.
 
 **Probes and volumes**
 

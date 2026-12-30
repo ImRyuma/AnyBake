@@ -1446,6 +1446,36 @@ namespace AnyBake
                     GameObjectUtility.SetStaticEditorFlags(patch, StaticEditorFlags.ContributeGI);
                     EditorSceneManager.SaveScene(second, "Assets/AnyBakeTest/Second.unity");
                     EditorSceneManager.SetActiveScene(scene);
+                    // First with lightmaps of their own: none in common, and an object of the second scene can be baked again alone, in the right file.
+                    foreach (int format in new[] { 2, 3 })
+                    {
+                        var each = new BakeSettings { texelsPerUnit = 4, atlasSize = 256, samples = 1, bounces = 0, splitByScene = true, lightProbes = false }; each.Format = format;
+                        int planned; float all; Baker.Plan(each, out planned, out all); Baker.Bake(each);
+                        AnyBakeStorage here = Baker.Stores().First(x => x.gameObject.scene == scene), there = Baker.Stores().First(x => x.gameObject.scene == second);
+                        var patchR = patch.GetComponent<MeshRenderer>();
+                        Func<Texture2D> shown = () => LightmapSettings.lightmaps[patchR.lightmapIndex].lightmapColor;
+                        bool own = there.lightmaps.Length == 1 && here.lightmaps.Length > 0 && !here.lightmaps.Contains(there.lightmaps[0]) && shown() == there.lightmaps[0] && here.lightmaps.Contains(LightmapSettings.lightmaps[floorR.lightmapIndex].lightmapColor)
+                            && planned == here.lightmaps.Length + 1 && (format == 2 ? there.directions.Length == 1 && LightmapSettings.lightmaps[patchR.lightmapIndex].lightmapDir == there.directions[0] : there.harmonics.Length == 3);
+                        string file = AssetDatabase.GetAssetPath(there.lightmaps[0]), floorFile = AssetDatabase.GetAssetPath(here.lightmaps[0]);
+                        byte[] was = File.ReadAllBytes(file), floorWas = File.ReadAllBytes(floorFile); light.intensity *= 0.5f;
+                        Baker.BakeSelected(each, new[] { patch }); light.intensity *= 2;
+                        bool again = !was.SequenceEqual(File.ReadAllBytes(file)) && floorWas.SequenceEqual(File.ReadAllBytes(floorFile)) && shown() == there.lightmaps[0];
+                        Check(own && again, "each open scene can have lightmaps of its own, format " + format + " (" + here.lightmaps.Length + " and " + there.lightmaps.Length + ", " + own + ", " + again + ")");
+                    }
+                    {
+                        // The active scene was baked again without the second one, which still holds the old list.
+                        var plain = new BakeSettings { texelsPerUnit = 4, atlasSize = 256, samples = 1, bounces = 0, lightProbes = false };
+                        Baker.Bake(plain);
+                        var old = Baker.Stores().First(x => x.gameObject.scene == second); var list = old.lightmaps;
+                        foreach (var stale in new[] { list.Concat(new Texture2D[] { null }), list.Concat(list) })
+                        {
+                            old.lightmaps = stale.ToArray();
+                            string mineError = null, oldError = null;
+                            try { Baker.BakeSelected(plain, new[] { floorR.gameObject }); } catch (Exception e) { mineError = e.Message; }
+                            try { Baker.BakeSelected(plain, new[] { patch }); } catch (InvalidOperationException e) { oldError = e.Message; }
+                            Check(mineError == null && oldError != null, "a scene left from an earlier bake neither stops nor joins a bake of selected objects (" + mineError + " / " + oldError + ")");
+                        }
+                    }
                     Baker.Bake(new BakeSettings { texelsPerUnit = 4, atlasSize = 256, samples = 1, bounces = 0 });
                     var kept = Baker.All<AnyBakeStorage>();
                     EditorSceneManager.SaveScene(second);

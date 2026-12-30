@@ -52,6 +52,7 @@ The window has three modes, picked at the top. **Simple** shows the first two se
 | Texels Per Unit | 20 | Lightmap texels per meter. |
 | Lightmap Size | 1024 | Size of each lightmap. An object fits in one lightmap: a large floor needs a large one to be sharp. |
 | Most Lightmaps | 0 | A limit on their number, for a fixed memory and download size (Quest, mobile): every object loses detail, by the same share, until all fit. 0: no limit. |
+| Lightmaps Per Scene | Off | Shown with several scenes open. They still light each other, but each gets its own lightmaps: a game that loads one scene does not load the others'. *Most Lightmaps* then counts for each. Lines between objects of two scenes are not smoothed. The files stay in one folder: bake these scenes together each time. |
 | Compression | Normal Quality | *None* keeps full quality but takes far more memory. |
 | Directional | Off | Shows normal maps in baked light, see [the formats](features.md#lightmaps). *Dominant Direction* works with any shader. |
 | Light Probes | On | Also bakes the light probes, which light what moves. |

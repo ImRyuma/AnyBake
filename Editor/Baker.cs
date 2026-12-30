@@ -18,6 +18,7 @@ namespace AnyBake
         public float texelsPerUnit = 20;
         public int atlasSize = 1024;
         public int maxLightmaps = 0;   // 0: as many as it takes; else every object loses detail until they fit in this many
+        public bool splitByScene = false; // several scenes open: each gets lightmaps of its own (and maxLightmaps counts for each), so that loading one does not load the others'
         public int samples = 256;
         public int bounces = 3;
         public bool directional = false; // also bake the dominant light direction, so normal maps show in baked light (one more texture per lightmap)
@@ -878,21 +879,43 @@ namespace AnyBake
                 float area = 0;
                 for (int i = 0; i < all.Length; i += 3) area += Vector3.Cross(at[all[i + 1]] - at[all[i]], at[all[i + 2]] - at[all[i]]).magnitude * 0.5f;
                 if (area <= 0) continue;
-                var r = new Receiver();
+                var r = new Receiver { owner = mr };
                 float detail = AtlasRect(mesh, luv, area, s.texelsPerUnit * mr.scaleInLightmap, s.atlasSize, out r.uvMin, out r.scale, out r.w, out r.h);
                 if (detail <= 0) continue;
                 receivers.Add(r); plan.Add(new Texels { renderer = mr, mesh = mesh, uvMin = r.uvMin, scale = r.scale, detail = detail });
             }
-            lightmaps = PackWithin(receivers.OrderByDescending(r => Mathf.Max(r.w, r.h)).ThenByDescending(r => Mathf.Min(r.w, r.h)).ToList(), s.atlasSize, s.maxLightmaps, out share);
-            for (int i = 0; i < plan.Count; i++) { plan[i].scale = receivers[i].scale; plan[i].detail *= share; }
+            var sizes = PackAll(receivers.OrderByDescending(r => Mathf.Max(r.w, r.h)).ThenByDescending(r => Mathf.Min(r.w, r.h)).ToList(), s, out share);
+            lightmaps = sizes == null ? 0 : sizes.Length;
+            for (int i = 0; i < plan.Count; i++) { plan[i].detail *= receivers[i].scale.x / plan[i].scale.x; plan[i].scale = receivers[i].scale; }
             return plan;
         }
 
-        // Packs into at most `most` lightmaps (0: any number), with the largest share of the detail that lets everything fit. 0 lightmaps: nothing does.
-        static int PackWithin(List<Receiver> receivers, int size, int most, out float share)
+        // Gives every object its place. Returns the size of each lightmap, null when they do not fit in as many as allowed; share: of the detail asked, where the least is left.
+        static int[] PackAll(List<Receiver> receivers, BakeSettings s, out float share)
         {
             share = 1;
-            int count = Pack(receivers, size, 0, most > 0 ? most : int.MaxValue);
+            var sizes = new List<int>();
+            foreach (var g in receivers.GroupBy(r => s.splitByScene ? r.owner.gameObject.scene.path : "").OrderBy(g => g.Key, StringComparer.Ordinal))
+            {
+                var group = g.ToList();
+                float part;
+                int count = PackWithin(group, s.atlasSize, sizes.Count, s.maxLightmaps, out part);
+                if (count == 0) return null;
+                share = Mathf.Min(share, part);
+                // The last lightmap is often mostly empty: take the smallest size its objects fit in (half the side, a quarter of the memory).
+                int size = s.atlasSize, last = sizes.Count + count - 1;
+                var tail = group.Where(r => r.atlas == last).ToList();
+                while (size > 64 && Pack(tail, size / 2, last, 1) == 1) size /= 2;
+                sizes.AddRange(Enumerable.Repeat(s.atlasSize, count - 1)); sizes.Add(size);
+            }
+            return sizes.ToArray();
+        }
+
+        // Packs into at most `most` lightmaps (0: any number), with the largest share of the detail that lets everything fit. 0 lightmaps: nothing does.
+        static int PackWithin(List<Receiver> receivers, int size, int first, int most, out float share)
+        {
+            share = 1;
+            int count = Pack(receivers, size, first, most > 0 ? most : int.MaxValue);
             if (count > 0 || most <= 0 || receivers.Count == 0) return count;
             var full = receivers.Select(r => (r.w, r.h, r.scale)).ToArray();
             Func<float, int> pack = part =>
@@ -902,7 +925,7 @@ namespace AnyBake
                     receivers[i].w = Mathf.Max(2, Mathf.CeilToInt(full[i].w * part)); receivers[i].h = Mathf.Max(2, Mathf.CeilToInt(full[i].h * part));
                     receivers[i].scale = full[i].scale * part;
                 }
-                return Pack(receivers, size, 0, most);
+                return Pack(receivers, size, first, most);
             };
             float fits = 0, not = 1;
             for (int i = 0; i < 9; i++) { float half = (fits + not) / 2; if (pack(half) > 0) fits = half; else not = half; }
@@ -1557,7 +1580,7 @@ namespace AnyBake
         internal static string[] OtherUsers(string dir, params UnityEngine.SceneManagement.Scene[] but)
         {
             var skip = new HashSet<string>(but.Select(x => x.path));
-            var open = Stores().Where(x => x.lightmaps.Any(t => AssetDatabase.GetAssetPath(t).StartsWith(dir + "/"))).Select(x => x.gameObject.scene.path); // maybe not saved yet
+            var open = Stores().Where(x => x.lightmaps.Cast<Texture>().Concat(x.reflectionTextures).Concat(x.volumeTextures).Any(t => AssetDatabase.GetAssetPath(t).StartsWith(dir + "/"))).Select(x => x.gameObject.scene.path); // maybe not saved yet
             return AssetDatabase.FindAssets("t:Scene", new[] { "Assets" }).Select(AssetDatabase.GUIDToAssetPath)
                 .Where(p => AssetDatabase.GetDependencies(p, false).Any(f => f.StartsWith(dir + "/"))).Concat(open).Distinct().Where(p => !skip.Contains(p)).ToArray();
         }
@@ -1842,11 +1865,11 @@ namespace AnyBake
             var scene = EditorSceneManager.GetActiveScene();
             foreach (var sc in OpenScenes()) AnyBakeStorage.Show("", sc);
             CheckBaked(scene);
-            var home = Stores().First(x => x.gameObject.scene == scene).lightmaps;
-            if (home.Length == 0 || !AssetDatabase.GetAssetPath(home[0]).StartsWith(OutputFolder(scene) + "/"))
+            var home = BakedWith(scene);
+            if (home.Length == 0)
                 throw new InvalidOperationException("This scene's lightmaps are not in its own folder (it was baked with another scene active, or renamed): make that scene the active one, or bake the whole scene.");
             // Scenes baked apart have lightmaps of their own, with the same numbers.
-            var known = new HashSet<Component>(Stores().Where(x => x.lightmaps.SequenceEqual(home)).SelectMany(x => x.renderers.Cast<Component>().Concat(x.terrains)).Where(x => x));
+            var known = new HashSet<Component>(home.SelectMany(x => x.renderers.Cast<Component>().Concat(x.terrains)).Where(x => x));
             var wanted = objects.Where(o => o).SelectMany(o => o.GetComponentsInChildren<MeshRenderer>().Cast<Component>().Concat(o.GetComponentsInChildren<Terrain>()))
                 .Where(c => GameObjectUtility.AreStaticEditorFlagsSet(c.gameObject, StaticEditorFlags.ContributeGI)).Distinct().ToList();
             var chosen = wanted.Where(known.Contains).ToList();
@@ -1859,6 +1882,15 @@ namespace AnyBake
             try { Bake(own, false); }
             finally { selected = null; }
         }
+        // The storages of the open scenes whose lightmaps lie in this scene's folder: those baked with it. Each may hold only some of them.
+        // One left from an earlier bake has files missing, or shares only some with the active scene: its places in them are no longer its own.
+        static AnyBakeStorage[] BakedWith(UnityEngine.SceneManagement.Scene scene)
+        {
+            var mine = Stores().Where(x => x.gameObject.scene == scene).SelectMany(x => x.lightmaps).ToArray();
+            return Stores().Where(x => x.lightmaps.Length > 0 && x.lightmaps.All(t => t && AssetDatabase.GetAssetPath(t).StartsWith(OutputFolder(scene) + "/"))
+                && (x.lightmaps.SequenceEqual(mine) || !x.lightmaps.Intersect(mine).Any())).ToArray();
+        }
+        static int FileNumber(Texture2D map) { return int.Parse(Path.GetFileNameWithoutExtension(AssetDatabase.GetAssetPath(map)).Substring("Lightmap-".Length)); }
         static HashSet<Component> selected; // while BakeSelected runs
 
         // Renders the baked reflection probes again, and leaves everything else as it is.
@@ -2271,30 +2303,28 @@ namespace AnyBake
             Func<Receiver, (int, int, float, float, float)> byPlace = r => (-Mathf.Max(r.w, r.h), -Mathf.Min(r.w, r.h), r.l2w.m03, r.l2w.m13, r.l2w.m23);
             receivers = receivers.OrderBy(byPlace).ToList();
             float share = 1;
-            int atlasCount = partial ? 0 : PackWithin(receivers, A, s.maxLightmaps, out share);
-            if (atlasCount == 0 && !partial && receivers.Count > 0) throw new InvalidOperationException("The scene does not fit in " + s.maxLightmaps + " lightmap(s) of " + A + "px, at any detail: raise Most Lightmaps or Lightmap Size.");
+            var sizes = partial ? new int[0] : PackAll(receivers, s, out share);
+            if (sizes == null) throw new InvalidOperationException("The scene does not fit in " + s.maxLightmaps + " lightmap(s) of " + A + "px, at any detail: raise Most Lightmaps or Lightmap Size.");
             if (share < 1 && !probesOnly) Debug.Log(string.Format("AnyBake: to fit in {0} lightmap(s), objects get {1:0.#} texels per unit instead of {2:0.#}.", s.maxLightmaps, s.texelsPerUnit * share, s.texelsPerUnit));
-            var sizes = Enumerable.Repeat(A, atlasCount).ToArray();
             if (partial)
             {
                 // In the place and at the size they already have.
-                sizes = Stores().First(x => x.gameObject.scene == scene).lightmaps.Select(t => t.width).ToArray();
-                atlasCount = sizes.Length;
+                var home = BakedWith(scene);
+                sizes = new int[home.SelectMany(x => x.lightmaps).Max(FileNumber) + 1];
+                foreach (var t in home.SelectMany(x => x.lightmaps)) sizes[FileNumber(t)] = t.width;
                 foreach (var r in receivers)
-                    foreach (var store in Stores())
+                    foreach (var store in home)
                     {
                         int at = r.owner is Terrain ? Array.IndexOf(store.terrains, (Terrain)r.owner) : Array.IndexOf(store.renderers, (Renderer)r.owner);
                         if (at < 0) continue;
-                        r.atlas = r.owner is Terrain ? store.terrainIndices[at] : store.indices[at];
+                        r.atlas = FileNumber(store.lightmaps[r.owner is Terrain ? store.terrainIndices[at] : store.indices[at]]);
                         r.st = r.owner is Terrain ? store.terrainScaleOffsets[at] : store.scaleOffsets[at];
                         var was = r.scale;
                         r.scale = new Vector2(r.st.x, r.st.y) * sizes[r.atlas];
                         r.w = Mathf.CeilToInt(r.w * r.scale.x / was.x - 0.01f); r.h = Mathf.CeilToInt(r.h * r.scale.y / was.y - 0.01f); // rounding must not reach into a neighbor
                     }
             }
-            // The last lightmap is often mostly empty: take the smallest size its objects fit in (half the side, a quarter of the memory).
-            var tail = receivers.Where(r => r.atlas == atlasCount - 1).ToList();
-            while (!partial && atlasCount > 0 && sizes[atlasCount - 1] > 64 && Pack(tail, sizes[atlasCount - 1] / 2, atlasCount - 1, 1) == 1) sizes[atlasCount - 1] /= 2;
+            int atlasCount = sizes.Length;
             // Meshes without lightmap UVs fall back to their texture UVs, which often tile far past 0..1: each then fills a
             // whole lightmap. Say what that costs, since it is usually most of the atlas space.
             var withoutUv2 = receivers.Where(r => !r.mesh.HasVertexAttribute(VertexAttribute.TexCoord1)).ToList();
@@ -3379,17 +3409,19 @@ namespace AnyBake
                     UnityEngine.SceneManagement.SceneManager.MoveGameObjectToScene(go, sc);
                     store = go.AddComponent<AnyBakeStorage>();
                 }
-                store.lightmaps = maps;
-                store.directions = dirMaps;
-                store.harmonics = axisMaps;
-                store.shadowMasks = masks;
+                var kept = Enumerable.Range(0, maps.Length).Where(i => !s.splitByScene || receivers.Any(r => r.atlas == i && r.owner.gameObject.scene == sc)).ToArray();
+                Func<Texture2D[], Texture2D[]> keep = all => kept.SelectMany(i => all.Skip(i * (all.Length / maps.Length)).Take(all.Length / maps.Length)).ToArray(); // SH and RNM have several per lightmap
+                store.lightmaps = keep(maps);
+                store.directions = keep(dirMaps);
+                store.harmonics = keep(axisMaps);
+                store.shadowMasks = keep(masks);
                 var meshes = receivers.Where(r => r.owner is Renderer && r.owner.gameObject.scene == sc).ToList();
                 var terrains = receivers.Where(r => r.owner is Terrain && r.owner.gameObject.scene == sc).ToList();
                 store.renderers = meshes.Select(r => (Renderer)r.owner).ToArray();
-                store.indices = meshes.Select(r => r.atlas).ToArray();
+                store.indices = meshes.Select(r => Array.IndexOf(kept, r.atlas)).ToArray();
                 store.scaleOffsets = meshes.Select(r => r.st).ToArray();
                 store.terrains = terrains.Select(r => (Terrain)r.owner).ToArray();
-                store.terrainIndices = terrains.Select(r => r.atlas).ToArray();
+                store.terrainIndices = terrains.Select(r => Array.IndexOf(kept, r.atlas)).ToArray();
                 store.terrainScaleOffsets = terrains.Select(r => r.st).ToArray();
                 // Tells Unity what is baked, so it is not also applied in realtime, and which shadowmask channel each light reads.
                 var own = Enumerable.Range(0, bakedLights.Count).Where(i => bakedLights[i].gameObject.scene == sc).ToArray();
