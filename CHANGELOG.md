@@ -12,6 +12,9 @@
 - Light on round objects of few sides fades smoothly, instead of ending in steps where their flat sides turn away.
 - **Most Lightmaps** (Advanced): a limit on the number of lightmaps; the detail is lowered until everything fits.
 - **Lightmaps Per Scene** (Advanced, with several scenes open): each scene gets lightmaps of its own, so that loading one does not load the others'.
+- **Lightmap groups**: an *AnyBake Lightmap Group* on an object gives it and its children lightmaps of their own, with their own size and number. Switching from Bakery keeps its groups.
+- **Skinned meshes** marked *Contribute GI* are baked, in the pose they have. They were left out.
+- **AnyBake Volumes can turn** around the vertical axis (*Rotate Around Y*). Switching from Bakery keeps the turn of its volumes.
 - **IES files**: right-click one, *Create > AnyBake > Light Cookie From IES File*, and set the cookie on a point light. Switching from Bakery does it for its IES lights.
 - **Show Texels In Scene View**: before a bake, the lightmap texels each object would get, and about how many lightmaps to expect.
 - Scenes switched from Bakery keep the color of its *Light Filters*.

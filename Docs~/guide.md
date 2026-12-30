@@ -82,6 +82,15 @@ Once a scene is baked (Advanced and Expert modes):
 - **Light Probes Only** bakes the light probes and volumes again. For probes you moved or added.
 - **Reflection Probes Only** renders the baked reflection probes again.
 
+### Lightmap groups
+
+Add an **AnyBake Lightmap Group** (*Add Component > AnyBake*) to an object, and bake. It and its children get lightmaps that nothing else uses: for a room that is loaded or
+shown apart, or for a few objects that need more room. The closest group above an object counts.
+
+- *Group*: groups of the same name share their lightmaps. Empty: only the objects under this one.
+- *Lightmap Size*: up to the size set in the window.
+- *Most Lightmaps*: 0 for as many as it takes. Otherwise the detail of its objects is lowered until they fit.
+
 ## Probes and volumes
 
 - **Light probes** light what moves. *GameObject > Light > AnyBake Light Probes* places them along the selected scenery, or along everything that is baked when none is selected, 2 m apart
@@ -89,7 +98,7 @@ Once a scene is baked (Advanced and Expert modes):
   at its cheapest settings, only to place them.
 - **Adaptive Probe Volumes** (Unity 6, URP and HDRP 17.0.4 or newer) are baked too when the project uses them.
 - **Reflection probes** of type *Baked* are rendered again after every bake.
-- **AnyBake Volumes** (any pipeline, any Unity version) light things per pixel. *GameObject > Light > AnyBake Volume* makes one around everything that is baked: size its box, then bake.
+- **AnyBake Volumes** (any pipeline, any Unity version) light things per pixel. *GameObject > Light > AnyBake Volume* makes one around everything that is baked: size its box, then bake. *Rotate Around Y* turns the box with the object, for a corridor that runs askew.
   Shaders that read Bakery's volumes, common in VRChat worlds, read these; your own can too (see [below](#probe-volumes-in-your-own-shaders)). A *global* volume lights everything; a *local*
   one, the renderers inside it, and the moving objects that carry an **AnyBake Volume Receiver**.
 - **[VRC Light Volumes](https://github.com/REDSIM/VRCLightVolumes)** 3.0 or newer: set *Baking Mode* to **Custom Lightmapper** on the Light Volume Manager, and every bake lights them. In the
@@ -125,13 +134,14 @@ Open the scene and press **Switch from Bakery** in the window (or **Bake**, whic
 
 - Bakery's direct, point, cone, cookie and area lights become Unity lights that give the same light. Its Sky Light and Light Meshes are read as they are.
 - Its settings are copied: texels per unit, bounces, samples, lightmap size, directional mode, denoising, seams, ambient occlusion.
-- Its volumes become AnyBake Volumes, which the same shaders read.
+- Its volumes become AnyBake Volumes, which the same shaders read. Those that turn around Y do so still.
+- Its lightmap groups become [AnyBake Lightmap Groups](#lightmap-groups): one lightmap each, of the same size.
 - Its IES files become [cookies](#ies-files): check how bright these lights are. Its Light Filters keep coloring the light.
 - SH, RNM and MonoSH scenes stay in their format, and their materials are left as they are. In a VRChat world, SH and RNM become MonoSH, on the materials
   too (Bakery's own shaders, Mochie, Poiyomi, Filamented, z3y; only Bakery's and Mochie's were tried), since VRChat removes the script that binds
   them. A Poiyomi material that is locked has to be unlocked first.
 
-What has no equivalent is listed at the end: light bitmasks, lightmap groups, volumes that turn. The scene as it was is kept in a copy named
+What has no equivalent is listed at the end: light bitmasks, volumes that turn after the bake. The scene as it was is kept in a copy named
 `(Bakery)`, and Bakery's components stay in the scene, switched off. From scripts: `BakeryImport.Switch(settings, notes)`.
 
 One light at a time on a floor, against Bakery 1.98's own bakes: 31 cases (falloffs, cones, sun, soft shadows, areas, sky colors and pictures) are within 3% of its light,

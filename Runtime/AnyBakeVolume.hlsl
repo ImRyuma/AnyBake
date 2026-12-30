@@ -11,6 +11,7 @@
 Texture3D _Volume0, _Volume1, _Volume2;
 SamplerState sampler_Volume0;
 float3 _VolumeMin, _VolumeInvSize, _GlobalVolumeMin, _GlobalVolumeInvSize;
+float2 _VolumeRY, _GlobalVolumeRY; // sine and cosine of a turned volume's angle; 0, 0 where nothing set them
 
 // L1 spherical harmonics evaluated without the dark ringing of the linear form (Geomerics), as Bakery's shaders do.
 float AnyBakeVolumeL1(float l0, float3 l1, float3 n)
@@ -29,7 +30,10 @@ float3 AnyBakeVolumeIrradiance(float3 positionWS, float3 normalWS)
 {
     // Unbound renderers have 0 here (Bakery's own materials default to a huge value): both mean "use the global volume".
     bool global = _VolumeInvSize.x <= 0 || _VolumeInvSize.x > 1000000;
-    float3 uvw = (positionWS - (global ? _GlobalVolumeMin : _VolumeMin)) * (global ? _GlobalVolumeInvSize : _VolumeInvSize);
+    float3 from = positionWS - (global ? _GlobalVolumeMin : _VolumeMin);
+    float2 sc = global ? _GlobalVolumeRY : _VolumeRY;
+    if (any(sc)) from.xz = float2(sc.y * from.x - sc.x * from.z, sc.x * from.x + sc.y * from.z);
+    float3 uvw = from * (global ? _GlobalVolumeInvSize : _VolumeInvSize);
     float4 t0 = _Volume0.SampleLevel(sampler_Volume0, uvw, 0);
     float4 t1 = _Volume1.SampleLevel(sampler_Volume0, uvw, 0);
     float4 t2 = _Volume2.SampleLevel(sampler_Volume0, uvw, 0);

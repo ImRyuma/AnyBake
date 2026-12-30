@@ -282,6 +282,15 @@ namespace AnyBake
             var still = Baker.Bake(s);
             float under = read(still, ground, 0.8f), rest = read(still, ground, 0.5f), top = read(still, skin, 0.5f);
             Check(left && under < 0.02f && rest > 0.9f && top > 0.9f, "a skinned mesh marked Contribute GI is baked in its pose (shadow " + under + ", at its rest pose " + rest + ", its own lightmap " + top + ", moving one left out " + left + ")");
+            // The same shape without bones, from a mesh scripts cannot read (as models are by default); then one an animation moves.
+            var closed = UnityEngine.Object.Instantiate(quad); closed.bindposes = new Matrix4x4[0]; closed.boneWeights = new BoneWeight[0]; closed.UploadMeshData(true);
+            skin.sharedMesh = closed; skin.bones = new Transform[0]; skin.rootBone = null; skin.localBounds = new Bounds(Vector3.zero, Vector3.one * 2);
+            var loose = Baker.Bake(s); float right = read(loose, ground, 0.8f), below = read(loose, ground, 0.5f);
+            Check(right > 0.9f && below < 0.02f && skin.lightmapIndex >= 0, "a skinned mesh without bones, not readable, is baked where it is drawn (" + right + ", " + below + ")");
+            var moves = body.AddComponent<Animation>(); moves.clip = new AnimationClip { legacy = true };
+            var animated = Baker.Bake(s);
+            Check(skin.lightmapIndex < 0 && read(animated, ground, 0.5f) > 0.9f, "a skinned mesh that an animation moves is left out, static or not");
+            UnityEngine.Object.DestroyImmediate(moves); skin.sharedMesh = quad; skin.bones = new[] { bone }; skin.rootBone = bone;
             int count; float share; var plan = Baker.Plan(s, out count, out share);
             Check(plan.Count == 2 && count == 1 && plan.Any(t => t.posed && Mathf.Abs(t.detail - 8) < 0.5f), "the texel view counts a skinned mesh");
             foreach (var t in plan) if (t.posed) UnityEngine.Object.DestroyImmediate(t.mesh);
@@ -316,6 +325,37 @@ namespace AnyBake
             Check(maps.Length == 3 && floors[1].lightmapIndex != floors[3].lightmapIndex, "lightmap groups without a name share with nobody");
             var ran = floors[1].lightmapScaleOffset; Baker.BakeSelected(s, new[] { floors[1].gameObject });
             Check(floors[1].lightmapScaleOffset == ran && maps.Length == 3, "an object of a group bakes again in its place");
+            RenderSettings.ambientMode = mode; RenderSettings.ambientLight = color;
+        }
+
+        // A volume turned by 30 degrees reads, everywhere in it, like one along the axes; only what is in its turned box is inside.
+        internal static void TurnedVolume()
+        {
+            Directory.CreateDirectory("Assets/AnyBakeTest");
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var mode = RenderSettings.ambientMode; var color = RenderSettings.ambientLight; RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat; RenderSettings.ambientLight = Color.black;
+            var floor = GameObject.CreatePrimitive(PrimitiveType.Quad); floor.transform.eulerAngles = new Vector3(90, 0, 0); floor.transform.localScale = Vector3.one * 12; GameObjectUtility.SetStaticEditorFlags(floor, StaticEditorFlags.ContributeGI);
+            var lamp = NewLight("Lamp"); lamp.type = LightType.Point; lamp.lightmapBakeType = LightmapBakeType.Baked; lamp.range = 12; lamp.color = Color.white; lamp.intensity = 4; lamp.shadows = LightShadows.None; lamp.transform.position = new Vector3(3, 4, 2);
+            var v = new GameObject("Volume").AddComponent<AnyBakeVolume>(); v.transform.position = new Vector3(0.5f, 1, 0.3f); v.size = new Vector3(8, 2, 3); v.voxelsPerUnit = 3;
+            EditorSceneManager.SaveScene(scene, "Assets/AnyBakeTest/Turned.unity");
+            var mat = new Material(Shader.Find("Hidden/AnyBake/VolumeProbe")); var held = new Material(Shader.Find("Hidden/AnyBake/VolumeProbeMaterial"));
+            var one = new RenderTexture(1, 1, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear); var px = new Texture2D(1, 1, TextureFormat.RGBAFloat, false, true);
+            Func<Material, float[]> read = m => new[] { -3f, -1.5f, 0, 1.5f, 3f }.SelectMany(along => new[] { -0.8f, 0.8f }.SelectMany(across => new[] { Vector3.up, Vector3.right, Vector3.back }.Select(n =>
+            {
+                m.SetVector("_Pos", new Vector3(0.5f, 1.2f, 0.3f) + Quaternion.Euler(0, 30, 0) * new Vector3(along, 0, across)); m.SetVector("_Nrm", n);
+                Graphics.Blit(null, one, m); RenderTexture.active = one; px.ReadPixels(new Rect(0, 0, 1, 1), 0, 0); px.Apply(); RenderTexture.active = null;
+                return px.GetPixel(0, 0).r;
+            }))).ToArray();
+            var s = new BakeSettings { texelsPerUnit = 2, atlasSize = 256, samples = 64, bounces = 0, denoise = false, lightProbes = false };
+            v.size = new Vector3(8, 2, 8); Baker.Bake(s); var straight = read(mat);
+            v.size = new Vector3(8, 2, 3); v.transform.eulerAngles = new Vector3(0, 30, 0); v.rotateAroundY = true; Baker.Bake(s); var turned = read(mat);
+            var holder = GameObject.CreatePrimitive(PrimitiveType.Cube); holder.transform.position = v.transform.position; holder.GetComponent<MeshRenderer>().sharedMaterial = held;
+            Baker.AssignVolumeToMaterials(v, false); Shader.SetGlobalTexture("_Volume0", null); Shader.SetGlobalVector("_GlobalVolumeInvSize", Vector4.zero); var own = read(held);
+            float worst = Enumerable.Range(0, straight.Length).Max(i => Mathf.Abs(straight[i] - turned[i])), most = straight.Max(), apart = Enumerable.Range(0, own.Length).Max(i => Mathf.Abs(own[i] - turned[i]));
+            var end = v.transform.position + Quaternion.Euler(0, 30, 0) * new Vector3(3.8f, 0, 0);
+            Check(most > 0.1f && worst < most * 0.05f && apart < 0.001f, "a turned volume reads like one along the axes (off by " + worst + " at most, of " + most + ", from a material " + apart + ")");
+            Check(v.Contains(end) && !v.Contains(v.transform.position + new Vector3(3.8f, 0, 0)), "only what is in a turned volume's own box is inside");
+            foreach (var o in new UnityEngine.Object[] { mat, held, px }) UnityEngine.Object.DestroyImmediate(o); one.Release();
             RenderSettings.ambientMode = mode; RenderSettings.ambientLight = color;
         }
 
@@ -359,7 +399,7 @@ namespace AnyBake
             try
             {
                 failed = 0;
-                if (!Baker.Hdrp) { WallFoot(); LampRings(); RoundShapes(); Joints(); Skins(); Groups(); OwnShaders(); } // HDRP has no flat sky, and other units
+                if (!Baker.Hdrp) { WallFoot(); LampRings(); RoundShapes(); Joints(); Skins(); Groups(); TurnedVolume(); OwnShaders(); } // HDRP has no flat sky, and other units
                 var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                 Directory.CreateDirectory("Assets/AnyBakeTest");
 

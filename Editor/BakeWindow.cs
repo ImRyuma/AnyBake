@@ -404,7 +404,7 @@ namespace AnyBake
             if (TexelView.On && texelsStale && GUILayout.Button(new GUIContent("Update", "The scene may have changed since the texels were counted."), EditorStyles.miniButton, GUILayout.Width(180))) changed = true;
             if (on && !TexelView.On || changed) { texelsStale = false; texelsFor = settings.texelsPerUnit; texelsSize = settings.atlasSize; texelsMost = settings.maxLightmaps; texelsSplit = settings.splitByScene; TexelView.Show(settings); }
             else if (!on && TexelView.On) TexelView.Hide();
-            if (TexelView.On) GUILayout.Label("About " + TexelView.Lightmaps + " lightmap(s) of " + settings.atlasSize + "px, terrains not counted." + (TexelView.Lightmaps == 0 ? " They do not fit in " + settings.maxLightmaps + " at any detail." : TexelView.Detail < settings.texelsPerUnit * 0.99f ? string.Format(" To fit, objects get {0:0.#} texels per unit.", TexelView.Detail) : "") +
+            if (TexelView.On) GUILayout.Label("About " + TexelView.Lightmaps + " lightmap(s) of " + settings.atlasSize + "px, terrains not counted." + (TexelView.Lightmaps == 0 ? " The objects do not fit in the lightmaps allowed, at any detail." : TexelView.Detail < settings.texelsPerUnit * 0.99f ? string.Format(" To fit, objects get down to {0:0.#} texels per unit.", TexelView.Detail) : "") +
                 (TexelView.Short > 0 ? " " + TexelView.Short + " object(s) do not fit in one and get less detail: raise Lightmap Size or split them." : ""), sub);
         }
 

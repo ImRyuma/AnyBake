@@ -577,8 +577,13 @@ namespace AnyBake
         }
 #endif
 
-        // What a bake sees: meshes, and skinned ones marked Contribute GI (furniture, statues, cloth) in the pose they have now.
-        internal static Renderer[] Shapes() { return All<Renderer>().Where(r => r is MeshRenderer || r is SkinnedMeshRenderer).ToArray(); }
+        // What a bake sees: meshes, and skinned ones marked Contribute GI (furniture, statues, cloth) in the pose they have now. Not those an
+        // animation moves, static or not: their shadow would stay behind.
+        internal static Renderer[] Shapes() { return All<Renderer>().Where(r => r is MeshRenderer || r is SkinnedMeshRenderer && !Animated(r)).ToArray(); }
+        static bool Animated(Renderer r)
+        {
+            return r.GetComponentsInParent<Animator>(true).Any(a => a.enabled && a.runtimeAnimatorController) || r.GetComponentsInParent<Animation>(true).Any(a => a.enabled && a.clip);
+        }
         internal static Mesh MeshOf(Renderer r)
         {
             var skin = r as SkinnedMeshRenderer;
@@ -595,7 +600,7 @@ namespace AnyBake
             skin.BakeMesh(mesh, true);
             return mesh;
         }
-        // Skinned renderers have these two in the Inspector, but not in scripts.
+        // Skinned renderers have these two in their file only (the Inspector's Debug mode shows them).
         internal static bool TakesLightmap(Renderer r) { var mr = r as MeshRenderer; return mr ? mr.receiveGI == ReceiveGI.Lightmaps : r is SkinnedMeshRenderer && new SerializedObject(r).FindProperty("m_ReceiveGI").intValue == (int)ReceiveGI.Lightmaps; }
         internal static float LightmapScale(Renderer r) { var mr = r as MeshRenderer; return mr ? mr.scaleInLightmap : new SerializedObject(r).FindProperty("m_ScaleInLightmap").floatValue; }
 
@@ -881,7 +886,7 @@ namespace AnyBake
 
         // What a bake with these settings would give each object, without baking: for the texel view.
         // shortcut: terrains are left out of the count, upgrade if their share of the lightmaps matters.
-        internal class Texels { public Renderer renderer; public Mesh mesh; public Vector2 uvMin, scale; public float detail; public bool posed; } // posed: the mesh was made for this list
+        internal class Texels { public Renderer renderer; public Mesh mesh; public Vector2 uvMin, scale; public float detail; public bool posed, cut; } // posed: the mesh was made for this list. cut: too big for one lightmap
         internal static List<Texels> Plan(BakeSettings s, out int lightmaps, out float share)
         {
             var plan = new List<Texels>();
@@ -893,15 +898,13 @@ namespace AnyBake
                 var mesh = PosedMesh(mr);
                 var at = mesh.vertices.Select(v => mr.localToWorldMatrix.MultiplyPoint3x4(v)).ToArray();
                 var luv = mesh.uv2.Length == at.Length ? mesh.uv2 : mesh.uv;
-                if (luv.Length != at.Length) continue;
-                var all = Triangles(mesh, -1);
-                float area = 0;
+                float area = 0, detail = 0;
+                var all = luv.Length == at.Length ? Triangles(mesh, -1) : new int[0];
                 for (int i = 0; i < all.Length; i += 3) area += Vector3.Cross(at[all[i + 1]] - at[all[i]], at[all[i + 2]] - at[all[i]]).magnitude * 0.5f;
-                if (area <= 0) continue;
                 var r = new Receiver { owner = mr };
-                float detail = AtlasRect(mesh, luv, area, s.texelsPerUnit * LightmapScale(mr), MapSize(GroupOf(mr), s), out r.uvMin, out r.scale, out r.w, out r.h);
-                if (detail <= 0) continue;
-                receivers.Add(r); plan.Add(new Texels { renderer = mr, mesh = mesh, uvMin = r.uvMin, scale = r.scale, detail = detail, posed = mr is SkinnedMeshRenderer });
+                if (area > 0) detail = AtlasRect(mesh, luv, area, s.texelsPerUnit * LightmapScale(mr), MapSize(GroupOf(mr), s), out r.uvMin, out r.scale, out r.w, out r.h);
+                if (detail <= 0) { if (mr is SkinnedMeshRenderer) Object.DestroyImmediate(mesh); continue; }
+                receivers.Add(r); plan.Add(new Texels { renderer = mr, mesh = mesh, uvMin = r.uvMin, scale = r.scale, detail = detail, posed = mr is SkinnedMeshRenderer, cut = detail < s.texelsPerUnit * LightmapScale(mr) * 0.99f });
             }
             var sizes = PackAll(receivers.OrderByDescending(r => Mathf.Max(r.w, r.h)).ThenByDescending(r => Mathf.Min(r.w, r.h)).ToList(), s, out share);
             lightmaps = sizes == null ? 0 : sizes.Length;
@@ -1925,6 +1928,7 @@ namespace AnyBake
                 && (x.lightmaps.SequenceEqual(mine) || !x.lightmaps.Intersect(mine).Any())).ToArray();
         }
         static int FileNumber(Texture2D map) { return int.Parse(Path.GetFileNameWithoutExtension(AssetDatabase.GetAssetPath(map)).Substring("Lightmap-".Length)); }
+        static readonly List<Mesh> posedMeshes = new List<Mesh>(); // of the bake that runs
         static HashSet<Component> selected; // while BakeSelected runs
 
         // Renders the baked reflection probes again, and leaves everything else as it is.
@@ -1981,7 +1985,7 @@ namespace AnyBake
             if (outer) keptBake = null;
             try { return BakeNow(s, keepRaw); }
             catch { if (outer) RestoreUnityBake(); throw; }
-            finally { if (outer) keptBake = null; }
+            finally { if (outer) { keptBake = null; foreach (var m in posedMeshes) Object.DestroyImmediate(m); posedMeshes.Clear(); } }
         }
 
         static Texture2D[] BakeNow(BakeSettings s, bool keepRaw)
@@ -2185,7 +2189,7 @@ namespace AnyBake
                 int group;
                 lodGroup.TryGetValue(mr, out group);
                 var shape = PosedMesh(mr);
-                if (mr is SkinnedMeshRenderer && shape) temp.Add(shape);
+                if (mr is SkinnedMeshRenderer && shape) posedMeshes.Add(shape);
                 if (shape)
                     sources.Add((mr, shape, mr.localToWorldMatrix, mr.sharedMaterials, LightmapScale(mr), still && TakesLightmap(mr), !lodOnly.Contains(mr), castFlag(mr.shadowCastingMode) + (lodOnly.Contains(mr) ? 0 : 4 * group), (mr.receiveShadows ? 0 : 1) + (lodOnly.Contains(mr) ? 2 * group : 0)));
             }
@@ -3531,13 +3535,13 @@ namespace AnyBake
         static Texture3D[] TraceVolume(BakeSettings s, AnyBakeVolume v)
         {
             var res = v.resolution;
-            var b = v.bounds;
+            var b = v.bounds; var turn = v.turn;
             int n = res.x * res.y * res.z;
             var pos = new Vector3[n];
             for (int z = 0, i = 0; z < res.z; z++)
                 for (int y = 0; y < res.y; y++)
                     for (int x = 0; x < res.x; x++, i++)
-                        pos[i] = b.min + Vector3.Scale(b.size, new Vector3((x + 0.5f) / res.x, (y + 0.5f) / res.y, (z + 0.5f) / res.z));
+                        pos[i] = b.center + turn * Vector3.Scale(b.size, new Vector3((x + 0.5f) / res.x - 0.5f, (y + 0.5f) / res.y - 0.5f, (z + 0.5f) / res.z - 0.5f));
             SphericalHarmonicsL2[] direct;
             float[] validity;
             var sh = BakeProbesAt(s, pos, out direct, out validity);
@@ -3622,16 +3626,19 @@ namespace AnyBake
             int n = 0;
             foreach (var r in All<Renderer>())
             {
-                if (!v.isGlobal && !b.Contains(r.bounds.center)) continue;
+                if (!v.isGlobal && !v.Contains(r.bounds.center)) continue;
                 foreach (var m in r.sharedMaterials)
                 {
                     if (!m || !m.HasProperty("_Volume0") || !seen.Add(m)) continue;
                     if (onlyBound && m.GetTexture("_Volume0") != v.bakedTexture0) continue;
                     Undo.RecordObject(m, "Assign AnyBake Volume");
                     m.SetTexture("_Volume0", v.bakedTexture0); m.SetTexture("_Volume1", v.bakedTexture1); m.SetTexture("_Volume2", v.bakedTexture2);
-                    m.SetVector("_VolumeMin", b.min);
+                    m.SetVector("_VolumeMin", v.corner);
+                    if (v.rotateAroundY && !m.HasProperty("_VolumeRY") && !m.HasProperty("_BAKERY_VOLROTATIONY")) Debug.LogWarning("AnyBake: the shader of '" + m.name + "' has no property for a turned volume (_VolumeRY, a Vector) and will read it as if it were not turned.", m);
+                    if (m.HasProperty("_VolumeRY")) m.SetVector("_VolumeRY", v.sinCos);
                     m.SetVector("_VolumeInvSize", new Vector3(1 / b.size.x, 1 / b.size.y, 1 / b.size.z));
                     if (m.HasProperty("_BAKERY_VOLUME")) { m.SetFloat("_BAKERY_VOLUME", 1); m.EnableKeyword("BAKERY_VOLUME"); } // Bakery's own shader toggle
+                    if (m.HasProperty("_BAKERY_VOLROTATIONY")) { m.SetFloat("_BAKERY_VOLROTATIONY", v.rotateAroundY ? 1 : 0); if (v.rotateAroundY) m.EnableKeyword("BAKERY_VOLROTATIONY"); else m.DisableKeyword("BAKERY_VOLROTATIONY"); }
                     EditorUtility.SetDirty(m);
                     n++;
                 }

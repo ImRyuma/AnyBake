@@ -12,7 +12,7 @@ namespace AnyBake
         static BakeSettings settings;
         static Material mat;
         public static int Lightmaps { get; private set; }
-        public static float Detail { get; private set; } // texels per unit, less than asked with a limit on the lightmaps
+        public static float Detail { get; private set; } // texels per unit, of the lightmaps that lose most to a limit on their number
         public static int Short { get; private set; } // objects too big for one lightmap, which get less than asked
         public static bool On { get { return plan != null; } }
 
@@ -21,7 +21,7 @@ namespace AnyBake
             int count; float share;
             Drop();
             plan = Baker.Plan(s, out count, out share); settings = s; Lightmaps = count; Detail = s.texelsPerUnit * share;
-            Short = plan.Count(t => t.detail < Detail * Baker.LightmapScale(t.renderer) * 0.99f);
+            Short = plan.Count(t => t.cut);
             SceneView.duringSceneGui -= Paint; SceneView.duringSceneGui += Paint;
             SceneView.RepaintAll();
         }

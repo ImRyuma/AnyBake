@@ -58,6 +58,8 @@ What AnyBake does, how close it comes to Unity's own bake, and [what it does not
 - Renderers with more materials than submeshes: the bounce color of the last material, the opacity of the first and the glow of the last
   that glows, as in Unity's bake.
 - Cast Shadows and Receive Shadows of renderers, and Cast Shadows of terrains, count as in Unity's bake.
+- Skinned meshes marked *Contribute GI* (statues, furniture, cloth) block and bounce light and get a lightmap, in the pose they have when
+  the bake starts. Those with an *Animator* or *Animation* that has something to play are left out, as anything that moves.
 - LOD groups: as in Unity, only LOD 0 blocks and bounces light; the other levels get lightmaps, which their own LOD 0
   does not darken.
 - Meshes without lightmap UVs (UV2) fall back to their texture UVs, as in Unity. The window lists them and its
@@ -173,6 +175,7 @@ Each one is marked with a `shortcut:` comment in the code.
 - Directional lightmaps fall back to plain lighting on texels where differently oriented faces touch (small objects).
 - Scenes baked separately can be loaded additively. Baking several open scenes at once gives them shared lightmaps, in
   the active scene's folder, and one AnyBake Storage each. *Lightmaps Per Scene* gives each its own instead.
+- Seams are not smoothed between objects of different lightmaps, so nor between two lightmap groups.
 
 **Probes and volumes**
 

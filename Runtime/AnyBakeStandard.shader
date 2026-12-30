@@ -39,6 +39,7 @@ Shader "AnyBake/Standard"
         [HideInInspector] _Volume2 ("Volume 2", 3D) = "black" {}
         [HideInInspector] _VolumeMin ("Volume Min", Vector) = (0, 0, 0, 0)
         [HideInInspector] _VolumeInvSize ("Volume Inv Size", Vector) = (1000001, 1000001, 1000001, 0)
+        [HideInInspector] _VolumeRY ("Volume Turn", Vector) = (0, 1, 0, 0)
 
         [HideInInspector] _Mode ("Mode", Float) = 0 // 0 opaque, 1 cutout, 2 fade, 3 transparent
         [HideInInspector] _SrcBlend ("Src", Float) = 1

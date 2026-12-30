@@ -12,12 +12,19 @@ namespace AnyBake
     [ExecuteAlways]
     public class AnyBakeVolume : MonoBehaviour
     {
-        public Vector3 size = new Vector3(10, 5, 10); // axis aligned, centered on the object
+        public Vector3 size = new Vector3(10, 5, 10); // centered on the object
+        [Tooltip("The box turns with the object, around the vertical axis only: for a corridor that does not run along X or Z. Bake again after turning it.")]
+        public bool rotateAroundY = false;
         [Range(0.05f, 8)] public float voxelsPerUnit = 0.5f;
         public bool isGlobal = true;
         public Texture3D bakedTexture0, bakedTexture1, bakedTexture2;
 
-        public Bounds bounds { get { return new Bounds(transform.position, size); } }
+        public Bounds bounds { get { return new Bounds(transform.position, size); } } // before it is turned
+        public Quaternion turn { get { return rotateAroundY ? Quaternion.Euler(0, transform.eulerAngles.y, 0) : Quaternion.identity; } }
+        public bool Contains(Vector3 point) { return bounds.Contains(transform.position + Quaternion.Inverse(turn) * (point - transform.position)); }
+        // As Bakery's shaders take them: the corner where the voxels start, and the sine and cosine of the turn.
+        public Vector3 corner { get { return transform.position - turn * (size / 2); } }
+        public Vector4 sinCos { get { float a = turn.eulerAngles.y * Mathf.Deg2Rad; return new Vector4(Mathf.Sin(a), Mathf.Cos(a)); } }
 
         public Vector3Int resolution
         {
@@ -51,7 +58,7 @@ namespace AnyBake
             var other = active.FindLast(v => v.isGlobal && v.bakedTexture0);
             if (other) { other.Apply(); return; }
             foreach (var name in new[] { "_Volume0", "_Volume1", "_Volume2" }) Shader.SetGlobalTexture(name, null);
-            Shader.SetGlobalVector("_GlobalVolumeInvSize", Vector4.zero);
+            Shader.SetGlobalVector("_GlobalVolumeInvSize", Vector4.zero); Shader.SetGlobalVector("_GlobalVolumeRY", Vector4.zero);
         }
 
         // Binds a renderer to this local volume, keeping the other values of its property block.
@@ -63,7 +70,8 @@ namespace AnyBake
             block.SetTexture("_Volume0", bakedTexture0);
             block.SetTexture("_Volume1", bakedTexture1);
             block.SetTexture("_Volume2", bakedTexture2);
-            block.SetVector("_VolumeMin", b.min);
+            block.SetVector("_VolumeMin", corner);
+            block.SetVector("_VolumeRY", sinCos);
             block.SetVector("_VolumeInvSize", new Vector3(1 / b.size.x, 1 / b.size.y, 1 / b.size.z));
             block.SetVector("_VolumeVoxelSize", new Vector3(1f / bakedTexture0.width, 1f / bakedTexture0.height, 1f / bakedTexture0.depth));
             r.SetPropertyBlock(block);
@@ -79,7 +87,8 @@ namespace AnyBake
                 Shader.SetGlobalTexture("_Volume0", bakedTexture0);
                 Shader.SetGlobalTexture("_Volume1", bakedTexture1);
                 Shader.SetGlobalTexture("_Volume2", bakedTexture2);
-                Shader.SetGlobalVector("_GlobalVolumeMin", b.min);
+                Shader.SetGlobalVector("_GlobalVolumeMin", corner);
+                Shader.SetGlobalVector("_GlobalVolumeRY", sinCos);
                 Shader.SetGlobalVector("_GlobalVolumeInvSize", new Vector3(1 / b.size.x, 1 / b.size.y, 1 / b.size.z));
                 Shader.SetGlobalVector("_GlobalVolumeVoxelSize", new Vector3(1f / bakedTexture0.width, 1f / bakedTexture0.height, 1f / bakedTexture0.depth));
                 return;
@@ -93,7 +102,7 @@ namespace AnyBake
             {
                 // An object with a receiver binds itself: it must know what it had before to leave the volume again.
                 var receiver = r.GetComponentInParent<AnyBakeVolumeReceiver>();
-                if (!b.Contains(r.bounds.center) || receiver && receiver.enabled) continue;
+                if (!Contains(r.bounds.center) || receiver && receiver.enabled) continue;
                 var before = new MaterialPropertyBlock();
                 r.GetPropertyBlock(before);
                 bound.Add(new KeyValuePair<Renderer, MaterialPropertyBlock>(r, before));
@@ -105,7 +114,8 @@ namespace AnyBake
         void OnDrawGizmosSelected()
         {
             Gizmos.color = new Color(1, 0.8f, 0.2f);
-            Gizmos.DrawWireCube(transform.position, size);
+            Gizmos.matrix = Matrix4x4.TRS(transform.position, turn, Vector3.one);
+            Gizmos.DrawWireCube(Vector3.zero, size);
         }
     }
 }
