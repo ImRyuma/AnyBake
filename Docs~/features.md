@@ -25,7 +25,7 @@ What AnyBake does, how close it comes to Unity's own bake, and [what it does not
 - Soft shadows from each light's Baked Shadow Radius / Baked Shadow Angle, with the width and profile of Unity's own bake (within
   0.02 of the light's brightness across the edge, built-in 2022.3 and Unity 6; URP 14 for the sun).
 - Light cookies, on every kind of light the render pipeline passes them for, with its size and offset: mostly within 0.5%
-  of Unity's bake, area lights within 5%. They follow the project's baked cookies editor setting.
+  of Unity's bake, area lights within 5%. They follow the project's baked cookies editor setting. [IES files](guide.md#ies-files) become cookies.
 - Point and spot falloff and spot cone shape follow Unity (legacy curves in the built-in pipeline, inverse square and the
   light's inner angle otherwise); lights set to "No Shadows" cast none. Rectangle and disc lights, as in Unity's bake, have
   no falloff to their range and stop where their centre is farther than range + half their size (half diagonal; half the
@@ -72,6 +72,7 @@ What AnyBake does, how close it comes to Unity's own bake, and [what it does not
   Direction** is Unity's format, for any shader. **MonoSH** (L1 spherical harmonics, monochrome direction) is Bakery's format, for
   shaders that read it: turn it on in the material (Bakery Standard: *Enable MonoSH*, Mochie Standard: *Bakery Mode* MONOSH, VRChat
   Standard Lite: *Lightmap Type* MonoSH). Shaders without it still show these lightmaps, through Unity's own decoding.
+- [AnyBake's own shaders](guide.md#anybakes-shaders) read every format, and the bake sets it on their materials.
 - **SH** and **RNM**, Bakery's other two formats, with 3 and 2 more textures per lightmap. SH is MonoSH with a direction for each color: the best one where lights of
   different colors meet. RNM is older, for shaders that read nothing else. The maps are within 0.015 of Bakery's for lamps and the sun, SH also for
   skies (RNM: 0.07). Turn SH or RNM on in every material: others look wrong with these lightmaps, and the bake says how many there are. The
@@ -82,7 +83,9 @@ What AnyBake does, how close it comes to Unity's own bake, and [what it does not
 - Seam fixing: along every UV seam, the lightmap read through one chart must match the read through the other, the
   way the GPU filters it. Solved by least squares over all the texels those reads touch, so texels move only as much
   as the seams need; the self-test seam goes from 0.375 to 0.013. Skipped where the texels are not on the seam's own
-  surface, as on objects with less than a texel per chart.
+  surface, as on objects with less than a texel per chart. Direction maps, SH maps and shadowmasks get the same; RNM maps do not (their directions turn
+  with each chart). Between two objects: only where they share a whole edge, end to end, in the same lightmap.
+- Round objects of few sides are lit as the round shape their smooth normals stand for (Hanika 2021, as Cycles does), by lamps and the sun.
 - Lightmap UVs that overlap, a common cause of dark blotches, are found during the bake: the log names the worst objects and the window
   selects them.
 - Texels buried inside geometry are dropped and filled from their neighbors; thin triangles are rasterized conservatively.
@@ -142,7 +145,7 @@ Each one is marked with a `shortcut:` comment in the code.
 **Lights and skies**
 
 - Built-in pipeline spot lights: the outer 10% of the cone can come out 5-15% darker than Unity's bake.
-- Baked highlights need a shader that reads it (see the [Guide](guide.md#highlights-from-baked-light)). Light cookies: as Unity's bake, their alpha, or their color without an alpha
+- Baked highlights need a shader that reads it: [AnyBake's](guide.md#anybakes-shaders), or [yours](guide.md#highlights-from-baked-light). Light cookies: as Unity's bake, their alpha, or their color without an alpha
   channel; the sun's is not baked in HDRP 17.
 - HDRP: without a Static Lighting Sky the sky is black, as in Unity's bake. The Static Lighting Sky is read as HDRP last
   rendered it, so (as for Unity's own bake) render one frame in the Scene view after changing it. Tube lights are not

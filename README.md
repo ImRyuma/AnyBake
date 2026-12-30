@@ -26,6 +26,7 @@ tested so far: reports from AMD and Intel cards are welcome.
 
 - **Light**: every kind of light Unity bakes, skies, glowing materials, cookies, colored glass, metals and mirrors, bounced light, soft shadows, ambient occlusion.
 - **Lightmaps**: plain, directional, MonoSH, SH or RNM, in all of Unity's Mixed light modes, denoised and with their seams fixed.
+- **Shaders**: its own lit shaders for the built-in pipeline and URP, where baked lights shine on smooth surfaces. Yours work too.
 - **Probes**: light probes, reflection probes, Adaptive Probe Volumes, [VRC Light Volumes](https://github.com/REDSIM/VRCLightVolumes), and volumes for the shaders that read Bakery's.
 - **Built-in pipeline, URP and HDRP**, and VRChat worlds.
 - **[One button to switch from Bakery](Docs~/guide.md#coming-from-bakery)**: lights, sky, settings and materials.

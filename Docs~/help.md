@@ -132,7 +132,7 @@ If metals look black inside a reflection, raise *Reflection Bounces* to 2, in *W
 
 ### Normal maps look flat
 
-Set *Directional* (Advanced mode) to *Dominant Direction*, or to *MonoSH* if your shader reads it, and bake.
+Set *Directional* (Advanced mode) to *Dominant Direction*, or to *MonoSH* if your shader reads it ([AnyBake's](guide.md#anybakes-shaders) do), and bake.
 
 ### Materials look wrong since I chose SH or RNM
 

@@ -92,10 +92,11 @@ namespace AnyBake
         {
             EditorApplication.hierarchyChanged -= Rescan;
             EditorSceneManager.activeSceneChangedInEditMode -= SceneChanged;
+            TexelView.Hide();
         }
         void OnFocus() { Rescan(); }
         void OnSelectionChange() { Repaint(); }
-        void Rescan() { noUv = null; lightmapped = -1; Repaint(); }
+        void Rescan() { noUv = null; lightmapped = -1; if (TexelView.On) TexelView.Show(settings); Repaint(); }
         void SceneChanged(UnityEngine.SceneManagement.Scene a, UnityEngine.SceneManagement.Scene b) { LoadSceneSettings(); Rescan(); }
 
         // A baked scene keeps the settings it was baked with: reopen with them.
@@ -270,7 +271,7 @@ namespace AnyBake
             int c = Mathf.Max(0, Array.IndexOf(Compressions, settings.compression));
             settings.compression = Compressions[EditorGUILayout.Popup(new GUIContent("Compression", "Texture compression of the lightmaps. None keeps full quality but takes far more memory."), c, CompressionNames)];
             int dir = EditorGUILayout.Popup(new GUIContent("Directional", "Shows normal maps in baked light. Dominant Direction: Unity's format, for any shader. MonoSH: sharper relief and shine, " +
-                "in Bakery's format, for shaders with a MonoSH option (Bakery, Mochie, VRChat Standard Lite): turn it on in the materials. Other shaders still show it, a little less exact. " +
+                "in Bakery's format, for shaders with a MonoSH option (AnyBake's own, set by the bake; Bakery, Mochie, VRChat Standard Lite: turn it on in the materials). Other shaders still show it, a little less exact. " +
                 "Both take one more texture per lightmap. SH: MonoSH with a direction for each color, 3 more textures. RNM: Bakery's older format, 2 more. " +
                 "SH and RNM show right only on materials set to them, and a script binds them: not for VRChat worlds."),
                 settings.Format, DirectionalNames);
@@ -341,6 +342,7 @@ namespace AnyBake
 
                 string memory = SystemCheck.MemoryProblem(settings);
                 if (memory != null) { EditorGUILayout.Space(4); EditorGUILayout.HelpBox(memory, MessageType.Warning); }
+                TexelsGUI();
                 EditorGUILayout.Space(10);
                 if (EditorApplication.isPlayingOrWillChangePlaymode) EditorGUILayout.HelpBox("Leave Play mode to bake.", MessageType.Info);
                 bool idle = !EditorApplication.isPlayingOrWillChangePlaymode && !Lightmapping.isRunning;
@@ -379,6 +381,19 @@ namespace AnyBake
                     EditorGUIUtility.PingObject(AssetDatabase.LoadAssetAtPath<DefaultAsset>(folder));
             }
             EditorGUILayout.EndScrollView();
+        }
+
+        // The texel view (see TexelView), and how many lightmaps to expect.
+        float texelsFor; int texelsSize;
+        void TexelsGUI()
+        {
+            EditorGUILayout.Space(4);
+            bool on = GUILayout.Toggle(TexelView.On, new GUIContent("Show Texels In Scene View", "Before a bake: draws the lightmap texels each object would get. Green: the detail asked. Red: less, blue: more, from Scale In Lightmap or because the object does not fit in one lightmap."), EditorStyles.miniButton, GUILayout.Width(180));
+            bool changed = on && TexelView.On && GUIUtility.hotControl == 0 && (texelsFor != settings.texelsPerUnit || texelsSize != settings.atlasSize); // not while a slider is dragged
+            if (on && !TexelView.On || changed) { texelsFor = settings.texelsPerUnit; texelsSize = settings.atlasSize; TexelView.Show(settings); }
+            else if (!on && TexelView.On) TexelView.Hide();
+            if (TexelView.On) GUILayout.Label("About " + TexelView.Lightmaps + " lightmap(s) of " + settings.atlasSize + "px, terrains not counted." +
+                (TexelView.Short > 0 ? " " + TexelView.Short + " object(s) do not fit in one and get less detail: raise Lightmap Size or split them." : ""), sub);
         }
 
         // Lighting states: bakes kept under a name, to switch between in the game (AnyBakeStorage.Show).

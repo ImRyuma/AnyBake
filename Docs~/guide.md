@@ -6,6 +6,8 @@
 - [Settings](#settings)
 - [Baking only a part](#baking-only-a-part)
 - [Probes and volumes](#probes-and-volumes)
+- [AnyBake's shaders](#anybakes-shaders)
+- [IES files](#ies-files)
 - [Coming from Bakery](#coming-from-bakery)
 - [Lighting states: day, night, power off](#lighting-states-day-night-power-off)
 - [Rooms and props made while the game runs](#rooms-and-props-made-while-the-game-runs)
@@ -53,7 +55,7 @@ The window has three modes, picked at the top. **Simple** shows the first two se
 | Directional | Off | Shows normal maps in baked light, see [the formats](features.md#lightmaps). *Dominant Direction* works with any shader. |
 | Light Probes | On | Also bakes the light probes, which light what moves. |
 | Denoise | On | Cleans bounced light. Direct light is never blurred. |
-| Fix Seams | On | No line where two parts of the lightmap UVs meet. |
+| Fix Seams | On | No line where two parts of the lightmap UVs meet, nor between objects that share an edge, such as pieces of a wall. |
 | Indirect Intensity | 1 | Brightness of bounced light, as Unity's setting. |
 | Albedo Boost | 1 | Brightens the colors light bounces off, as Unity's setting. |
 | Metals Reflect | On | Metals and mirrors send on the light they reflect. Off: next to nothing, as Unity's bake. |
@@ -65,6 +67,9 @@ The window has three modes, picked at the top. **Simple** shows the first two se
 | Hardware Ray Tracing | On | Off: software ray tracing, on any card. |
 | Probe Directions, Probe Samples | 256, 64 | Rays around each light probe, and paths for each of them. |
 | Material Texture Size | 256 | Size at which textures are read to color bounced light. |
+
+**Show Texels In Scene View** draws, before a bake, the lightmap texels each object would get. Green: the detail asked. Towards red: less, towards blue: more, from *Scale In Lightmap*
+or because an object does not fit in one lightmap. The window then says about how many lightmaps to expect.
 
 ## Baking only a part
 
@@ -88,6 +93,28 @@ Once a scene is baked (Advanced and Expert modes):
 - **[VRC Light Volumes](https://github.com/REDSIM/VRCLightVolumes)** 3.0 or newer: set *Baking Mode* to **Custom Lightmapper** on the Light Volume Manager, and every bake lights them. In the
   other modes AnyBake leaves them as they are.
 
+## AnyBake's shaders
+
+**AnyBake/Standard** (built-in pipeline, VRChat worlds) and **AnyBake/URP Lit** (URP 12 or newer) are Unity's own lit shaders, with what those leave out of baked light. Pick one in a
+material's shader menu: its colors, textures and settings stay. They are optional: AnyBake bakes for any shader. They add, under *Baked Light*:
+
+| | At first | |
+|---|---|---|
+| Directional | set by the bake | Reads all of AnyBake's and Bakery's formats: Dominant Direction, MonoSH, SH, RNM. |
+| Highlights | On | Baked lights shine on smooth surfaces. Needs lightmaps with a direction: bake with *Directional* set to *MonoSH*. |
+| Smooth Lightmap | Off | Softer filtering: no staircase along shadows of coarse lightmaps. Light may leak along edges if the lightmap UVs have small margins. |
+| Dim Reflections In The Dark | Off | Weakens reflections where little baked light arrives, so that a shiny floor does not glow in a dark corner. |
+| Steady Highlights | On | Small or bumpy shapes no longer flicker from afar, in VR above all. |
+| AnyBake Volume | Off | Lights moving objects from the [AnyBake Volume](#probes-and-volumes) they are in, instead of light probes. |
+
+Left out: HDRP, URP Lit's specular workflow and clear coat. With the built-in pipeline's deferred renderer, these materials are drawn in forward.
+
+## IES files
+
+An IES file holds how strongly a real lamp shines in each direction. Right-click it, **Create > AnyBake > Light Cookie From IES File**, and set the result as the *Cookie* of a **point light**:
+straight down in the file is straight down for a light that is not turned. The cookie holds the shape only, its strongest direction at full strength; the light's *Intensity* sets how bright
+it is. For the bake to use it, *Project Settings > Editor > Enable baked cookies support* must be on. Only files of type C are read, nearly all of them.
+
 ## Coming from Bakery
 
 Open the scene and press **Switch from Bakery** in the window (or **Bake**, which asks). Nothing to set up again:
@@ -95,11 +122,12 @@ Open the scene and press **Switch from Bakery** in the window (or **Bake**, whic
 - Bakery's direct, point, cone, cookie and area lights become Unity lights that give the same light. Its Sky Light and Light Meshes are read as they are.
 - Its settings are copied: texels per unit, bounces, samples, lightmap size, directional mode, denoising, seams, ambient occlusion.
 - Its volumes become AnyBake Volumes, which the same shaders read.
+- Its IES files become [cookies](#ies-files): check how bright these lights are. Its Light Filters keep coloring the light.
 - SH, RNM and MonoSH scenes stay in their format, and their materials are left as they are. In a VRChat world, SH and RNM become MonoSH, on the materials
   too (Bakery's own shaders, Mochie, Poiyomi, Filamented, z3y; only Bakery's and Mochie's were tried), since VRChat removes the script that binds
   them. A Poiyomi material that is locked has to be unlocked first.
 
-What has no equivalent is listed at the end: IES files, light bitmasks, lightmap groups, volumes that turn. The scene as it was is kept in a copy named
+What has no equivalent is listed at the end: light bitmasks, lightmap groups, volumes that turn. The scene as it was is kept in a copy named
 `(Bakery)`, and Bakery's components stay in the scene, switched off. From scripts: `BakeryImport.Switch(settings, notes)`.
 
 One light at a time on a floor, against Bakery 1.98's own bakes: 31 cases (falloffs, cones, sun, soft shadows, areas, sky colors and pictures) are within 3% of its light,
@@ -150,7 +178,7 @@ Settings baked before). The exit code is 1 when one failed. It needs a graphics 
 
 ### Highlights from baked light
 
-Baked light normally makes nothing shine. With *Directional* set to **MonoSH**, `Packages/com.imryuma.anybake/Runtime/AnyBakeMonoSH.hlsl` gives
+[AnyBake's shaders](#anybakes-shaders) have them. For your own: with *Directional* set to **MonoSH**, `Packages/com.imryuma.anybake/Runtime/AnyBakeMonoSH.hlsl` gives
 your shaders a highlight where most of a surface's baked light comes from:
 
 - Shader Graph (URP): a **Custom Function** node, Type *File*, Source this file, Name `AnyBakeMonoSH`, inputs `LightmapUV` (Vector2, UV1),

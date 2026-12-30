@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- **AnyBake's own shaders**, *AnyBake/Standard* (built-in pipeline, VRChat worlds) and *AnyBake/URP Lit*: Unity's lit shaders, with highlights from
+  baked light, every lightmap format (the bake sets it on the materials), AnyBake Volumes, and options to smooth coarse lightmaps, to dim
+  reflections in the dark and to keep far highlights from flickering.
+- **Fixed: bands and blocks around lamps on MonoSH and Dominant Direction lightmaps.** Their direction maps were compressed too much. They take the same
+  video memory as before on PC, about twice as much on Android; set *Compression* to *Low Quality* there to go back.
+- **No line between objects that continue each other**, such as pieces of a wall or a floor, when they share an edge and a lightmap. *Fix Seams* did this within one object
+  only. It now also covers direction maps, SH and shadowmasks.
+- Light on round objects of few sides fades smoothly, instead of ending in steps where their flat sides turn away.
+- **IES files**: right-click one, *Create > AnyBake > Light Cookie From IES File*, and set the cookie on a point light. Switching from Bakery does it for its IES lights.
+- **Show Texels In Scene View**: before a bake, the lightmap texels each object would get, and about how many lightmaps to expect.
+- Scenes switched from Bakery keep the color of its *Light Filters*.
+
 ## 0.7.0-beta.1 - 2026-12-29
 
 - **Time saved**: one piece of colored glass no longer doubles the rays of the whole scene, a path of light that ends makes room for the next at

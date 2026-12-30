@@ -77,6 +77,19 @@ namespace AnyBake
             float mode = ModeProperty(m) != null ? m.GetFloat(ModeProperty(m)) : 0;
             return mode == 1 ? 3 : mode == 2 ? 4 : mode == 3 ? 2 : 0;
         }
+        // AnyBake's own shaders read every format: the bake tells their materials which one. Returns how many changed.
+        internal static int TellFormat(IEnumerable<Renderer> renderers, int format)
+        {
+            int mode = format == 3 ? 1 : format == 4 ? 2 : format == 2 ? 3 : 0, n = 0;
+            foreach (var m in renderers.SelectMany(r => r.sharedMaterials).Where(m => m && Baker.OwnShader(m.shader) && m.GetFloat("_BakeryMode") != mode).Distinct().ToArray())
+            {
+                m.SetFloat("_BakeryMode", mode);
+                LitShaderGUI.SetKeywords(m);
+                EditorUtility.SetDirty(m);
+                n++;
+            }
+            return n;
+        }
         static bool ModeKeyword(string k, string mode) { return k == "BAKERY_" + mode || k == "_BAKERY_" + mode; }
         // Mochie and Poiyomi, Filamented, z3y: 0 none, 1 SH, 2 RNM, 3 MonoSH.
         static string ModeProperty(Material m) { return new[] { "_BakeryMode", "_Bakery", "Bakery" }.FirstOrDefault(m.HasProperty); }
@@ -110,7 +123,8 @@ namespace AnyBake
             s.bakeryScene = true;
 
             if (Baker.Hdrp) notes.Add("HDRP gives lights other units: check their brightness.");
-            int masked = 0, clouds = 0, ies = 0, cookies = 0;
+            int masked = 0, clouds = 0, cookies = 0;
+            var ies = new List<string>();
             foreach (var c in Waiting())
             {
                 string type = c.GetType().Name;
@@ -147,7 +161,13 @@ namespace AnyBake
                     l.range = Number(c, "cutoff", 10); l.shadowRadius = spread * LampSpread;
                     l.cookie = shape == 1 ? Asset<Texture>(c, "cookie") : shape == 2 ? Asset<Texture>(c, "cubemap") : null;
                     if (l.type == LightType.Spot) { l.spotAngle = Number(c, "angle", 30); l.innerSpotAngle = l.spotAngle * (shape == 1 ? 0.66f : Number(c, "innerAngle") / 100); }
-                    if (shape == 3) ies++;
+                    if (shape == 3)
+                    {
+                        var file = Asset<Object>(c, "iesFile");
+                        try { l.cookie = file ? IesCookie.Make(AssetDatabase.GetAssetPath(file), Number(c, "directionMode") > 0, System.IO.Path.GetDirectoryName(scene.path).Replace('\\', '/')) : null; }
+                        catch (InvalidOperationException e) { notes.Add(c.name + " shines evenly now. " + e.Message); }
+                        if (l.cookie) ies.Add(c.name);
+                    }
                     if (l.cookie) cookies++;
                 }
                 else // on an area light: only its color, brightness and reach are Bakery's
@@ -203,7 +223,7 @@ namespace AnyBake
 
             if (masked > 0) notes.Add(masked + " light(s) use Bakery's Bitmask: AnyBake lets every light reach every object.");
             if (clouds > 0) notes.Add(clouds + " sun(s) lose their cloud shadow texture.");
-            if (ies > 0) notes.Add(ies + " light(s) use an IES file and shine evenly now: import the file in Unity and set it as their Cookie.");
+            if (ies.Count > 0) notes.Add(ies.Count + " light(s) keep the shape of their IES file, now a cookie: check how bright they are (" + string.Join(", ", ies.Take(3)) + (ies.Count > 3 ? "..." : "") + ").");
             if (cookies > 0 && !EditorSettings.enableCookiesInLightmapper) notes.Add(cookies + " light(s) have a cookie, and this project bakes none: turn on Project Settings > Editor > Enable baked cookies support.");
             if (Find("BakerySkyLight").Count(c => c.isActiveAndEnabled) > 1) notes.Add("Only one Sky Light is used.");
             int near = Find("BakeryLightMesh").Count(c => c.isActiveAndEnabled && c.GetComponent<MeshRenderer>() && Number(c, "cutoff", 100) < 100);
@@ -250,6 +270,10 @@ namespace AnyBake
             map = Asset<Texture>(c, "texture");
             return true;
         }
+
+        // The picture that colors light going through a mesh with Bakery's Light Filter, null without one.
+        internal static Func<Renderer, Texture> Filter = ReadFilter; // the self-test puts its own here
+        static Texture ReadFilter(Renderer r) { var c = r.GetComponent("BakeryLightFilter") as MonoBehaviour; return c && c.enabled ? Asset<Texture>(c, "texture") : null; }
 
         // Bakery's sky: black without a Sky Light. cube: null for one color.
         internal static Color Sky(out Cubemap cube, out Quaternion turn, out bool upperHalf)

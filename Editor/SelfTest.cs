@@ -86,12 +86,197 @@ namespace AnyBake
             }
         }
 
+        // AnyBake's own shaders, seen by a camera: a floor in a slanted sun, under every lightmap format, then with a normal map that leans each way.
+        // Also what else is drawn or read from a file: IES files, Bakery's Light Filter, the texel view's plan.
+        internal static void OwnShaders()
+        {
+            Directory.CreateDirectory("Assets/AnyBakeTest");
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            bool urp = UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline;
+            var mode = RenderSettings.ambientMode; var color = RenderSettings.ambientLight; var reflections = RenderSettings.defaultReflectionMode;
+            RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat; RenderSettings.ambientLight = Color.black;
+            RenderSettings.defaultReflectionMode = UnityEngine.Rendering.DefaultReflectionMode.Custom; // no reflection but the baked highlight
+            var floor = GameObject.CreatePrimitive(PrimitiveType.Quad); floor.transform.eulerAngles = new Vector3(90, 0, 0); floor.transform.localScale = new Vector3(4, 4, 1);
+            GameObjectUtility.SetStaticEditorFlags(floor, StaticEditorFlags.ContributeGI);
+            Func<string, Material> make = name => { var m = new Material(Shader.Find(name)); m.SetColor(urp ? "_BaseColor" : "_Color", Color.white); m.SetFloat(urp ? "_Smoothness" : "_Glossiness", 0); return m; };
+            var own = make(urp ? "AnyBake/URP Lit" : "AnyBake/Standard"); LitShaderGUI.SetKeywords(own);
+            var plain = make(urp ? "Universal Render Pipeline/Lit" : "Standard");
+            var r = floor.GetComponent<MeshRenderer>(); r.sharedMaterial = own;
+            // The quad's texture runs along +x and +z on the floor. The sun comes from both, at 55 degrees.
+            var sun = NewLight("Sun"); sun.type = LightType.Directional; sun.lightmapBakeType = LightmapBakeType.Baked; sun.shadows = LightShadows.Hard; sun.color = Color.white;
+            sun.intensity = 1; sun.transform.rotation = Quaternion.LookRotation(-new Vector3(1, 1, 1));
+            var cam = new GameObject("Camera").AddComponent<Camera>(); cam.clearFlags = CameraClearFlags.SolidColor; cam.backgroundColor = Color.black; cam.allowMSAA = false; cam.allowHDR = true;
+            cam.transform.position = new Vector3(0, 5, 0); cam.transform.eulerAngles = new Vector3(90, 0, 0); cam.fieldOfView = 10;
+            var rt = new RenderTexture(16, 16, 24, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear); var px = new Texture2D(16, 16, TextureFormat.RGBAFloat, false, true);
+            Func<Color> see = () => { cam.targetTexture = rt; cam.Render(); cam.Render(); RenderTexture.active = rt; px.ReadPixels(new Rect(0, 0, 16, 16), 0, 0); px.Apply(); RenderTexture.active = null; return px.GetPixel(8, 8); };
+            Func<float, float, Texture2D> leaning = (x, y) => { var n = new Vector3(x, y, 1).normalized; var t = new Texture2D(2, 2, TextureFormat.RGBA32, false, true); t.SetPixels(Enumerable.Repeat(new Color(n.x / 2 + 0.5f, n.y / 2 + 0.5f, n.z / 2 + 0.5f, 1), 4).ToArray()); t.Apply(); return t; };
+            var maps = new[] { leaning(0.5f, 0), leaning(-0.5f, 0), leaning(0, 0.5f), leaning(0, -0.5f) };
+            EditorSceneManager.SaveScene(scene, "Assets/AnyBakeTest/Shaders.unity");
+            var s = new BakeSettings { texelsPerUnit = 4, atlasSize = 256, samples = 16, bounces = 0, denoise = false, lightProbes = false };
+            float unityFloor = 0; float[] unityLean = null; bool async = ShaderUtil.allowAsyncCompilation; ShaderUtil.allowAsyncCompilation = false;
+            // What Unity's shader does to the plain lightmap under each normal map (screen space occlusion may see it) is not the format's doing.
+            own.SetFloat("_BakedSpecular", 0);
+            foreach (int format in new[] { 0, 1, 2, 3, 4 })
+            {
+                s.Format = format;
+                r.sharedMaterial = own; own.SetTexture("_BumpMap", null); LitShaderGUI.SetKeywords(own);
+                Baker.Bake(s);
+                if (format == 1 || format == 2) { var kept = LightmapSettings.lightmaps[0].lightmapDir.format; Check(kept == TextureFormat.BC7, "direction maps are stored without bands (" + kept + ")"); }
+                float told = own.GetFloat("_BakeryMode"), flat = see().g;
+                if (format == 0)
+                {
+                    r.sharedMaterial = plain; unityFloor = see().g; plain.EnableKeyword("_NORMALMAP");
+                    unityLean = maps.Select(m => { plain.SetTexture("_BumpMap", m); return see().g / unityFloor; }).ToArray();
+                    plain.SetTexture("_BumpMap", null); plain.DisableKeyword("_NORMALMAP"); r.sharedMaterial = own;
+                }
+                own.SetFloat("_BicubicLightmap", 1); LitShaderGUI.SetKeywords(own); float smooth = see().g; own.SetFloat("_BicubicLightmap", 0);
+                var lean = maps.Select((m, i) => { own.SetTexture("_BumpMap", m); LitShaderGUI.SetKeywords(own); return see().g / unityLean[i]; }).ToArray();
+                bool follows = format == 0 ? lean.All(v => Mathf.Abs(v - flat) < 0.02f) : lean[0] > flat * 1.03f && lean[2] > flat * 1.03f && lean[1] < flat * 0.93f && lean[3] < flat * 0.93f;
+                Check(told == (format == 3 ? 1 : format == 4 ? 2 : format == 2 ? 3 : 0) && unityFloor > 0.05f && Mathf.Abs(flat / unityFloor - 1) < (format == 2 || format == 3 ? 0.16f : 0.03f) && Mathf.Abs(smooth / flat - 1) < 0.02f && follows,
+                    "AnyBake's shader reads format " + format + " (Unity's " + unityFloor + ", own " + flat + ", smooth " + smooth + ", leaning " + string.Join(" ", lean) + ")");
+            }
+            // Baked highlight: a glossy black floor, seen from where the sun mirrors and from elsewhere.
+            own.SetTexture("_BumpMap", null); own.SetColor(urp ? "_BaseColor" : "_Color", Color.black); own.SetFloat(urp ? "_Smoothness" : "_Glossiness", 0.8f);
+            foreach (int format in new[] { 2, 3 })
+            {
+                s.Format = format; Baker.Bake(s);
+                Func<Vector3, float> from = d => { cam.transform.position = d.normalized * 5; cam.transform.LookAt(Vector3.zero); return see().g; };
+                own.SetFloat("_BakedSpecular", 1); LitShaderGUI.SetKeywords(own);
+                float mirror = from(new Vector3(-1, 1, -1)), beside = from(new Vector3(1, 1, 1));
+                own.SetFloat("_BakedSpecular", 0); LitShaderGUI.SetKeywords(own); float off = from(new Vector3(-1, 1, -1)); own.SetFloat("_BakedSpecular", 1);
+                Check(mirror > 0.05f && mirror > beside * 3 && off < mirror * 0.2f, "baked highlights show where the light mirrors, format " + format + " (" + mirror + ", beside " + beside + ", off " + off + ")");
+            }
+            ShaderUtil.allowAsyncCompilation = async;
+            UnityEngine.Object.DestroyImmediate(sun.gameObject);
+            Func<Texture2D[], float, float, Color> at = (m, x, z) => { var o = r.lightmapScaleOffset; return m[r.lightmapIndex].GetPixelBilinear((x / 4 + 0.5f) * o.x + o.z, (z / 4 + 0.5f) * o.y + o.w); };
+            s.Format = 0; s.samples = 64;
+
+            // The texel view counts what the bake makes.
+            int count; var plan = Baker.Plan(s, out count); Baker.Bake(s);
+            Check(count == LightmapSettings.lightmaps.Length && plan.Count == 1 && Mathf.Abs(plan[0].detail - 4) < 0.01f && Mathf.Abs(plan[0].scale.x - r.lightmapScaleOffset.x * LightmapSettings.lightmaps[0].lightmapColor.width) < 0.01f, "the texel view shows what a bake gives (" + count + " lightmap, " + (plan.Count > 0 ? plan[0].detail : 0) + " texels per unit)");
+
+            s.texelsPerUnit = 20;
+            // IES: a lamp that shines within 60 degrees of straight down, on the side of +x (90 degrees around) only, at half strength further than 30 degrees out.
+            var lines = "IESNA:LM-63-2002\n[TEST] AnyBake\nTILT=NONE\n1 1000 1 5 5 1 2 0 0 0\n1 1 10\n0 30 31 60 61\n0 90 180 270 360\n";
+            var profile = IesCookie.Read(lines + "100 0 0 0 0\n800 800 400 400 0\n100 0 0 0 0\n100 0 0 0 0\n100 0 0 0 0");
+            var fold = IesCookie.Read("TILT=INCLUDE\n1\n2\n0 90\n1 1\n1 1000 1 2 2 1 2 0 0 0\n1 1 10\n0 90\n0 90\n10 10\n5 5"); // a quarter of the turn stands for all of it
+            string refused = null; try { IesCookie.Read(lines + "100 0"); } catch (FormatException e) { refused = e.Message; }
+            Func<float, float, Vector3> dir = (down, around) => new Vector3(Mathf.Sin(down) * Mathf.Sin(around), -Mathf.Cos(down), Mathf.Sin(down) * Mathf.Cos(around));
+            float quarter = Mathf.PI / 2;
+            Check(Mathf.Abs(profile.At(dir(0.4f, quarter)) - 1) < 0.01f && Mathf.Abs(profile.At(dir(0.8f, quarter)) - 0.5f) < 0.01f && profile.At(dir(0.8f, -quarter)) < 0.01f && profile.At(Vector3.up) == 0
+                && Mathf.Abs(fold.At(dir(1, 3 * quarter)) - 0.5f) < 0.01f && Mathf.Abs(fold.At(dir(1, 2 * quarter)) - 1) < 0.01f && refused != null, "IES files are read, half and quarter turns filled in, a cut one refused (" + refused + ")");
+            var lamp = NewLight("Lamp"); lamp.type = LightType.Point; lamp.lightmapBakeType = LightmapBakeType.Baked; lamp.range = 10; lamp.color = Color.white; lamp.shadows = LightShadows.None; lamp.transform.position = Vector3.up;
+            bool cookies = EditorSettings.enableCookiesInLightmapper;
+            try
+            {
+                EditorSettings.enableCookiesInLightmapper = true;
+                var bare = Baker.Bake(s); float near = at(bare, 0.4f, 0).r, far = at(bare, 1, 0).r;
+                foreach (bool forward in new[] { false, true })
+                {
+                    lamp.cookie = IesCookie.Draw(profile, forward); lamp.transform.rotation = forward ? Quaternion.LookRotation(Vector3.down, Vector3.forward) : Quaternion.identity;
+                    var shaped = Baker.Bake(s);
+                    // Pointed down, the lamp's own left and right are the floor's, and its up is +z.
+                    float a = at(shaped, 0.4f, 0).r / near, b = at(shaped, 1, 0).r / far, c = at(shaped, -1, 0).r / far;
+                    Check(Mathf.Abs(a - 1) < 0.06f && Mathf.Abs(b - 0.5f) < 0.06f && c < 0.03f, "an IES cookie shapes a baked lamp" + (forward ? " along its axis" : "") + " (" + a + ", " + b + ", other side " + c + ")");
+                    UnityEngine.Object.DestroyImmediate(lamp.cookie);
+                }
+            }
+            finally { EditorSettings.enableCookiesInLightmapper = cookies; }
+
+            // Bakery's Light Filter: what goes through takes its picture's color; without one, the same panel blocks the light.
+            lamp.cookie = null; lamp.transform.position = Vector3.up * 2; lamp.shadows = LightShadows.Hard;
+            var bareMaps = Baker.Bake(s); Color open = at(bareMaps, 0.1f, 0.1f);
+            var pane = GameObject.CreatePrimitive(PrimitiveType.Quad); pane.transform.eulerAngles = new Vector3(90, 0, 0); pane.transform.position = Vector3.up; pane.transform.localScale = Vector3.one * 3;
+            pane.GetComponent<MeshRenderer>().scaleInLightmap = 0; GameObjectUtility.SetStaticEditorFlags(pane, StaticEditorFlags.ContributeGI); pane.GetComponent<MeshRenderer>().sharedMaterial = plain;
+            var red = new Texture2D(1, 1, TextureFormat.RGBA32, false, true); red.SetPixel(0, 0, new Color(1, 0, 0)); red.Apply();
+            var filter = BakeryImport.Filter;
+            try
+            {
+                s.bakeryScene = true;
+                BakeryImport.Filter = x => null; Color blocked = at(Baker.Bake(s), 0.1f, 0.1f);
+                BakeryImport.Filter = x => x.gameObject == pane ? red : null; Color through = at(Baker.Bake(s), 0.1f, 0.1f);
+                Check(open.r > 0.01f && blocked.r < 0.001f && Mathf.Abs(through.r / open.r - 1) < 0.1f && through.g < open.g * 0.02f, "Bakery's Light Filter colors the light (" + open + ", blocked " + blocked + ", filtered " + through + ")");
+            }
+            finally { BakeryImport.Filter = filter; }
+            Baker.Clear();
+            RenderSettings.ambientMode = mode; RenderSettings.ambientLight = color; RenderSettings.defaultReflectionMode = reflections;
+            cam.targetTexture = null; rt.Release(); UnityEngine.Object.DestroyImmediate(px);
+        }
+
+        // A tube of ten sides with smooth normals: sunlight fades out around it as on a round one, instead of ending in steps where its flat sides turn away.
+        internal static void RoundShapes()
+        {
+            Directory.CreateDirectory("Assets/AnyBakeTest");
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            const int sides = 10;
+            var around = Enumerable.Range(0, sides + 1).Select(i => new Vector3(Mathf.Cos(i * 2 * Mathf.PI / sides), 0, Mathf.Sin(i * 2 * Mathf.PI / sides))).ToArray();
+            var mesh = new Mesh { vertices = around.SelectMany(d => new[] { d, d + Vector3.up }).ToArray(), normals = around.SelectMany(d => new[] { d, d }).ToArray() };
+            mesh.uv = mesh.uv2 = Enumerable.Range(0, sides + 1).SelectMany(i => new[] { new Vector2(i / (float)sides, 0), new Vector2(i / (float)sides, 1) }).ToArray();
+            mesh.triangles = Enumerable.Range(0, sides).SelectMany(i => new[] { i * 2, i * 2 + 1, i * 2 + 2, i * 2 + 2, i * 2 + 1, i * 2 + 3 }).ToArray();
+            var tube = new GameObject("Tube", typeof(MeshFilter), typeof(MeshRenderer)); tube.GetComponent<MeshFilter>().sharedMesh = mesh;
+            GameObjectUtility.SetStaticEditorFlags(tube, StaticEditorFlags.ContributeGI);
+            var r = tube.GetComponent<MeshRenderer>(); r.sharedMaterial = new Material(Shader.Find(UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline ? "Universal Render Pipeline/Lit" : "Standard"));
+            var sun = NewLight("Sun"); sun.type = LightType.Directional; sun.lightmapBakeType = LightmapBakeType.Baked; sun.shadows = LightShadows.Hard; sun.color = Color.white; sun.intensity = 1;
+            var to = new Vector3(Mathf.Cos(0.2f), 0, Mathf.Sin(0.2f)); sun.transform.rotation = Quaternion.LookRotation(-to);
+            var mode = RenderSettings.ambientMode; var color = RenderSettings.ambientLight; RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat; RenderSettings.ambientLight = Color.black;
+            EditorSceneManager.SaveScene(scene, "Assets/AnyBakeTest/Round.unity");
+            foreach (bool hardware in new[] { true, false })
+            {
+                var maps = Baker.Bake(new BakeSettings { texelsPerUnit = 20, atlasSize = 256, samples = 16, bounces = 0, denoise = false, lightProbes = false, hardwareRT = hardware });
+                float worst = 0; int at = 0; var o = r.lightmapScaleOffset;
+                for (int i = 0; i < 200; i++)
+                {
+                    float x = (i + 0.5f) / 200 * sides; int side = (int)x;
+                    var n = Vector3.Lerp(around[side], around[side + 1], x - side).normalized; // as the sides are shaded
+                    float off = Mathf.Abs(maps[r.lightmapIndex].GetPixelBilinear(x / sides * o.x + o.z, 0.5f * o.y + o.w).r - Mathf.Max(0, Vector3.Dot(n, to)));
+                    if (off > worst) { worst = off; at = i; }
+                }
+                Check(worst < 0.1f, "light fades around a tube of ten sides as on a round one (off by " + worst + " at most, at " + at + ", " + Baker.LastBackend + ")");
+            }
+            RenderSettings.ambientMode = mode; RenderSettings.ambientLight = color;
+        }
+
+        // Two pieces of floor side by side, one turned: along the edge they share, the lightmap and the direction map must read the same through both.
+        internal static void Joints()
+        {
+            Directory.CreateDirectory("Assets/AnyBakeTest");
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var mode = RenderSettings.ambientMode; var color = RenderSettings.ambientLight; RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat; RenderSettings.ambientLight = Color.white * 0.5f;
+            var pieces = new[] { 0f, 1f }.Select(x =>
+            {
+                var g = GameObject.CreatePrimitive(PrimitiveType.Quad); g.transform.position = new Vector3(x, 0, 0); g.transform.eulerAngles = new Vector3(90, x * 90, 0);
+                GameObjectUtility.SetStaticEditorFlags(g, StaticEditorFlags.ContributeGI); return g.GetComponent<MeshRenderer>();
+            }).ToArray();
+            var lamp = NewLight("Lamp"); lamp.type = LightType.Point; lamp.lightmapBakeType = LightmapBakeType.Baked; lamp.range = 5; lamp.color = Color.white; lamp.shadows = LightShadows.None; lamp.transform.position = new Vector3(0.6f, 0.4f, 0.1f);
+            EditorSceneManager.SaveScene(scene, "Assets/AnyBakeTest/Joints.unity");
+            var s = new BakeSettings { texelsPerUnit = 8, atlasSize = 256, samples = 64, bounces = 1, denoise = false, lightProbes = false }; s.Format = 2;
+            Func<Vector2> gaps = () =>
+            {
+                var light = Baker.Bake(s)[0]; var dir = new Texture2D(2, 2, TextureFormat.RGBA32, false, true); dir.LoadImage(File.ReadAllBytes(Baker.OutputFolder(scene) + "/Lightmap-0_dir.png"));
+                var sum = Vector2.zero;
+                for (float z = -0.45f; z < 0.46f; z += 0.05f)
+                {
+                    var seen = pieces.Select(r =>
+                    {
+                        Vector2 at = (Vector2)r.transform.InverseTransformPoint(new Vector3(0.5f, 0, z)) + Vector2.one / 2; var o = r.lightmapScaleOffset;
+                        at = new Vector2(at.x * o.x + o.z, at.y * o.y + o.w) - Vector2.one * 0.5f / light.width; // read like the GPU
+                        return new[] { light.GetPixelBilinear(at.x, at.y), dir.GetPixelBilinear(at.x, at.y) };
+                    }).ToArray();
+                    sum += new Vector2(Mathf.Abs(seen[0][0].r - seen[1][0].r), Mathf.Abs(seen[0][1].r - seen[1][1].r));
+                }
+                UnityEngine.Object.DestroyImmediate(dir); return sum;
+            };
+            s.fixSeams = false; var off = gaps(); s.fixSeams = true; var on = gaps();
+            Check(on.x < off.x * 0.3f && on.y < off.y * 0.4f, "two objects side by side read the same light and direction where they meet (light " + off.x + " -> " + on.x + ", direction " + off.y + " -> " + on.y + ")");
+            RenderSettings.ambientMode = mode; RenderSettings.ambientLight = color;
+        }
+
         public static void Run()
         {
             try
             {
                 failed = 0;
-                if (!Baker.Hdrp) { WallFoot(); LampRings(); } // HDRP has no flat sky, and other units
+                if (!Baker.Hdrp) { WallFoot(); LampRings(); RoundShapes(); Joints(); OwnShaders(); } // HDRP has no flat sky, and other units
                 var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                 Directory.CreateDirectory("Assets/AnyBakeTest");
 

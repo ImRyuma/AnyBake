@@ -849,6 +849,14 @@ void BakeTexel(uint2 id)
         gMask = 0;
         if (any(Direct(p0, N, true, false, -1, rng, unusedDir) > 0) || any(gMask > 0)) back = -1e6; // a lamp reaches it: not inside anything
     }
+    // Direct light is taken on the round shape that smooth normals stand for (see UVRaster), if nothing stands in between.
+    float3 up = 0;
+    [branch] if (!_Probe)
+    {
+        float high = frac(Nw.w) / (1 - frac(Nw.w)), free = high;
+        float2 unusedAt;
+        [branch] if (high > eps && Hit(p0, N, free, true, unusedAt) < 0) up = N * high;
+    }
     uint near = _Probe ? 0 : LightList(p0);
     bool many = near > 0 && _LightIds[near] > LAMP_RAYS;
     gReach = 0; gSoft = 0;
@@ -898,7 +906,7 @@ void BakeTexel(uint2 id)
             }
             gMask = 0;
             gSpot = uint2((done + s) / 4, seed | 1);
-            dsum += Direct(pj, N, true, ((uint)Nw.w & 1) != 0, -1, rng, lamps) * every;
+            dsum += Direct(pj + up, N, true, ((uint)Nw.w & 1) != 0, -1, rng, lamps) * every;
             gPick = 0; gSpot = 0;
             msum += gMask * every;
             from.mean += lamps.mean * every; from.x += lamps.x * every; from.y += lamps.y * every; from.z += lamps.z * every; from.all += lamps.all * every;
