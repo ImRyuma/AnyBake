@@ -66,9 +66,11 @@ void AnyBakeBaked(float2 uv, float3 normalWS, float3 normalTS, float3 viewDirWS,
     #endif
     float3 n = normalize(normalWS), light = ANYBAKE_READ(AnyBakeColor0), ratio = 0;
     diffuse = light; specular = 0;
+    bool read = false; // by its own maps; else the material is set to a format this object was not baked in
     #if defined(BAKERY_SH)
     if (bakeryLightmapMode == 3)
     {
+        read = true;
         // The direction of each color's light: where it comes from, on average, along x, y and z.
         float3 x = ANYBAKE_READ(AnyBakeAxis0) * 2 - 1, y = ANYBAKE_READ(AnyBakeAxis1) * 2 - 1, z = ANYBAKE_READ(AnyBakeAxis2) * 2 - 1;
         diffuse = light * float3(AnyBakeMonoSHLight(float3(x.r, y.r, z.r), n), AnyBakeMonoSHLight(float3(x.g, y.g, z.g), n), AnyBakeMonoSHLight(float3(x.b, y.b, z.b), n));
@@ -78,20 +80,25 @@ void AnyBakeBaked(float2 uv, float3 normalWS, float3 normalTS, float3 viewDirWS,
     #elif defined(BAKERY_RNM)
     if (bakeryLightmapMode == 2)
     {
+        read = true;
         // Half-Life 2's three directions, in tangent space.
         float3 w = saturate(float3(dot(float3(0.81649658, 0, 0.57735027), normalTS), dot(float3(-0.40824829, 0.70710678, 0.57735027), normalTS), dot(float3(-0.40824829, -0.70710678, 0.57735027), normalTS)));
         diffuse = ANYBAKE_READ(AnyBakeRnm0) * w.x + ANYBAKE_READ(AnyBakeRnm1) * w.y + ANYBAKE_READ(AnyBakeRnm2) * w.z;
     }
-    #elif defined(DIRLIGHTMAP_COMBINED)
-    float4 d = ANYBAKE_READ(AnyBakeColor1);
-    ratio = d.xyz * 2 - 1;
-    #ifdef BAKERY_MONOSH
-    diffuse = light * AnyBakeMonoSHLight(ratio, n);
-    #else
-    diffuse = light * (dot(n, d.xyz - 0.5) + 0.5) / max(1e-4, d.w); // Unity's own decoding
     #endif
+    #ifdef DIRLIGHTMAP_COMBINED
+    if (!read)
+    {
+        float4 d = ANYBAKE_READ(AnyBakeColor1);
+        ratio = d.xyz * 2 - 1;
+        #ifdef BAKERY_MONOSH
+        diffuse = light * AnyBakeMonoSHLight(ratio, n);
+        #else
+        diffuse = light * (dot(n, d.xyz - 0.5) + 0.5) / max(1e-4, d.w); // Unity's own decoding
+        #endif
+    }
     #endif
-    #ifdef _BAKED_SPECULAR
+    #if defined(_BAKED_SPECULAR) && !defined(_SPECULARHIGHLIGHTS_OFF)
     float3 flat;
     if (dot(ratio, ratio) > 1e-6) AnyBakeMonoSH(light, ratio * 0.5 + 0.5, n, viewDirWS, smoothness, flat, specular);
     #endif

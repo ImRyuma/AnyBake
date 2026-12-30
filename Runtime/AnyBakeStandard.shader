@@ -26,6 +26,8 @@ Shader "AnyBake/Standard"
         [Normal] _DetailNormalMap ("Detail Normal", 2D) = "bump" {}
         [Enum(UV0, 0, UV1, 1)] _UVSec ("Detail UVs", Float) = 0
 
+        [HideInInspector] _SpecularHighlights ("Specular Highlights", Float) = 1
+        [HideInInspector] _GlossyReflections ("Reflections", Float) = 1
         [HideInInspector] _BakeryMode ("Directional", Float) = 0 // 0 none or Dominant Direction, 1 SH, 2 RNM, 3 MonoSH
         [HideInInspector] _BakedSpecular ("Highlights From Baked Light", Float) = 1
         [HideInInspector] _BicubicLightmap ("Smooth Lightmap", Float) = 0
@@ -72,7 +74,9 @@ Shader "AnyBake/Standard"
             #pragma shader_feature_local_fragment _SMOOTHNESS_TEXTURE_ALBEDO_CHANNEL_A
             #pragma shader_feature_local_fragment _DETAIL_MULX2
             #pragma shader_feature_local _PARALLAXMAP
+            #pragma shader_feature_local_fragment _SPECULARHIGHLIGHTS_OFF
             #pragma shader_feature_fragment _EMISSION
+            #pragma shader_feature_local_fragment _GLOSSYREFLECTIONS_OFF
             #pragma shader_feature_local_fragment _ BAKERY_MONOSH BAKERY_SH BAKERY_RNM
             #pragma shader_feature_local_fragment _BAKED_SPECULAR
             #pragma shader_feature_local_fragment _BICUBIC_LIGHTMAP
@@ -123,6 +127,9 @@ Shader "AnyBake/Standard"
                 AnyBakeBaked(i.ambientOrLightmapUV.xy, s.normalWorld, normalTS, -s.eyeVec, s.smoothness, diffuse, specular);
                     #if !defined(LIGHTMAP_SHADOW_MIXING) || defined(SHADOWS_SHADOWMASK) || !defined(SHADOWS_SCREEN) // Subtractive: Unity takes the sun's shadow out of the lightmap itself
                     gi.indirect.diffuse = diffuse * occlusion;
+                        #ifdef DYNAMICLIGHTMAP_ON
+                        gi.indirect.diffuse += DecodeRealtimeLightmap(UNITY_SAMPLE_TEX2D(unity_DynamicLightmap, i.ambientOrLightmapUV.zw)) * occlusion;
+                        #endif
                     #endif
                     #ifdef _DIM_REFLECTIONS
                     gi.indirect.specular *= AnyBakeReflectionOcclusion(diffuse);
@@ -160,6 +167,7 @@ Shader "AnyBake/Standard"
             #pragma shader_feature_local_fragment _SMOOTHNESS_TEXTURE_ALBEDO_CHANNEL_A
             #pragma shader_feature_local_fragment _DETAIL_MULX2
             #pragma shader_feature_local _PARALLAXMAP
+            #pragma shader_feature_local_fragment _SPECULARHIGHLIGHTS_OFF
             #pragma multi_compile_fwdadd_fullshadows
             #pragma multi_compile_fog
             #include "UnityStandardCore.cginc"

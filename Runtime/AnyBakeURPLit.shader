@@ -25,6 +25,8 @@ Shader "AnyBake/URP Lit"
         _DetailNormalMapScale ("Scale", Range(0, 2)) = 1
         [Normal] _DetailNormalMap ("Detail Normal", 2D) = "bump" {}
 
+        [HideInInspector] _SpecularHighlights ("Specular Highlights", Float) = 1
+        [HideInInspector] _EnvironmentReflections ("Reflections", Float) = 1
         [HideInInspector] _BakeryMode ("Directional", Float) = 0 // 0 none or Dominant Direction, 1 SH, 2 RNM, 3 MonoSH
         [HideInInspector] _BakedSpecular ("Highlights From Baked Light", Float) = 1
         [HideInInspector] _BicubicLightmap ("Smooth Lightmap", Float) = 0
@@ -79,6 +81,8 @@ Shader "AnyBake/URP Lit"
             #pragma shader_feature_local_fragment _METALLICSPECGLOSSMAP
             #pragma shader_feature_local_fragment _SMOOTHNESS_TEXTURE_ALBEDO_CHANNEL_A
             #pragma shader_feature_local_fragment _OCCLUSIONMAP
+            #pragma shader_feature_local_fragment _SPECULARHIGHLIGHTS_OFF
+            #pragma shader_feature_local_fragment _ENVIRONMENTREFLECTIONS_OFF
             #pragma shader_feature_local_fragment _ BAKERY_MONOSH BAKERY_SH BAKERY_RNM
             #pragma shader_feature_local_fragment _BAKED_SPECULAR
             #pragma shader_feature_local_fragment _BICUBIC_LIGHTMAP
@@ -91,7 +95,9 @@ Shader "AnyBake/URP Lit"
             #pragma multi_compile_fragment _ _ADDITIONAL_LIGHT_SHADOWS
             #pragma multi_compile_fragment _ _REFLECTION_PROBE_BLENDING
             #pragma multi_compile_fragment _ _REFLECTION_PROBE_BOX_PROJECTION
-            #pragma multi_compile_fragment _ _SHADOWS_SOFT
+            #pragma multi_compile_fragment _ _SHADOWS_SOFT _SHADOWS_SOFT_LOW _SHADOWS_SOFT_MEDIUM _SHADOWS_SOFT_HIGH
+            #pragma multi_compile _ _LIGHT_LAYERS
+            #pragma multi_compile _ LOD_FADE_CROSSFADE
             #pragma multi_compile_fragment _ _SCREEN_SPACE_OCCLUSION
             #pragma multi_compile_fragment _ _DBUFFER_MRT1 _DBUFFER_MRT2 _DBUFFER_MRT3
             #pragma multi_compile_fragment _ _LIGHT_COOKIES
@@ -134,6 +140,9 @@ Shader "AnyBake/URP Lit"
             {
                 UNITY_SETUP_INSTANCE_ID(input);
                 UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(input);
+                #if defined(LOD_FADE_CROSSFADE) && UNITY_VERSION >= 202220
+                LODFadeCrossFade(input.positionCS);
+                #endif
                 #ifdef _PARALLAXMAP
                     #ifdef REQUIRES_TANGENT_SPACE_VIEW_DIR_INTERPOLATOR
                     half3 viewTS = input.viewDirTS;
@@ -162,9 +171,11 @@ Shader "AnyBake/URP Lit"
                 AnyBakeBaked(input.staticLightmapUV, data.normalWS, surface.normalTS, data.viewDirectionWS, surface.smoothness, diffuse, specular);
                 data.bakedGI = diffuse;
                 surface.emission += specular * lerp(0.04, surface.albedo, surface.metallic) * surface.occlusion;
-                    #ifdef _DIM_REFLECTIONS
-                    half dim = max(AnyBakeReflectionOcclusion(diffuse), 0.02);
-                    surface.occlusion *= dim; data.bakedGI /= dim; // URP darkens baked light and reflections together: only the reflections change
+                    #if defined(_DIM_REFLECTIONS) && (!defined(LIGHTMAP_SHADOW_MIXING) || defined(SHADOWS_SHADOWMASK)) // not in Subtractive: URP takes the sun's shadow out of bakedGI
+                    // URP darkens baked light and reflections by the same factor: the baked light gets back what only the reflections should lose.
+                    half before = CreateAmbientOcclusionFactor(data.normalizedScreenSpaceUV, surface.occlusion).indirectAmbientOcclusion;
+                    surface.occlusion *= max(AnyBakeReflectionOcclusion(diffuse), 0.02);
+                    data.bakedGI *= before / max(CreateAmbientOcclusionFactor(data.normalizedScreenSpaceUV, surface.occlusion).indirectAmbientOcclusion, 1e-3);
                     #endif
                 #elif defined(BAKERY_VOLUME)
                 data.bakedGI = AnyBakeVolumeIrradiance(data.positionWS, data.normalWS);
@@ -190,6 +201,7 @@ Shader "AnyBake/URP Lit"
             #pragma fragment ShadowPassFragment
             #pragma shader_feature_local _ALPHATEST_ON
             #pragma shader_feature_local_fragment _SMOOTHNESS_TEXTURE_ALBEDO_CHANNEL_A
+            #pragma multi_compile _ LOD_FADE_CROSSFADE
             #pragma multi_compile_instancing
             #pragma multi_compile_vertex _ _CASTING_PUNCTUAL_LIGHT_SHADOW
             #include "Packages/com.unity.render-pipelines.universal/Shaders/LitInput.hlsl"
@@ -209,6 +221,7 @@ Shader "AnyBake/URP Lit"
             #pragma fragment DepthOnlyFragment
             #pragma shader_feature_local _ALPHATEST_ON
             #pragma shader_feature_local_fragment _SMOOTHNESS_TEXTURE_ALBEDO_CHANNEL_A
+            #pragma multi_compile _ LOD_FADE_CROSSFADE
             #pragma multi_compile_instancing
             #include "Packages/com.unity.render-pipelines.universal/Shaders/LitInput.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/Shaders/DepthOnlyPass.hlsl"
@@ -228,6 +241,7 @@ Shader "AnyBake/URP Lit"
             #pragma shader_feature_local _NORMALMAP
             #pragma shader_feature_local _ALPHATEST_ON
             #pragma shader_feature_local_fragment _SMOOTHNESS_TEXTURE_ALBEDO_CHANNEL_A
+            #pragma multi_compile _ LOD_FADE_CROSSFADE
             #pragma multi_compile_instancing
             #include "Packages/com.unity.render-pipelines.universal/Shaders/LitInput.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/Shaders/LitDepthNormalsPass.hlsl"

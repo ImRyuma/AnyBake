@@ -849,13 +849,16 @@ void BakeTexel(uint2 id)
         gMask = 0;
         if (any(Direct(p0, N, true, false, -1, rng, unusedDir) > 0) || any(gMask > 0)) back = -1e6; // a lamp reaches it: not inside anything
     }
+    uint own = _Probe ? 0 : (uint)Nw.w >> 1; // LOD group of this texel
     // Direct light is taken on the round shape that smooth normals stand for (see UVRaster), if nothing stands in between.
     float3 up = 0;
     [branch] if (!_Probe)
     {
         float high = frac(Nw.w) / (1 - frac(Nw.w)), free = high;
         float2 unusedAt;
+        gGroup = own;
         [branch] if (high > eps && Hit(p0, N, free, true, unusedAt) < 0) up = N * high;
+        gGroup = 0;
     }
     uint near = _Probe ? 0 : LightList(p0);
     bool many = near > 0 && _LightIds[near] > LAMP_RAYS;
@@ -864,7 +867,6 @@ void BakeTexel(uint2 id)
     bool glowOnly = _Bounces < 0 && !_Probe;
     int bounces = glowOnly ? 1 : max(_Bounces, 0);
     uint seed = MixBits(id.x + id.y * 8192u + 1);
-    uint own = _Probe ? 0 : (uint)Nw.w >> 1; // LOD group of this texel
     if (done >= 16) gFaint = 0.1 * Lum(acc.rgb) / (done * max(_GI.x, 1e-6));
     float3 eL;
     int s;

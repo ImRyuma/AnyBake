@@ -77,18 +77,22 @@ namespace AnyBake
             float mode = ModeProperty(m) != null ? m.GetFloat(ModeProperty(m)) : 0;
             return mode == 1 ? 3 : mode == 2 ? 4 : mode == 3 ? 2 : 0;
         }
-        // AnyBake's own shaders read every format: the bake tells their materials which one. Returns how many changed.
-        internal static int TellFormat(IEnumerable<Renderer> renderers, int format)
+        // AnyBake's own shaders read every format: the bake tells their materials which one. A plain lightmap needs nothing: whatever they are set to, they show it.
+        internal static void TellFormat(IEnumerable<Renderer> renderers, int format)
         {
-            int mode = format == 3 ? 1 : format == 4 ? 2 : format == 2 ? 3 : 0, n = 0;
+            if (format == 0) return;
+            int mode = format == 3 ? 1 : format == 4 ? 2 : format == 2 ? 3 : 0, changed = 0, kept = 0;
             foreach (var m in renderers.SelectMany(r => r.sharedMaterials).Where(m => m && Baker.OwnShader(m.shader) && m.GetFloat("_BakeryMode") != mode).Distinct().ToArray())
             {
+                if (m.GetFloat("_BakeryMode") != 0) changed++;
                 m.SetFloat("_BakeryMode", mode);
                 LitShaderGUI.SetKeywords(m);
                 EditorUtility.SetDirty(m);
-                n++;
+                AssetDatabase.SaveAssetIfDirty(m); // a bake from the command line saves nothing else
+                if (AssetDatabase.GetAssetPath(m).StartsWith("Packages/")) kept++;
             }
-            return n;
+            if (changed > 0) Debug.LogWarning("AnyBake: " + changed + " material(s) were set to another lightmap format and now read this bake's. Other scenes and lighting states baked in the old one look wrong with them: bake those again in the same format.");
+            if (kept > 0) Debug.LogWarning("AnyBake: " + kept + " material(s) lie in a package, which may not keep the lightmap format this bake set on them: copy them into Assets.");
         }
         static bool ModeKeyword(string k, string mode) { return k == "BAKERY_" + mode || k == "_BAKERY_" + mode; }
         // Mochie and Poiyomi, Filamented, z3y: 0 none, 1 SH, 2 RNM, 3 MonoSH.
@@ -164,7 +168,7 @@ namespace AnyBake
                     if (shape == 3)
                     {
                         var file = Asset<Object>(c, "iesFile");
-                        try { l.cookie = file ? IesCookie.Make(AssetDatabase.GetAssetPath(file), Number(c, "directionMode") > 0, System.IO.Path.GetDirectoryName(scene.path).Replace('\\', '/')) : null; }
+                        try { l.cookie = file ? IesCookie.Make(AssetDatabase.GetAssetPath(file), Number(c, "directionMode") > 0, scene.path == "" ? "Assets" : System.IO.Path.GetDirectoryName(scene.path).Replace('\\', '/')) : null; }
                         catch (InvalidOperationException e) { notes.Add(c.name + " shines evenly now. " + e.Message); }
                         if (l.cookie) ies.Add(c.name);
                     }

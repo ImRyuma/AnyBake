@@ -60,6 +60,8 @@ namespace AnyBake
             Key(m, "_SMOOTHNESS_TEXTURE_ALBEDO_CHANNEL_A", m.GetFloat("_SmoothnessTextureChannel") > 0);
             MaterialEditor.FixupEmissiveFlag(m);
             Key(m, "_EMISSION", (m.globalIlluminationFlags & MaterialGlobalIlluminationFlags.EmissiveIsBlack) == 0);
+            Key(m, "_SPECULARHIGHLIGHTS_OFF", m.GetFloat("_SpecularHighlights") == 0);
+            Key(m, urp ? "_ENVIRONMENTREFLECTIONS_OFF" : "_GLOSSYREFLECTIONS_OFF", m.GetFloat(urp ? "_EnvironmentReflections" : "_GlossyReflections") == 0);
             int format = (int)m.GetFloat("_BakeryMode");
             Key(m, "BAKERY_SH", format == 1); Key(m, "BAKERY_RNM", format == 2); Key(m, "BAKERY_MONOSH", format == 3);
             Key(m, "_BAKED_SPECULAR", m.GetFloat("_BakedSpecular") > 0);
@@ -75,7 +77,7 @@ namespace AnyBake
         {
             bool glows = m.IsKeywordEnabled("_EMISSION");
             base.AssignNewShaderToMaterial(m, oldShader, newShader);
-            if (!glows) m.globalIlluminationFlags |= MaterialGlobalIlluminationFlags.EmissiveIsBlack; // a color left in a material whose glow is off
+            if (!glows) m.globalIlluminationFlags = MaterialGlobalIlluminationFlags.EmissiveIsBlack; // a color left in a material whose glow is off
             SetKeywords(m);
         }
 
@@ -142,6 +144,8 @@ namespace AnyBake
 
             EditorGUILayout.Space();
             GUILayout.Label("Advanced", EditorStyles.boldLabel);
+            Toggle(p("_SpecularHighlights"), new GUIContent("Specular Highlights", "Highlights of all lights, realtime and baked."), 1, 0);
+            Toggle(p(urp ? "_EnvironmentReflections" : "_GlossyReflections"), new GUIContent("Reflections", "Of reflection probes and the sky."), 1, 0);
             if (urp) Toggle(p("_ReceiveShadows"), new GUIContent("Receive Shadows"), 1, 0);
             editor.RenderQueueField();
             editor.EnableInstancingField();

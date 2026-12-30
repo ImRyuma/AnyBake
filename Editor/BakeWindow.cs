@@ -96,7 +96,7 @@ namespace AnyBake
         }
         void OnFocus() { Rescan(); }
         void OnSelectionChange() { Repaint(); }
-        void Rescan() { noUv = null; lightmapped = -1; if (TexelView.On) TexelView.Show(settings); Repaint(); }
+        void Rescan() { noUv = null; lightmapped = -1; texelsStale = true; Repaint(); }
         void SceneChanged(UnityEngine.SceneManagement.Scene a, UnityEngine.SceneManagement.Scene b) { LoadSceneSettings(); Rescan(); }
 
         // A baked scene keeps the settings it was baked with: reopen with them.
@@ -268,6 +268,7 @@ namespace AnyBake
             EditorGUI.indentLevel--;
             settings.texelsPerUnit = EditorGUILayout.Slider(new GUIContent("Texels Per Unit", "Lightmap detail: texels per world unit (meter)."), settings.texelsPerUnit, 0.5f, 128);
             settings.atlasSize = EditorGUILayout.IntPopup(new GUIContent("Lightmap Size", "Size of each lightmap texture."), settings.atlasSize, Array.ConvertAll(SizeNames, n => new GUIContent(n)), Sizes);
+            settings.maxLightmaps = Mathf.Max(0, EditorGUILayout.DelayedIntField(new GUIContent("Most Lightmaps", "0: as many as it takes. Else every object loses detail, by the same share, until all fit in this many: a fixed memory and download size, for Quest or mobile."), settings.maxLightmaps));
             int c = Mathf.Max(0, Array.IndexOf(Compressions, settings.compression));
             settings.compression = Compressions[EditorGUILayout.Popup(new GUIContent("Compression", "Texture compression of the lightmaps. None keeps full quality but takes far more memory."), c, CompressionNames)];
             int dir = EditorGUILayout.Popup(new GUIContent("Directional", "Shows normal maps in baked light. Dominant Direction: Unity's format, for any shader. MonoSH: sharper relief and shine, " +
@@ -384,15 +385,16 @@ namespace AnyBake
         }
 
         // The texel view (see TexelView), and how many lightmaps to expect.
-        float texelsFor; int texelsSize;
+        float texelsFor; int texelsSize, texelsMost; bool texelsStale; // counting again takes a while on a big scene: not at every change
         void TexelsGUI()
         {
             EditorGUILayout.Space(4);
             bool on = GUILayout.Toggle(TexelView.On, new GUIContent("Show Texels In Scene View", "Before a bake: draws the lightmap texels each object would get. Green: the detail asked. Red: less, blue: more, from Scale In Lightmap or because the object does not fit in one lightmap."), EditorStyles.miniButton, GUILayout.Width(180));
-            bool changed = on && TexelView.On && GUIUtility.hotControl == 0 && (texelsFor != settings.texelsPerUnit || texelsSize != settings.atlasSize); // not while a slider is dragged
-            if (on && !TexelView.On || changed) { texelsFor = settings.texelsPerUnit; texelsSize = settings.atlasSize; TexelView.Show(settings); }
+            bool changed = on && TexelView.On && GUIUtility.hotControl == 0 && (texelsFor != settings.texelsPerUnit || texelsSize != settings.atlasSize || texelsMost != settings.maxLightmaps); // not while a slider is dragged
+            if (TexelView.On && texelsStale && GUILayout.Button(new GUIContent("Update", "The scene may have changed since the texels were counted."), EditorStyles.miniButton, GUILayout.Width(180))) changed = true;
+            if (on && !TexelView.On || changed) { texelsStale = false; texelsFor = settings.texelsPerUnit; texelsSize = settings.atlasSize; texelsMost = settings.maxLightmaps; TexelView.Show(settings); }
             else if (!on && TexelView.On) TexelView.Hide();
-            if (TexelView.On) GUILayout.Label("About " + TexelView.Lightmaps + " lightmap(s) of " + settings.atlasSize + "px, terrains not counted." +
+            if (TexelView.On) GUILayout.Label("About " + TexelView.Lightmaps + " lightmap(s) of " + settings.atlasSize + "px, terrains not counted." + (TexelView.Lightmaps == 0 ? " They do not fit in " + settings.maxLightmaps + " at any detail." : TexelView.Detail < settings.texelsPerUnit * 0.99f ? string.Format(" To fit, objects get {0:0.#} texels per unit.", TexelView.Detail) : "") +
                 (TexelView.Short > 0 ? " " + TexelView.Short + " object(s) do not fit in one and get less detail: raise Lightmap Size or split them." : ""), sub);
         }
 

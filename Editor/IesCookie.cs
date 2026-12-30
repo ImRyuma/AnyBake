@@ -104,10 +104,11 @@ namespace AnyBake
             string dir = iesPath.StartsWith("Assets/") || folder == null ? Path.GetDirectoryName(iesPath).Replace('\\', '/') : folder;
             string path = dir + "/" + Path.GetFileNameWithoutExtension(iesPath) + (forward ? "_CookieForward.asset" : "_Cookie.asset");
             var old = AssetDatabase.LoadAssetAtPath<Cubemap>(path);
-            if (old && File.GetLastWriteTimeUtc(path) >= File.GetLastWriteTimeUtc(iesPath)) return old;
+            string file = FileUtil.GetPhysicalPath(iesPath); // a package's files are not where their path says
+            if (old && File.GetLastWriteTimeUtc(path) >= File.GetLastWriteTimeUtc(file)) return old;
             Cubemap cube;
-            try { cube = Draw(Read(File.ReadAllText(iesPath)), forward); }
-            catch (FormatException e) { throw new InvalidOperationException("Cannot read " + iesPath + ": " + e.Message + "."); }
+            try { cube = Draw(Read(File.ReadAllText(file)), forward); }
+            catch (Exception e) when (e is FormatException || e is IOException || e is UnauthorizedAccessException) { throw new InvalidOperationException("Cannot read " + iesPath + ": " + e.Message.TrimEnd('.') + "."); }
             cube.name = Path.GetFileNameWithoutExtension(path);
             if (old) { EditorUtility.CopySerialized(cube, old); UnityEngine.Object.DestroyImmediate(cube); cube = old; EditorUtility.SetDirty(old); } // lights keep pointing at it
             else AssetDatabase.CreateAsset(cube, path);

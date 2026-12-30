@@ -17,6 +17,7 @@ namespace AnyBake
     {
         public float texelsPerUnit = 20;
         public int atlasSize = 1024;
+        public int maxLightmaps = 0;   // 0: as many as it takes; else every object loses detail until they fit in this many
         public int samples = 256;
         public int bounces = 3;
         public bool directional = false; // also bake the dominant light direction, so normal maps show in baked light (one more texture per lightmap)
@@ -409,15 +410,57 @@ namespace AnyBake
         // read through one chart must equal the one read through the other. Solved by least squares over every texel those
         // reads touch (4 per side), with a pull back to the baked value so texels only move as much as the seams need.
         // Direction maps and shadowmasks too: channels, 3 or 4.
-        static void FixSeams(Color[] px, RenderTexture nrm, int A, List<Receiver> receivers, int atlas, int channels = 3)
+        class Joints { public float[] normals; public List<(Vector2 a0, Vector2 a1, Vector2 b0, Vector2 b1, Vector3 normal)> edges = new List<(Vector2, Vector2, Vector2, Vector2, Vector3)>(); }
+
+        // The edges that meet on the surface and are apart in this lightmap, in texels: within an object, and where two objects continue each other,
+        // such as pieces of a wall (the same two ends, to the millimeter, and the same normal). Null without any.
+        static Joints FindJoints(RenderTexture nrm, int A, List<Receiver> receivers, int atlas)
         {
-            const float Keep = 0.1f; // weight of the pull back to the baked value, against 1 per seam sample
+            const int MostRims = 1000000; // shortcut: past that many hard edges in one lightmap, objects are not matched with each other, upgrade if one shows
+            var found = new Joints();
+            var here = receivers.Where(r => r.atlas == atlas).ToArray();
+            bool match = here.Sum(r => (long)r.rims.Count) <= MostRims;
+            var last = new Dictionary<long, int>(new MixedLong()); // place of an edge -> the last one found there, which knows the one before
+            var rims = new List<(Receiver of, Rim rim, int before)>(); // in the world and in texels
+            foreach (var r in here)
+            {
+                Func<float, float, Vector2> texel = (u, v) => new Vector2(u * r.st.x + r.st.z, v * r.st.y + r.st.w) * A;
+                for (int i = 0; i < r.seams.Count; i += 3)
+                {
+                    Vector4 ea = r.seams[i], eb = r.seams[i + 1];
+                    found.edges.Add((texel(ea.x, ea.y), texel(ea.z, ea.w), texel(eb.x, eb.y), texel(eb.z, eb.w), r.n2w.MultiplyVector(r.seams[i + 2]).normalized));
+                }
+                if (match) foreach (var rim in r.rims)
+                {
+                    var w = new Rim { a = r.l2w.MultiplyPoint3x4(rim.a), b = r.l2w.MultiplyPoint3x4(rim.b), normal = r.n2w.MultiplyVector(rim.normal).normalized, ua = texel(rim.ua.x, rim.ua.y), ub = texel(rim.ub.x, rim.ub.y) };
+                    long key = unchecked(Place(w.a) + Place(w.b)); // whichever way it runs
+                    int o;
+                    if (!last.TryGetValue(key, out o)) o = -1;
+                    last[key] = rims.Count; rims.Add((r, w, o));
+                    for (int near = 0; o >= 0 && near < 16; o = rims[o].before, near++) // not all of a pile of copies in one place
+                    {
+                        var other = rims[o].rim;
+                        if (rims[o].of == r || Vector3.Dot(other.normal, w.normal) < 0.95f) continue;
+                        if ((other.a - w.a).sqrMagnitude < 4e-6f && (other.b - w.b).sqrMagnitude < 4e-6f) found.edges.Add((other.ua, other.ub, w.ua, w.ub, w.normal));
+                        else if ((other.a - w.b).sqrMagnitude < 4e-6f && (other.b - w.a).sqrMagnitude < 4e-6f) found.edges.Add((other.ua, other.ub, w.ub, w.ua, w.normal));
+                    }
+                }
+            }
+            if (found.edges.Count == 0) return null;
             var normals = new Texture2D(A, A, TextureFormat.RGBAFloat, false, true);
             RenderTexture.active = nrm;
             normals.ReadPixels(new Rect(0, 0, A, A), 0, 0);
-            var nd = normals.GetRawTextureData<float>().ToArray();
+            found.normals = normals.GetRawTextureData<float>().ToArray();
             Object.DestroyImmediate(normals);
+            return found;
+        }
+        static long Place(Vector3 v) { unchecked { return (long)Math.Round(v.x * 1000.0) * 73856093 ^ (long)Math.Round(v.y * 1000.0) * 19349663 ^ (long)Math.Round(v.z * 1000.0) * 83492791; } }
 
+        static void FixSeams(Color[] px, Joints joints, int A, int channels = 3)
+        {
+            if (joints == null) return;
+            const float Keep = 0.1f; // weight of the pull back to the baked value, against 1 per seam sample
+            var nd = joints.normals;
             var slot = new Dictionary<int, int>(); // texel -> variable
             var texels = new List<int>();
             var rowVar = new List<int>(); var rowW = new List<float>(); // 8 entries per seam sample: side A (+), side B (-)
@@ -439,53 +482,25 @@ namespace AnyBake
                 }
                 return true;
             };
-            Func<int[], float[], float> lum = (idx, w) => { float v = 0; for (int k = 0; k < 4; k++) v += w[k] * px[idx[k]].maxColorComponent; return v; };
-            Action<Vector2, Vector2, Vector2, Vector2, Vector3> join = (a0, a1, b0, b1, normal) =>
+            Func<int[], float[], float> lum = (idx, w) => { float v = 0; for (int k = 0; k < 4; k++) v += w[k] * (channels == 4 ? Mathf.Max(px[idx[k]].maxColorComponent, px[idx[k]].a) : px[idx[k]].maxColorComponent); return v; };
+            foreach (var (a0, a1, b0, b1, normal) in joints.edges)
             {
-                    int n = Mathf.Max(1, Mathf.CeilToInt(2 * Mathf.Max((a1 - a0).magnitude, (b1 - b0).magnitude))); // two samples per texel
-                    for (int k = 0; k < n; k++)
-                    {
-                        float t = (k + 0.5f) / n;
-                        if (!footprint(Vector2.Lerp(a0, a1, t), fa, wa, normal) || !footprint(Vector2.Lerp(b0, b1, t), fb, wb, normal)) continue;
-                        // Both sides show the same spot of the surface, so they should already be close. When they are far
-                        // apart (objects with less than a texel per chart), the texels are unrelated: leave them alone.
-                        float la = lum(fa, wa), lb = lum(fb, wb);
-                        if (Mathf.Max(la, lb) > 1.5f * Mathf.Min(la, lb) + 0.01f) continue;
-                        for (int side = 0; side < 2; side++)
-                            for (int q = 0; q < 4; q++)
-                            {
-                                int texel = side == 0 ? fa[q] : fb[q], v;
-                                if (!slot.TryGetValue(texel, out v)) { slot[texel] = v = texels.Count; texels.Add(texel); }
-                                rowVar.Add(v); rowW.Add(side == 0 ? wa[q] : -wb[q]);
-                            }
-                    }
-            };
-            // Edges where two objects continue each other, such as pieces of a wall: the same two ends, to the millimeter, and the same normal.
-            var met = new Dictionary<long, List<(Receiver of, Vector3 a, Vector3 b, Vector3 normal, Vector2 ua, Vector2 ub)>>(new MixedLong());
-            foreach (var r in receivers)
-            {
-                if (r.atlas != atlas) continue;
-                Func<float, float, Vector2> texel = (u, v) => new Vector2(u * r.st.x + r.st.z, v * r.st.y + r.st.w) * A;
-                for (int i = 0; i < r.seams.Count; i += 3)
+                int n = Mathf.Max(1, Mathf.CeilToInt(2 * Mathf.Max((a1 - a0).magnitude, (b1 - b0).magnitude))); // two samples per texel
+                for (int k = 0; k < n; k++)
                 {
-                    Vector4 ea = r.seams[i], eb = r.seams[i + 1];
-                    join(texel(ea.x, ea.y), texel(ea.z, ea.w), texel(eb.x, eb.y), texel(eb.z, eb.w), r.n2w.MultiplyVector(r.seams[i + 2]).normalized);
-                }
-                foreach (var rim in r.rims)
-                {
-                    Vector3 a = r.l2w.MultiplyPoint3x4(rim.a), b = r.l2w.MultiplyPoint3x4(rim.b), normal = r.n2w.MultiplyVector(rim.normal).normalized;
-                    Vector2 ua = texel(rim.ua.x, rim.ua.y), ub = texel(rim.ub.x, rim.ub.y);
-                    Func<Vector3, long> place = v => { unchecked { return (long)Math.Round(v.x * 1000.0) * 73856093 ^ (long)Math.Round(v.y * 1000.0) * 19349663 ^ (long)Math.Round(v.z * 1000.0) * 83492791; } };
-                    long key; unchecked { key = place(a) + place(b); } // whichever way it runs
-                    List<(Receiver of, Vector3 a, Vector3 b, Vector3 normal, Vector2 ua, Vector2 ub)> there;
-                    if (!met.TryGetValue(key, out there)) met[key] = there = new List<(Receiver, Vector3, Vector3, Vector3, Vector2, Vector2)>(1);
-                    foreach (var o in there)
-                    {
-                        if (o.of == r || Vector3.Dot(o.normal, normal) < 0.95f) continue;
-                        if ((o.a - a).sqrMagnitude < 4e-6f && (o.b - b).sqrMagnitude < 4e-6f) join(o.ua, o.ub, ua, ub, normal);
-                        else if ((o.a - b).sqrMagnitude < 4e-6f && (o.b - a).sqrMagnitude < 4e-6f) join(o.ua, o.ub, ub, ua, normal);
-                    }
-                    there.Add((r, a, b, normal, ua, ub));
+                    float t = (k + 0.5f) / n;
+                    if (!footprint(Vector2.Lerp(a0, a1, t), fa, wa, normal) || !footprint(Vector2.Lerp(b0, b1, t), fb, wb, normal)) continue;
+                    // Both sides show the same spot of the surface, so they should already be close. When they are far
+                    // apart (objects with less than a texel per chart), the texels are unrelated: leave them alone.
+                    float la = lum(fa, wa), lb = lum(fb, wb);
+                    if (Mathf.Max(la, lb) > 1.5f * Mathf.Min(la, lb) + 0.01f) continue;
+                    for (int side = 0; side < 2; side++)
+                        for (int q = 0; q < 4; q++)
+                        {
+                            int texel = side == 0 ? fa[q] : fb[q], v;
+                            if (!slot.TryGetValue(texel, out v)) { slot[texel] = v = texels.Count; texels.Add(texel); }
+                            rowVar.Add(v); rowW.Add(side == 0 ? wa[q] : -wb[q]);
+                        }
                 }
             }
             if (rowVar.Count == 0) return;
@@ -844,7 +859,7 @@ namespace AnyBake
         // What a bake with these settings would give each object, without baking: for the texel view.
         // shortcut: terrains are left out of the count, upgrade if their share of the lightmaps matters.
         internal class Texels { public MeshRenderer renderer; public Mesh mesh; public Vector2 uvMin, scale; public float detail; }
-        internal static List<Texels> Plan(BakeSettings s, out int lightmaps)
+        internal static List<Texels> Plan(BakeSettings s, out int lightmaps, out float share)
         {
             var plan = new List<Texels>();
             var receivers = new List<Receiver>();
@@ -867,8 +882,31 @@ namespace AnyBake
                 if (detail <= 0) continue;
                 receivers.Add(r); plan.Add(new Texels { renderer = mr, mesh = mesh, uvMin = r.uvMin, scale = r.scale, detail = detail });
             }
-            lightmaps = Pack(receivers.OrderByDescending(r => Mathf.Max(r.w, r.h)).ThenByDescending(r => Mathf.Min(r.w, r.h)).ToList(), s.atlasSize, 0, int.MaxValue);
+            lightmaps = PackWithin(receivers.OrderByDescending(r => Mathf.Max(r.w, r.h)).ThenByDescending(r => Mathf.Min(r.w, r.h)).ToList(), s.atlasSize, s.maxLightmaps, out share);
+            for (int i = 0; i < plan.Count; i++) { plan[i].scale = receivers[i].scale; plan[i].detail *= share; }
             return plan;
+        }
+
+        // Packs into at most `most` lightmaps (0: any number), with the largest share of the detail that lets everything fit. 0 lightmaps: nothing does.
+        static int PackWithin(List<Receiver> receivers, int size, int most, out float share)
+        {
+            share = 1;
+            int count = Pack(receivers, size, 0, most > 0 ? most : int.MaxValue);
+            if (count > 0 || most <= 0 || receivers.Count == 0) return count;
+            var full = receivers.Select(r => (r.w, r.h, r.scale)).ToArray();
+            Func<float, int> pack = part =>
+            {
+                for (int i = 0; i < full.Length; i++)
+                {
+                    receivers[i].w = Mathf.Max(2, Mathf.CeilToInt(full[i].w * part)); receivers[i].h = Mathf.Max(2, Mathf.CeilToInt(full[i].h * part));
+                    receivers[i].scale = full[i].scale * part;
+                }
+                return Pack(receivers, size, 0, most);
+            };
+            float fits = 0, not = 1;
+            for (int i = 0; i < 9; i++) { float half = (fits + not) / 2; if (pack(half) > 0) fits = half; else not = half; }
+            share = fits > 0 ? fits : 1;
+            return pack(share);
         }
 
         static int Pack(List<Receiver> receivers, int size, int first, int max)
@@ -2231,7 +2269,10 @@ namespace AnyBake
             // Equal ones by place: Unity lists a scene's objects in any order, and the same scene should get the same lightmaps every time.
             Func<Receiver, (int, int, float, float, float)> byPlace = r => (-Mathf.Max(r.w, r.h), -Mathf.Min(r.w, r.h), r.l2w.m03, r.l2w.m13, r.l2w.m23);
             receivers = receivers.OrderBy(byPlace).ToList();
-            int atlasCount = partial ? 0 : Pack(receivers, A, 0, int.MaxValue);
+            float share = 1;
+            int atlasCount = partial ? 0 : PackWithin(receivers, A, s.maxLightmaps, out share);
+            if (atlasCount == 0 && !partial && receivers.Count > 0) throw new InvalidOperationException("The scene does not fit in " + s.maxLightmaps + " lightmap(s) of " + A + "px, at any detail: raise Most Lightmaps or Lightmap Size.");
+            if (share < 1 && !probesOnly) Debug.Log(string.Format("AnyBake: to fit in {0} lightmap(s), objects get {1:0.#} texels per unit instead of {2:0.#}.", s.maxLightmaps, s.texelsPerUnit * share, s.texelsPerUnit));
             var sizes = Enumerable.Repeat(A, atlasCount).ToArray();
             if (partial)
             {
@@ -2258,9 +2299,9 @@ namespace AnyBake
             var withoutUv2 = receivers.Where(r => !r.mesh.HasVertexAttribute(VertexAttribute.TexCoord1)).ToList();
             if (withoutUv2.Count > 0 && !probesOnly)
             {
-                double share = withoutUv2.Sum(r => (double)(r.w + 4) * (r.h + 4)) / ((double)A * A);
+                double takes = withoutUv2.Sum(r => (double)(r.w + 4) * (r.h + 4)) / ((double)A * A);
                 Debug.LogWarning(string.Format("AnyBake: {0} renderer(s) have no lightmap UVs and use about {1:0.0} of the {2} lightmap(s). Give their meshes lightmap UVs (Generate Lightmap UVs on the model) to save that space.",
-                    withoutUv2.Count, share, atlasCount));
+                    withoutUv2.Count, takes, atlasCount));
             }
 
             // 3. Lights. Mixed lights follow the scene's Lighting Mode: Baked Indirect bakes their bounced light only,
@@ -2903,7 +2944,8 @@ namespace AnyBake
                         RenderTexture.active = src;
                         readback.ReadPixels(new Rect(0, 0, A, A), 0, 0);
                         rawPx[index] = readback.GetPixels();
-                        FixSeams(rawPx[index], nrm, A, receivers, index);
+                        var joints = FindJoints(nrm, A, receivers, index);
+                        FixSeams(rawPx[index], joints, A);
 
                         if (useMask)
                         {
@@ -2915,7 +2957,7 @@ namespace AnyBake
                             readback.ReadPixels(new Rect(0, 0, A, A), 0, 0);
                             var mtex = new Texture2D(A, A, TextureFormat.RGBA32, false, true);
                             var mpx = DilateMask(readback.GetPixels(), A);
-                            FixSeams(mpx, nrm, A, receivers, index, 4);
+                            FixSeams(mpx, joints, A, 4);
                             mtex.SetPixels(mpx);
                             maskPng[index] = mtex.EncodeToPNG();
                             Object.DestroyImmediate(mtex);
@@ -2946,7 +2988,7 @@ namespace AnyBake
                                 continue;
                             }
                             for (int i = 0; i < px.Length; i++) px[i] = new Color(px[i].r * 0.5f + 0.5f, px[i].g * 0.5f + 0.5f, px[i].b * 0.5f + 0.5f);
-                            FixSeams(px, nrm, A, receivers, index);
+                            FixSeams(px, joints, A);
                             var atex = new Texture2D(A, A, TextureFormat.RGB24, false, true);
                             atex.SetPixels(px);
                             axisPng[index * 3 + axis] = atex.EncodeToPNG();
@@ -2971,7 +3013,7 @@ namespace AnyBake
                             RenderTexture.active = src;
                             readback.ReadPixels(new Rect(0, 0, A, A), 0, 0);
                             var dpx = readback.GetPixels();
-                            FixSeams(dpx, nrm, A, receivers, index, 4);
+                            FixSeams(dpx, joints, A, 4);
                             dtex.SetPixels(dpx);
                             dirPng[index] = dtex.EncodeToPNG();
                             Object.DestroyImmediate(dtex);

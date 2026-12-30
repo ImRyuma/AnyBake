@@ -135,6 +135,14 @@ namespace AnyBake
                 Check(told == (format == 3 ? 1 : format == 4 ? 2 : format == 2 ? 3 : 0) && unityFloor > 0.05f && Mathf.Abs(flat / unityFloor - 1) < (format == 2 || format == 3 ? 0.16f : 0.03f) && Mathf.Abs(smooth / flat - 1) < 0.02f && follows,
                     "AnyBake's shader reads format " + format + " (Unity's " + unityFloor + ", own " + flat + ", smooth " + smooth + ", leaning " + string.Join(" ", lean) + ")");
             }
+            // Set to a format the floor was not baked in, as when two scenes share a material: Unity's own decoding, not a flat floor.
+            s.Format = 1; Baker.Bake(s); own.SetTexture("_BumpMap", maps[0]); LitShaderGUI.SetKeywords(own); float right = see().g;
+            own.SetFloat("_BakeryMode", 1); LitShaderGUI.SetKeywords(own); float wrong = see().g;
+            Check(Mathf.Abs(wrong / right - 1) < 0.01f, "AnyBake's shader set to SH still reads a directional lightmap (" + right + ", " + wrong + ")");
+            // A material keeps what was turned off when it takes AnyBake's shader.
+            var moved = new Material(plain) { globalIlluminationFlags = MaterialGlobalIlluminationFlags.BakedEmissive }; moved.SetColor("_EmissionColor", Color.red); moved.SetFloat("_SpecularHighlights", 0); moved.EnableKeyword("_SPECULARHIGHLIGHTS_OFF");
+            new LitShaderGUI().AssignNewShaderToMaterial(moved, plain.shader, own.shader);
+            Check(moved.shader == own.shader && !moved.IsKeywordEnabled("_EMISSION") && moved.IsKeywordEnabled("_SPECULARHIGHLIGHTS_OFF"), "a material that takes AnyBake's shader keeps its glow and highlights off");
             // Baked highlight: a glossy black floor, seen from where the sun mirrors and from elsewhere.
             own.SetTexture("_BumpMap", null); own.SetColor(urp ? "_BaseColor" : "_Color", Color.black); own.SetFloat(urp ? "_Smoothness" : "_Glossiness", 0.8f);
             foreach (int format in new[] { 2, 3 })
@@ -152,9 +160,18 @@ namespace AnyBake
             s.Format = 0; s.samples = 64;
 
             // The texel view counts what the bake makes.
-            int count; var plan = Baker.Plan(s, out count); Baker.Bake(s);
+            int count; float share; var plan = Baker.Plan(s, out count, out share); Baker.Bake(s);
             Check(count == LightmapSettings.lightmaps.Length && plan.Count == 1 && Mathf.Abs(plan[0].detail - 4) < 0.01f && Mathf.Abs(plan[0].scale.x - r.lightmapScaleOffset.x * LightmapSettings.lightmaps[0].lightmapColor.width) < 0.01f, "the texel view shows what a bake gives (" + count + " lightmap, " + (plan.Count > 0 ? plan[0].detail : 0) + " texels per unit)");
 
+            // A limit on the lightmaps lowers the detail until everything fits: two more floors would take a lightmap each.
+            {
+                var more = new[] { 5f, 10f }.Select(x => { var g = UnityEngine.Object.Instantiate(floor); g.transform.position = new Vector3(x, 0, 0); return g; }).ToArray();
+                s.texelsPerUnit = 25; s.atlasSize = 128; Baker.Bake(s); int free = LightmapSettings.lightmaps.Length;
+                s.maxLightmaps = 1; Baker.Plan(s, out count, out share); Baker.Bake(s);
+                float got = r.lightmapScaleOffset.x * LightmapSettings.lightmaps[0].lightmapColor.width / 4;
+                Check(free == 3 && LightmapSettings.lightmaps.Length == 1 && count == 1 && share < 1 && Mathf.Abs(got - 25 * share) < 0.01f && got > 12, "a limit on the lightmaps lowers the detail to fit (" + free + " to " + LightmapSettings.lightmaps.Length + ", " + got + " texels per unit instead of 25)");
+                s.maxLightmaps = 0; s.atlasSize = 256; foreach (var g in more) UnityEngine.Object.DestroyImmediate(g);
+            }
             s.texelsPerUnit = 20;
             // IES: a lamp that shines within 60 degrees of straight down, on the side of +x (90 degrees around) only, at half strength further than 30 degrees out.
             var lines = "IESNA:LM-63-2002\n[TEST] AnyBake\nTILT=NONE\n1 1000 1 5 5 1 2 0 0 0\n1 1 10\n0 30 31 60 61\n0 90 180 270 360\n";

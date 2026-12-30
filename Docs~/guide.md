@@ -51,6 +51,7 @@ The window has three modes, picked at the top. **Simple** shows the first two se
 | Bounces | 3 | How many times light bounces off surfaces. |
 | Texels Per Unit | 20 | Lightmap texels per meter. |
 | Lightmap Size | 1024 | Size of each lightmap. An object fits in one lightmap: a large floor needs a large one to be sharp. |
+| Most Lightmaps | 0 | A limit on their number, for a fixed memory and download size (Quest, mobile): every object loses detail, by the same share, until all fit. 0: no limit. |
 | Compression | Normal Quality | *None* keeps full quality but takes far more memory. |
 | Directional | Off | Shows normal maps in baked light, see [the formats](features.md#lightmaps). *Dominant Direction* works with any shader. |
 | Light Probes | On | Also bakes the light probes, which light what moves. |
@@ -107,7 +108,9 @@ material's shader menu: its colors, textures and settings stay. They are optiona
 | Steady Highlights | On | Small or bumpy shapes no longer flicker from afar, in VR above all. |
 | AnyBake Volume | Off | Lights moving objects from the [AnyBake Volume](#probes-and-volumes) they are in, instead of light probes. |
 
-Left out: HDRP, URP Lit's specular workflow and clear coat. With the built-in pipeline's deferred renderer, these materials are drawn in forward.
+A material holds one format: scenes and lighting states that share it have to be baked in the same one.
+
+Left out: HDRP, URP Lit's specular workflow, and realtime global illumination (Enlighten) in URP. With the built-in pipeline's deferred renderer, these materials are drawn in forward.
 
 ## IES files
 
