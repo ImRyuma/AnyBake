@@ -359,6 +359,53 @@ namespace AnyBake
             RenderSettings.ambientMode = mode; RenderSettings.ambientLight = color;
         }
 
+        // Light probes moved and added after a bake: placed without Unity's bake, they light every place as those it places.
+        internal static void MovedProbes()
+        {
+            Directory.CreateDirectory("Assets/AnyBakeTest");
+            var random = new System.Random(3); Func<float> r = () => (float)random.NextDouble();
+            var flat = Enumerable.Range(0, 30).Select(i => new Vector3(i % 5 * 2, 0, i / 5 * 2)); // its open cells have parallel sides
+            var wanted = flat.Concat(Enumerable.Range(0, 25).Select(i => new Vector3(r() * 8, 1 + r() * 3, r() * 10))).ToArray();
+            var spots = Enumerable.Range(0, 1000).Select(i => new Vector3(4, 2, 5) + Vector3.Scale(new Vector3(8, 4, 10), new Vector3(r() - 0.5f, r() - 0.5f, r() - 0.5f)) * (i % 3 == 0 ? 2 : 1)).ToArray();
+            Func<LightProbes, float[]> read = set =>
+            {
+                set.bakedProbes = set.positions.Select(q => { var one = new UnityEngine.Rendering.SphericalHarmonicsL2(); one.AddAmbientLight(Color.white * (3 + Mathf.Sin(q.x) + Mathf.Cos(q.y + q.z))); return one; }).ToArray();
+                return spots.Select(q => { UnityEngine.Rendering.SphericalHarmonicsL2 there; LightProbes.GetInterpolatedProbe(q, null, out there); return there[0, 0]; }).ToArray();
+            };
+            Func<Vector3[], LightProbeGroup> start = places =>
+            {
+                var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                var cube = GameObject.CreatePrimitive(PrimitiveType.Cube); cube.transform.position = Vector3.down * 3; GameObjectUtility.SetStaticEditorFlags(cube, StaticEditorFlags.ContributeGI);
+                var group = new GameObject("Probes").AddComponent<LightProbeGroup>(); group.probePositions = places;
+                EditorSceneManager.SaveScene(scene, "Assets/AnyBakeTest/Moved.unity"); AssetDatabase.DeleteAsset("Assets/AnyBakeTest/Moved");
+                return group;
+            };
+            var s = new BakeSettings { texelsPerUnit = 1, atlasSize = 256, samples = 1, bounces = 0, probeDirections = 16 };
+            start(wanted); Baker.Bake(s);
+            if (UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline && (!LightmapSettings.lightProbes || LightmapSettings.lightProbes.count == 0)) return; // the project uses Adaptive Probe Volumes
+            var byUnity = LightmapSettings.lightProbes; var placed = byUnity.positions; int cells = byUnity.cellCount; var right = read(byUnity);
+            bool again = Baker.ProbesMoved(placed, wanted);
+            var moved = start(new[] { 0, 1, 2, 3, 4, 5, 6, 7 }.Select(i => new Vector3(i & 1, i >> 1 & 1, i >> 2) * 3).ToArray()); Baker.Bake(s);
+            int bakes = 0; Action count = () => bakes++; Lightmapping.bakeCompleted += count;
+            moved.probePositions = placed; Baker.Bake(s); Lightmapping.bakeCompleted -= count;
+            var ours = LightmapSettings.lightProbes; int made = ours.cellCount; var light = read(ours);
+            EditorSceneManager.SaveScene(EditorSceneManager.GetActiveScene()); EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single); EditorUtility.UnloadUnusedAssetsImmediate(true);
+            EditorSceneManager.OpenScene("Assets/AnyBakeTest/Moved.unity"); var kept = LightmapSettings.lightProbes;
+            var off = right.Zip(light, (a, b) => Mathf.Abs(a - b)).OrderBy(x => x).ToArray();
+            Check(bakes == 0 && made == cells && off[990] < 0.001f && kept && kept.count == placed.Length && kept.cellCount == cells, "moved and added light probes are placed without Unity's bake, as it places them (" + bakes + " bakes, " + made + " cells of " + cells + ", off by " + off[990] + ", reopened " + (kept ? kept.cellCount : 0) + ")");
+            // Moved, then canceled: the last bake stays on show. And a copy of the scene, which uses the same lighting data, leaves it alone.
+            var cube2 = GameObject.Find("Cube").GetComponent<Renderer>(); Func<string> shown = () => cube2.lightmapIndex < 0 ? "none" : AssetDatabase.GetAssetPath(LightmapSettings.lightmaps[cube2.lightmapIndex].lightmapColor) + cube2.lightmapScaleOffset;
+            var was = shown(); var probes = UnityEngine.Object.FindObjectOfType<LightProbeGroup>(); probes.probePositions = flat.Concat(new[] { Vector3.up * 2, Vector3.up * 2 }).ToArray();
+            Baker.CancelNow = true; try { Baker.Bake(s); } catch (OperationCanceledException) { } finally { Baker.CancelNow = false; }
+            int placedNow = LightmapSettings.lightProbes.count; Lightmapping.bakeCompleted += count; Baker.Bake(s); Lightmapping.bakeCompleted -= count;
+            Check(was != "none" && was == shown() && placedNow == 31 && bakes == 0, "a canceled bake that placed light probes leaves the last lightmaps on show (" + was + ", " + shown() + ", " + placedNow + " probes)");
+            EditorSceneManager.SaveScene(EditorSceneManager.GetActiveScene()); AssetDatabase.CopyAsset("Assets/AnyBakeTest/Moved.unity", "Assets/AnyBakeTest/MovedCopy.unity");
+            EditorSceneManager.OpenScene("Assets/AnyBakeTest/MovedCopy.unity"); UnityEngine.Object.FindObjectOfType<LightProbeGroup>().probePositions = placed; Baker.Bake(s); int copied = LightmapSettings.lightProbes.count;
+            EditorSceneManager.SaveScene(EditorSceneManager.GetActiveScene()); EditorSceneManager.OpenScene("Assets/AnyBakeTest/Moved.unity");
+            Check(copied == placed.Length && LightmapSettings.lightProbes.count == 31, "moving the light probes of a copied scene leaves the first one's alone (" + copied + ", " + LightmapSettings.lightProbes.count + ")");
+            Check(!again, "light probes Unity shifts a little when it places them do not count as moved");
+        }
+
         // Two pieces of floor side by side, one turned: along the edge they share, the lightmap and the direction map must read the same through both.
         internal static void Joints()
         {
@@ -399,7 +446,7 @@ namespace AnyBake
             try
             {
                 failed = 0;
-                if (!Baker.Hdrp) { WallFoot(); LampRings(); RoundShapes(); Joints(); Skins(); Groups(); TurnedVolume(); OwnShaders(); } // HDRP has no flat sky, and other units
+                if (!Baker.Hdrp) { WallFoot(); LampRings(); RoundShapes(); Joints(); Skins(); Groups(); TurnedVolume(); MovedProbes(); OwnShaders(); } // HDRP has no flat sky, and other units
                 var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                 Directory.CreateDirectory("Assets/AnyBakeTest");
 

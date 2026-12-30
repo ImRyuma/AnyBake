@@ -14,6 +14,9 @@
 - **Lightmaps Per Scene** (Advanced, with several scenes open): each scene gets lightmaps of its own, so that loading one does not load the others'.
 - **Lightmap groups**: an *AnyBake Lightmap Group* on an object gives it and its children lightmaps of their own, with their own size and number. Switching from Bakery keeps its groups.
 - **Skinned meshes** marked *Contribute GI* are baked, in the pose they have. They were left out.
+- **Light probes moved, added or removed** no longer cost a bake by Unity (10 to 35 s on a big scene): AnyBake places them itself, in less than a second. Only a scene's first
+  bake still runs Unity's.
+- **Fixed**: scenes whose light probes are not on a grid ran Unity's bake again at every bake.
 - **AnyBake Volumes can turn** around the vertical axis (*Rotate Around Y*). Switching from Bakery keeps the turn of its volumes.
 - **IES files**: right-click one, *Create > AnyBake > Light Cookie From IES File*, and set the cookie on a point light. Switching from Bakery does it for its IES lights.
 - **Show Texels In Scene View**: before a bake, the lightmap texels each object would get, and about how many lightmaps to expect.

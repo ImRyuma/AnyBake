@@ -1242,7 +1242,7 @@ namespace AnyBake
 
         // Unity has no API to create the set of light probes a scene uses; only its own bake does. When the scene has probe
         // groups but no such set yet, run that bake once at its cheapest settings (only to place the probes), then fill it.
-        // A set whose probes no longer match the probe groups (probes moved, added or removed since) is placed again.
+        // A set whose probes no longer match the probe groups (probes moved, added or removed since) is placed again, without that bake if possible.
         static void EnsureProbeSet()
         {
             var set = LightmapSettings.lightProbes;
@@ -1253,8 +1253,13 @@ namespace AnyBake
             if (set && set.count > 0 && SessionState.GetBool(UnityBakedKey, false)) Debug.Log("AnyBake: Unity baked this scene's lighting in this session: placing the light probes again.");
             else if (set && set.count > 0)
             {
-                if (!ProbesMoved(set.positions, groups.SelectMany(g => g.probePositions.Select(q => g.transform.TransformPoint(q))).ToArray())) return;
+                var wanted = groups.SelectMany(g => g.probePositions.Select(q => g.transform.TransformPoint(q))).GroupBy(q => Vector3Int.RoundToInt(q * 1000)).Select(q => q.First()).ToArray(); // groups side by side share probes, which count once
+                if (!ProbesMoved(set.positions, wanted)) return;
                 Debug.Log("AnyBake: light probes were moved since they were placed: placing them again.");
+                string scenePath = EditorSceneManager.GetActiveScene().path;
+                string unityDir = scenePath.Substring(0, scenePath.Length - ".unity".Length);
+                KeepUnityBake(unityDir);
+                if (ProbePlacer.Place(set, wanted, unityDir + "/LightingData.asset")) { ShowLastBake(); return; }
             }
 #if UNITY_2020_1_OR_NEWER
             CheapUnityBake();
@@ -1270,7 +1275,7 @@ namespace AnyBake
             if (placed.Length != wanted.Length) return true;
             float far = 0;
             foreach (var q in placed) far = Mathf.Max(far, Mathf.Max(Mathf.Abs(q.x), Mathf.Max(Mathf.Abs(q.y), Mathf.Abs(q.z))));
-            float tol = 0.01f + 1e-5f * far;
+            float tol = 0.02f + 1e-5f * far; // Unity shifts probes that are not on a grid by up to 1 cm along each axis
             Func<Vector3, Vector3Int> cell = q => Vector3Int.FloorToInt(q / tol);
             var grid = new Dictionary<Vector3Int, List<Vector3>>();
             foreach (var q in placed)
@@ -1360,16 +1365,19 @@ namespace AnyBake
             {
                 ownBake = false; Lightmapping.lightingSettings = old; Object.DestroyImmediate(off);
                 foreach (var probe in reflection) if (probe) probe.enabled = true;
-                // Unity bound its placeholder lightmaps: put the last bake back, in case this one is canceled.
-                var stores = Stores();
-                if (stores.Length > 0)
-                {
-                    foreach (var r in Shapes()) r.lightmapIndex = -1;
-                    foreach (var t in All<Terrain>()) t.lightmapIndex = -1;
-                    LightmapSettings.lightmaps = new LightmapData[0];
-                    foreach (var store in stores) store.Apply();
-                }
+                ShowLastBake();
             }
+        }
+
+        // Unity bound the placeholder lightmaps of its own lighting data: put the last bake back, in case this one is canceled.
+        static void ShowLastBake()
+        {
+            var stores = Stores();
+            if (stores.Length == 0) return;
+            foreach (var r in Shapes()) r.lightmapIndex = -1;
+            foreach (var t in All<Terrain>()) t.lightmapIndex = -1;
+            LightmapSettings.lightmaps = new LightmapData[0];
+            foreach (var store in stores) store.Apply();
         }
 
         // UV0 bounds of each META material's triangles (uvs2: UV0 of the three corners, material index in the 4th's z).

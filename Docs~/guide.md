@@ -94,8 +94,8 @@ shown apart, or for a few objects that need more room. The closest group above a
 ## Probes and volumes
 
 - **Light probes** light what moves. *GameObject > Light > AnyBake Light Probes* places them along the selected scenery, or along everything that is baked when none is selected, 2 m apart
-  (more in big scenes, for at most 8000), and none inside walls or under floors. Edit the group afterwards as any other. The first bake with new or moved probes also runs Unity's own bake
-  at its cheapest settings, only to place them.
+  (more in big scenes, for at most 8000), and none inside walls or under floors. Edit the group afterwards as any other. The first bake of a scene with probes also
+  runs Unity's own bake at its cheapest settings, only to place them.
 - **Adaptive Probe Volumes** (Unity 6, URP and HDRP 17.0.4 or newer) are baked too when the project uses them.
 - **Reflection probes** of type *Baked* are rendered again after every bake.
 - **AnyBake Volumes** (any pipeline, any Unity version) light things per pixel. *GameObject > Light > AnyBake Volume* makes one around everything that is baked: size its box, then bake. *Rotate Around Y* turns the box with the object, for a corridor that runs askew.

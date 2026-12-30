@@ -180,8 +180,8 @@ Each one is marked with a `shortcut:` comment in the code.
 **Probes and volumes**
 
 - Light probes: Unity has no API to create a scene's probe set, so the first bake of a scene without one runs Unity's own
-  bake once at its cheapest settings to place the probes (10 - 35 s on the level below), and again whenever probes were
-  moved, added or removed since. Probes inside geometry (more than a quarter of their rays hit back
+  bake once at its cheapest settings to place the probes (10 - 35 s on the level below). Probes moved, added or removed since are
+  placed by AnyBake, except with several scenes open or with all probes in one plane, when Unity's bake runs again. Probes inside geometry (more than a quarter of their rays hit back
   faces) take the average of their 4 nearest open probes, instead of baking black.
 - Light probes: Unity 2021.3's and 2022.3's bakes put about 6% less light in legacy probes than the light that reaches them
   (every light type, every band; its lightmaps match the exact light). Unity 6's does not, and AnyBake's probes match
