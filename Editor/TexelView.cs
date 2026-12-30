@@ -19,17 +19,24 @@ namespace AnyBake
         public static void Show(BakeSettings s)
         {
             int count; float share;
+            Drop();
             plan = Baker.Plan(s, out count, out share); settings = s; Lightmaps = count; Detail = s.texelsPerUnit * share;
-            Short = plan.Count(t => t.detail < Detail * t.renderer.scaleInLightmap * 0.99f);
+            Short = plan.Count(t => t.detail < Detail * Baker.LightmapScale(t.renderer) * 0.99f);
             SceneView.duringSceneGui -= Paint; SceneView.duringSceneGui += Paint;
             SceneView.RepaintAll();
         }
         public static void Hide()
         {
-            plan = null;
+            Drop();
             SceneView.duringSceneGui -= Paint;
             if (mat) Object.DestroyImmediate(mat);
             SceneView.RepaintAll();
+        }
+
+        static void Drop()
+        {
+            if (plan != null) foreach (var t in plan) if (t.posed && t.mesh) Object.DestroyImmediate(t.mesh);
+            plan = null;
         }
 
         static void Paint(SceneView view) { if (Event.current.type == EventType.Repaint) Draw(GeometryUtility.CalculateFrustumPlanes(view.camera)); }

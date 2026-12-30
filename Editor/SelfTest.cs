@@ -258,6 +258,36 @@ namespace AnyBake
             RenderSettings.ambientMode = mode; RenderSettings.ambientLight = color;
         }
 
+        // A skinned mesh whose bone holds it 3 m from its rest pose: its shadow, its lightmap and its texels are those of the pose.
+        internal static void Skins()
+        {
+            Directory.CreateDirectory("Assets/AnyBakeTest");
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var mode = RenderSettings.ambientMode; var color = RenderSettings.ambientLight; RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat; RenderSettings.ambientLight = Color.black;
+            var floor = GameObject.CreatePrimitive(PrimitiveType.Quad); floor.transform.eulerAngles = new Vector3(90, 0, 0); floor.transform.localScale = Vector3.one * 10;
+            GameObjectUtility.SetStaticEditorFlags(floor, StaticEditorFlags.ContributeGI);
+            var quad = UnityEngine.Object.Instantiate(floor.GetComponent<MeshFilter>().sharedMesh); quad.uv2 = quad.uv;
+            quad.bindposes = new[] { Matrix4x4.identity }; quad.boneWeights = Enumerable.Repeat(new BoneWeight { weight0 = 1 }, quad.vertexCount).ToArray();
+            var body = new GameObject("Skin"); body.transform.position = Vector3.up; body.transform.eulerAngles = new Vector3(90, 0, 0); body.transform.localScale = Vector3.one * 2;
+            var bone = new GameObject("Bone").transform; bone.SetParent(body.transform, false); bone.localPosition = new Vector3(1.5f, 0, 0);
+            var skin = body.AddComponent<SkinnedMeshRenderer>(); skin.sharedMesh = quad; skin.bones = new[] { bone }; skin.rootBone = bone; skin.sharedMaterial = floor.GetComponent<MeshRenderer>().sharedMaterial;
+            var sun = NewLight("Sun"); sun.type = LightType.Directional; sun.lightmapBakeType = LightmapBakeType.Baked; sun.shadows = LightShadows.Hard; sun.color = Color.white; sun.intensity = 1; sun.transform.eulerAngles = new Vector3(90, 0, 0);
+            EditorSceneManager.SaveScene(scene, "Assets/AnyBakeTest/Skins.unity");
+            var s = new BakeSettings { texelsPerUnit = 8, atlasSize = 256, samples = 1, bounces = 0, denoise = false, lightProbes = false };
+            Func<Texture2D[], Renderer, float, float> read = (maps, r, x) => { var o = r.lightmapScaleOffset; return maps[r.lightmapIndex].GetPixelBilinear(x * o.x + o.z, 0.5f * o.y + o.w).r; };
+            var ground = floor.GetComponent<MeshRenderer>();
+            var moving = Baker.Bake(s);
+            bool left = skin.lightmapIndex < 0 && read(moving, ground, 0.8f) > 0.9f; // not marked static: as any object that moves
+            GameObjectUtility.SetStaticEditorFlags(body, StaticEditorFlags.ContributeGI);
+            var still = Baker.Bake(s);
+            float under = read(still, ground, 0.8f), rest = read(still, ground, 0.5f), top = read(still, skin, 0.5f);
+            Check(left && under < 0.02f && rest > 0.9f && top > 0.9f, "a skinned mesh marked Contribute GI is baked in its pose (shadow " + under + ", at its rest pose " + rest + ", its own lightmap " + top + ", moving one left out " + left + ")");
+            int count; float share; var plan = Baker.Plan(s, out count, out share);
+            Check(plan.Count == 2 && count == 1 && plan.Any(t => t.posed && Mathf.Abs(t.detail - 8) < 0.5f), "the texel view counts a skinned mesh");
+            foreach (var t in plan) if (t.posed) UnityEngine.Object.DestroyImmediate(t.mesh);
+            RenderSettings.ambientMode = mode; RenderSettings.ambientLight = color;
+        }
+
         // Two pieces of floor side by side, one turned: along the edge they share, the lightmap and the direction map must read the same through both.
         internal static void Joints()
         {
@@ -298,7 +328,7 @@ namespace AnyBake
             try
             {
                 failed = 0;
-                if (!Baker.Hdrp) { WallFoot(); LampRings(); RoundShapes(); Joints(); OwnShaders(); } // HDRP has no flat sky, and other units
+                if (!Baker.Hdrp) { WallFoot(); LampRings(); RoundShapes(); Joints(); Skins(); OwnShaders(); } // HDRP has no flat sky, and other units
                 var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                 Directory.CreateDirectory("Assets/AnyBakeTest");
 

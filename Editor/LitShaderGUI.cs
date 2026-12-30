@@ -85,7 +85,7 @@ namespace AnyBake
         // The materials of the open scenes' lightmapped objects that use Unity's lit shader and could use AnyBake's: files of the project's own, not in a specular setup.
         internal static Material[] CouldTake()
         {
-            return Baker.All<MeshRenderer>().Where(r => GameObjectUtility.AreStaticEditorFlagsSet(r.gameObject, StaticEditorFlags.ContributeGI) && r.receiveGI == ReceiveGI.Lightmaps)
+            return Baker.Shapes().Where(r => GameObjectUtility.AreStaticEditorFlagsSet(r.gameObject, StaticEditorFlags.ContributeGI) && Baker.TakesLightmap(r))
                 .SelectMany(r => r.sharedMaterials).Where(m => m).Distinct()
                 .Where(m => m.shader.name == "Standard" && !GraphicsSettings.currentRenderPipeline || m.shader.name == "Universal Render Pipeline/Lit" && GraphicsSettings.currentRenderPipeline && m.GetFloat("_WorkflowMode") > 0)
                 .Where(m => AssetDatabase.GetAssetPath(m).StartsWith("Assets/") && AssetDatabase.IsOpenForEdit(m) && AssetDatabase.IsMainAsset(m)).ToArray();

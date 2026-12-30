@@ -114,8 +114,8 @@ namespace AnyBake
             noUv = Baker.ModelsWithoutLightmapUVs(out noUvOther);
             tinyEmitters = Baker.TinyEmitters(settings.texelsPerUnit);
             lightmapped = contributors = bakedLights = 0;
-            foreach (var r in Baker.All<MeshRenderer>())
-                if (r.enabled && r.gameObject.activeInHierarchy && GameObjectUtility.AreStaticEditorFlagsSet(r.gameObject, StaticEditorFlags.ContributeGI)) { contributors++; if (r.receiveGI == ReceiveGI.Lightmaps) lightmapped++; }
+            foreach (var r in Baker.Shapes())
+                if (r.enabled && r.gameObject.activeInHierarchy && GameObjectUtility.AreStaticEditorFlagsSet(r.gameObject, StaticEditorFlags.ContributeGI)) { contributors++; if (Baker.TakesLightmap(r)) lightmapped++; }
             foreach (var t in Baker.All<Terrain>())
                 if (t.enabled && t.gameObject.activeInHierarchy && t.terrainData && GameObjectUtility.AreStaticEditorFlagsSet(t.gameObject, StaticEditorFlags.ContributeGI)) { contributors++; lightmapped++; }
             foreach (var l in Baker.All<Light>())
@@ -490,7 +490,7 @@ namespace AnyBake
             try
             {
                 float spacing = 2;
-                var around = Selection.gameObjects.Where(o => o.GetComponentsInChildren<Component>().Any(c => (c is MeshRenderer || c is Terrain) && GameObjectUtility.AreStaticEditorFlagsSet(c.gameObject, StaticEditorFlags.ContributeGI))).ToArray();
+                var around = Selection.gameObjects.Where(o => o.GetComponentsInChildren<Component>().Any(c => (c is MeshRenderer || c is SkinnedMeshRenderer || c is Terrain) && GameObjectUtility.AreStaticEditorFlagsSet(c.gameObject, StaticEditorFlags.ContributeGI))).ToArray();
                 var places = Baker.ProbePlaces(ref spacing, 8000, around.Length > 0 ? around : null);
                 var go = new GameObject("AnyBake Light Probes");
                 go.AddComponent<LightProbeGroup>().probePositions = places;

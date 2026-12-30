@@ -577,16 +577,37 @@ namespace AnyBake
         }
 #endif
 
+        // What a bake sees: meshes, and skinned ones marked Contribute GI (furniture, statues, cloth) in the pose they have now.
+        internal static Renderer[] Shapes() { return All<Renderer>().Where(r => r is MeshRenderer || r is SkinnedMeshRenderer).ToArray(); }
+        internal static Mesh MeshOf(Renderer r)
+        {
+            var skin = r as SkinnedMeshRenderer;
+            if (skin) return skin.sharedMesh;
+            var mf = r.GetComponent<MeshFilter>();
+            return mf ? mf.sharedMesh : null;
+        }
+        // A skinned mesh comes as a new one, to destroy after use.
+        internal static Mesh PosedMesh(Renderer r)
+        {
+            var skin = r as SkinnedMeshRenderer;
+            if (!skin || !skin.sharedMesh) return MeshOf(r);
+            var mesh = new Mesh { name = skin.sharedMesh.name, hideFlags = HideFlags.HideAndDontSave };
+            skin.BakeMesh(mesh, true);
+            return mesh;
+        }
+        // Skinned renderers have these two in the Inspector, but not in scripts.
+        internal static bool TakesLightmap(Renderer r) { var mr = r as MeshRenderer; return mr ? mr.receiveGI == ReceiveGI.Lightmaps : r is SkinnedMeshRenderer && new SerializedObject(r).FindProperty("m_ReceiveGI").intValue == (int)ReceiveGI.Lightmaps; }
+        internal static float LightmapScale(Renderer r) { var mr = r as MeshRenderer; return mr ? mr.scaleInLightmap : new SerializedObject(r).FindProperty("m_ScaleInLightmap").floatValue; }
+
         // Models used by lightmapped renderers whose meshes have no lightmap UVs; other: such meshes that are not from a model.
         public static List<ModelImporter> ModelsWithoutLightmapUVs(out int other)
         {
             var found = new Dictionary<string, ModelImporter>();
             other = 0;
-            foreach (var mr in All<MeshRenderer>())
+            foreach (var mr in Shapes())
             {
                 if (!mr.enabled || !mr.gameObject.activeInHierarchy || !GameObjectUtility.AreStaticEditorFlagsSet(mr.gameObject, StaticEditorFlags.ContributeGI)) continue;
-                var mf = mr.GetComponent<MeshFilter>();
-                var mesh = mf ? mf.sharedMesh : null;
+                var mesh = MeshOf(mr);
                 if (!mesh || mesh.HasVertexAttribute(VertexAttribute.TexCoord1)) continue;
                 var imp = AssetImporter.GetAtPath(AssetDatabase.GetAssetPath(mesh)) as ModelImporter;
                 if (imp) found[imp.assetPath] = imp; else other++;
@@ -860,18 +881,16 @@ namespace AnyBake
 
         // What a bake with these settings would give each object, without baking: for the texel view.
         // shortcut: terrains are left out of the count, upgrade if their share of the lightmaps matters.
-        internal class Texels { public MeshRenderer renderer; public Mesh mesh; public Vector2 uvMin, scale; public float detail; }
+        internal class Texels { public Renderer renderer; public Mesh mesh; public Vector2 uvMin, scale; public float detail; public bool posed; } // posed: the mesh was made for this list
         internal static List<Texels> Plan(BakeSettings s, out int lightmaps, out float share)
         {
             var plan = new List<Texels>();
             var receivers = new List<Receiver>();
-            foreach (var mr in All<MeshRenderer>())
+            foreach (var mr in Shapes())
             {
-                if (!mr.enabled || !mr.gameObject.activeInHierarchy || mr.receiveGI != ReceiveGI.Lightmaps || mr.scaleInLightmap <= 0
-                    || !GameObjectUtility.AreStaticEditorFlagsSet(mr.gameObject, StaticEditorFlags.ContributeGI)) continue;
-                var mf = mr.GetComponent<MeshFilter>();
-                if (!mf || !mf.sharedMesh) continue;
-                var mesh = mf.sharedMesh;
+                if (!mr.enabled || !mr.gameObject.activeInHierarchy || !GameObjectUtility.AreStaticEditorFlagsSet(mr.gameObject, StaticEditorFlags.ContributeGI)
+                    || !TakesLightmap(mr) || LightmapScale(mr) <= 0 || !MeshOf(mr)) continue;
+                var mesh = PosedMesh(mr);
                 var at = mesh.vertices.Select(v => mr.localToWorldMatrix.MultiplyPoint3x4(v)).ToArray();
                 var luv = mesh.uv2.Length == at.Length ? mesh.uv2 : mesh.uv;
                 if (luv.Length != at.Length) continue;
@@ -880,9 +899,9 @@ namespace AnyBake
                 for (int i = 0; i < all.Length; i += 3) area += Vector3.Cross(at[all[i + 1]] - at[all[i]], at[all[i + 2]] - at[all[i]]).magnitude * 0.5f;
                 if (area <= 0) continue;
                 var r = new Receiver { owner = mr };
-                float detail = AtlasRect(mesh, luv, area, s.texelsPerUnit * mr.scaleInLightmap, s.atlasSize, out r.uvMin, out r.scale, out r.w, out r.h);
+                float detail = AtlasRect(mesh, luv, area, s.texelsPerUnit * LightmapScale(mr), s.atlasSize, out r.uvMin, out r.scale, out r.w, out r.h);
                 if (detail <= 0) continue;
-                receivers.Add(r); plan.Add(new Texels { renderer = mr, mesh = mesh, uvMin = r.uvMin, scale = r.scale, detail = detail });
+                receivers.Add(r); plan.Add(new Texels { renderer = mr, mesh = mesh, uvMin = r.uvMin, scale = r.scale, detail = detail, posed = mr is SkinnedMeshRenderer });
             }
             var sizes = PackAll(receivers.OrderByDescending(r => Mathf.Max(r.w, r.h)).ThenByDescending(r => Mathf.Min(r.w, r.h)).ToList(), s, out share);
             lightmaps = sizes == null ? 0 : sizes.Length;
@@ -1156,12 +1175,13 @@ namespace AnyBake
         {
             Func<Component, bool> chosen = c => GameObjectUtility.AreStaticEditorFlagsSet(c.gameObject, StaticEditorFlags.ContributeGI) && (around == null || around.Any(o => c.transform.IsChildOf(o.transform)));
             var tris = new List<Vector3>();
-            foreach (var mr in All<MeshRenderer>())
+            foreach (var mr in Shapes())
             {
-                var mf = mr.GetComponent<MeshFilter>();
-                if (!mr.enabled || !mf || !mf.sharedMesh || !chosen(mr)) continue;
-                var v = mf.sharedMesh.vertices; var l2w = mr.localToWorldMatrix;
-                foreach (int i in Triangles(mf.sharedMesh, -1)) tris.Add(l2w.MultiplyPoint3x4(v[i]));
+                if (!mr.enabled || !MeshOf(mr) || !chosen(mr)) continue;
+                var mesh = PosedMesh(mr);
+                var v = mesh.vertices; var l2w = mr.localToWorldMatrix;
+                foreach (int i in Triangles(mesh, -1)) tris.Add(l2w.MultiplyPoint3x4(v[i]));
+                if (mr is SkinnedMeshRenderer) Object.DestroyImmediate(mesh);
             }
             foreach (var t in All<Terrain>())
             {
@@ -1327,7 +1347,7 @@ namespace AnyBake
                 var stores = Stores();
                 if (stores.Length > 0)
                 {
-                    foreach (var r in All<MeshRenderer>()) r.lightmapIndex = -1;
+                    foreach (var r in Shapes()) r.lightmapIndex = -1;
                     foreach (var t in All<Terrain>()) t.lightmapIndex = -1;
                     LightmapSettings.lightmaps = new LightmapData[0];
                     foreach (var store in stores) store.Apply();
@@ -1870,7 +1890,7 @@ namespace AnyBake
                 throw new InvalidOperationException("This scene's lightmaps are not in its own folder (it was baked with another scene active, or renamed): make that scene the active one, or bake the whole scene.");
             // Scenes baked apart have lightmaps of their own, with the same numbers.
             var known = new HashSet<Component>(home.SelectMany(x => x.renderers.Cast<Component>().Concat(x.terrains)).Where(x => x));
-            var wanted = objects.Where(o => o).SelectMany(o => o.GetComponentsInChildren<MeshRenderer>().Cast<Component>().Concat(o.GetComponentsInChildren<Terrain>()))
+            var wanted = objects.Where(o => o).SelectMany(o => o.GetComponentsInChildren<Renderer>().Where(r => r is MeshRenderer || r is SkinnedMeshRenderer).Cast<Component>().Concat(o.GetComponentsInChildren<Terrain>()))
                 .Where(c => GameObjectUtility.AreStaticEditorFlagsSet(c.gameObject, StaticEditorFlags.ContributeGI)).Distinct().ToList();
             var chosen = wanted.Where(known.Contains).ToList();
             if (chosen.Count == 0) throw new InvalidOperationException(wanted.Count > 0 ? "The selected objects have no place in the active scene's lightmaps: bake the whole scene, or make their scene the active one." : "Select objects marked Contribute GI.");
@@ -2126,7 +2146,7 @@ namespace AnyBake
                 var lods = g.GetLODs();
                 for (int i = 1; i < lods.Length; i++) foreach (var r in lods[i].renderers) if (r) lodOnly.Add(r);
                 if (lods.Length > 0) foreach (var r in lods[0].renderers) if (r) lodOnly.Remove(r);
-                var lower = lods.Skip(1).SelectMany(l => l.renderers).OfType<MeshRenderer>().Where(r => r && lodOnly.Contains(r) && r.receiveGI == ReceiveGI.Lightmaps
+                var lower = lods.Skip(1).SelectMany(l => l.renderers).Where(r => r && lodOnly.Contains(r) && TakesLightmap(r)
                     && GameObjectUtility.AreStaticEditorFlagsSet(r.gameObject, StaticEditorFlags.ContributeGI)).ToArray();
                 if (lower.Length == 0) continue;
                 lodGroups++;
@@ -2139,7 +2159,7 @@ namespace AnyBake
             Func<ShadowCastingMode, int> castFlag = c => c == ShadowCastingMode.Off ? 2 : 0;
             var glows = new Dictionary<Component, (Color color, Texture map)>();
             var filters = new Dictionary<Component, Texture>(); // Bakery's Light Filters
-            foreach (var mr in All<MeshRenderer>())
+            foreach (var mr in Shapes())
             {
                 if (!mr.enabled || !mr.gameObject.activeInHierarchy) continue;
                 bool still = GameObjectUtility.AreStaticEditorFlagsSet(mr.gameObject, StaticEditorFlags.ContributeGI);
@@ -2148,11 +2168,12 @@ namespace AnyBake
                 else if (!still) continue;
                 var filter = s.bakeryScene ? BakeryImport.Filter(mr) : null;
                 if (filter) filters[mr] = filter;
-                var mf = mr.GetComponent<MeshFilter>();
                 int group;
                 lodGroup.TryGetValue(mr, out group);
-                if (mf && mf.sharedMesh)
-                    sources.Add((mr, mf.sharedMesh, mr.localToWorldMatrix, mr.sharedMaterials, mr.scaleInLightmap, still && mr.receiveGI == ReceiveGI.Lightmaps, !lodOnly.Contains(mr), castFlag(mr.shadowCastingMode) + (lodOnly.Contains(mr) ? 0 : 4 * group), (mr.receiveShadows ? 0 : 1) + (lodOnly.Contains(mr) ? 2 * group : 0)));
+                var shape = PosedMesh(mr);
+                if (mr is SkinnedMeshRenderer && shape) temp.Add(shape);
+                if (shape)
+                    sources.Add((mr, shape, mr.localToWorldMatrix, mr.sharedMaterials, LightmapScale(mr), still && TakesLightmap(mr), !lodOnly.Contains(mr), castFlag(mr.shadowCastingMode) + (lodOnly.Contains(mr) ? 0 : 4 * group), (mr.receiveShadows ? 0 : 1) + (lodOnly.Contains(mr) ? 2 * group : 0)));
             }
             foreach (var t in All<Terrain>())
             {
@@ -2275,7 +2296,7 @@ namespace AnyBake
             var probeSetNow = LightmapSettings.lightProbes;
             bool anyProbes = apvBaked || (s.lightProbes && probeSetNow && probeSetNow.count > 0) || voxels > 0 || All<AnyBakeVolume>().Any(v => v.isActiveAndEnabled);
             if (!lightmaps && !probesOnly && !anyProbes) throw new InvalidOperationException("This scene has no light probes, AnyBake Volumes or VRC Light Volumes to bake.");
-            if (receivers.Count == 0 && !probesOnly && !anyProbes) throw new InvalidOperationException("Nothing to bake: no active MeshRenderer or Terrain is marked Contribute GI.");
+            if (receivers.Count == 0 && !probesOnly && !anyProbes) throw new InvalidOperationException("Nothing to bake: no active mesh or Terrain is marked Contribute GI.");
 
             if (verts.Count == 0) { verts.AddRange(new Vector3[3]); triUVs.AddRange(new Vector4[2]); } // probes only, nothing static: buffers cannot be empty
 
