@@ -22,6 +22,9 @@
 - **Show Texels In Scene View**: before a bake, the lightmap texels each object would get, and about how many lightmaps to expect.
 - Scenes switched from Bakery keep the color of its *Light Filters*.
 - **Fixed**: the progress bar went back, and the time left jumped up, when a lightmap's noisy parts got their extra samples.
+- **Fixed**: scenes switched from Bakery came out too bright near glowing objects with *Cast Shadows* off, such as neon strips. Bakery bakes no light from them, and AnyBake now does the same there.
+- **Hardware ray tracing in projects on DirectX 11**, such as VRChat worlds, with nothing to set up. Bakes of a minute or more start a second Unity, without a window and on DirectX 12, that only traces the rays. The project and the editor stay on DirectX 11. Needs Unity 2022.3 or newer.
+- Bakes of a few lightmaps no longer spend most of their time on the noisy parts, above all with many samples.
 - **Bake says when it will take long** (10 minutes or more, very roughly), with the settings that make it so, and offers lighter ones: those taken over from Bakery can be
   heavy. *Simple* now shows the numbers behind *Quality* and *Lightmap Detail*, and the progress bar those of the bake.
 

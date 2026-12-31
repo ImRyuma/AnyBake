@@ -28,7 +28,11 @@ A yellow icon is only a warning: you can bake.
 
 ### It says "software ray tracing" but my card has ray tracing
 
-The result is the same, only slower. For the faster way, Unity 2022.3 or newer has to run on DirectX 12:
+The result is the same, only slower. On DirectX 11, nothing has to be changed: with Unity 2022.3 or newer, a bake of a minute or more starts a second Unity by itself, on DirectX 12 and
+without a window, that only traces the rays. Shorter bakes stay in software, since it takes 5 to 20 seconds to start. If it could not start, the Console says why, and **Re-run** tries it again.
+It uses video memory of its own: when a bake runs out of it, the next one goes back to software.
+
+To have hardware ray tracing for every bake, run the editor itself on DirectX 12:
 
 - In *Project Settings > Player > Other Settings*, untick *Auto Graphics API for Windows*, add Direct3D12, drag it to the top, and restart the editor.
 - Or leave the project as it is, which is best for a VRChat world, and start the editor with `-force-d3d12`. In Unity Hub: the menu of the project, *Add command line arguments*.

@@ -33,8 +33,8 @@ back when the scene loads, and keeps the settings they were baked with. Keep it.
 shaders for it can take a few minutes, once. A failed check blocks baking and says why. If only hardware ray tracing fails, AnyBake uses software ray tracing instead. The check runs again
 by itself when the card, the graphics API or the Unity version changes; **Re-run** does it on demand, after a driver update for example.
 
-**Hardware or software ray tracing.** AnyBake picks one by itself, and names it in the window and in the Console. Hardware needs Unity 2022.3 or newer, the editor on DirectX 12 and a card
-with ray tracing. Software works everywhere else, gives the same light, and is slower.
+**Hardware or software ray tracing.** AnyBake picks one by itself, and names it in the window and in the Console. Hardware needs Unity 2022.3 or newer and a card
+with ray tracing. When the editor runs on DirectX 11, as for VRChat, bakes of a minute or more use it through a second Unity on DirectX 12, without a window. Software works everywhere else, gives the same light, and is slower.
 
 ## Settings
 

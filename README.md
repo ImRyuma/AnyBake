@@ -55,8 +55,7 @@ Unity 2021.3 or newer. Tested on Windows with 2021.3, 2022.3 and 6000.0. Pick on
 3. Fix what the window points out: most problems come with a button.
 4. Press **Bake**.
 
-**Faster with a ray tracing card** (RTX, RX 6000, Arc, or newer): run the editor on DirectX 12. Put it first in *Project Settings > Player > Other Settings >
-Graphics APIs for Windows*, or start the editor with `-force-d3d12`. Needs Unity 2022.3 or newer.
+**Faster with a ray tracing card** (RTX, RX 6000, Arc, or newer), on DirectX 12 and 11, with nothing to set up. Needs Unity 2022.3 or newer.
 
 ## Documentation
 

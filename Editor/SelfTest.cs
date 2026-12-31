@@ -220,9 +220,50 @@ namespace AnyBake
                 Check(open.r > 0.01f && blocked.r < 0.001f && Mathf.Abs(through.r / open.r - 1) < 0.1f && through.g < open.g * 0.02f, "Bakery's Light Filter colors the light (" + open + ", blocked " + blocked + ", filtered " + through + ")");
             }
             finally { BakeryImport.Filter = filter; }
+            // A neon with Cast Shadows Off: it lights the floor, but not in a scene switched from Bakery, as there.
+            UnityEngine.Object.DestroyImmediate(pane); lamp.enabled = false; s.bounces = 1;
+            var neon = GameObject.CreatePrimitive(PrimitiveType.Cube); neon.transform.position = Vector3.up; var tube = neon.GetComponent<MeshRenderer>(); tube.scaleInLightmap = 0; GameObjectUtility.SetStaticEditorFlags(neon, StaticEditorFlags.ContributeGI);
+            tube.sharedMaterial = new Material(plain) { globalIlluminationFlags = MaterialGlobalIlluminationFlags.BakedEmissive }; tube.sharedMaterial.EnableKeyword("_EMISSION"); tube.sharedMaterial.SetColor("_EmissionColor", Color.white);
+            Color casts = at(Baker.Bake(s), 0.1f, 0.1f); tube.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off; Color none = at(Baker.Bake(s), 0.1f, 0.1f); s.bakeryScene = false; Color plainScene = at(Baker.Bake(s), 0.1f, 0.1f);
+            Check(casts.g > 0.05f && none.g < 0.001f && Mathf.Abs(plainScene.g / casts.g - 1) < 0.1f, "a glowing object without shadows lights nothing in a scene switched from Bakery only (" + casts.g + ", " + none.g + ", " + plainScene.g + ")");
+            UnityEngine.Object.DestroyImmediate(tube.sharedMaterial); UnityEngine.Object.DestroyImmediate(neon);
             Baker.Clear();
             RenderSettings.ambientMode = mode; RenderSettings.ambientLight = color; RenderSettings.defaultReflectionMode = reflections;
             cam.targetTexture = null; rt.Release(); UnityEngine.Object.DestroyImmediate(px);
+        }
+
+        // Hardware ray tracing for an editor on DirectX 11.
+        internal static void SecondUnity()
+        {
+#if UNITY_2022_1_OR_NEWER
+            if (SystemInfo.graphicsDeviceType != UnityEngine.Rendering.GraphicsDeviceType.Direct3D11 || RtWorker.Refused != null && RtWorker.Refused.StartsWith("no hardware")) return;
+            if (SystemInfo.graphicsDeviceName == "Microsoft Basic Render Driver") { Debug.Log("AnyBake self-test: the second Unity is not tested without a graphics card (the ray tracing shader is too big for it)"); return; }
+            Directory.CreateDirectory("Assets/AnyBakeTest");
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single); bool urp = UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline;
+            var mode = RenderSettings.ambientMode; var color = RenderSettings.ambientLight; RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat; RenderSettings.ambientLight = new Color(0.1f, 0.2f, 0.4f);
+            Func<Vector3, Vector3, Material, MeshRenderer> box = (at, size, m) => { var g = GameObject.CreatePrimitive(PrimitiveType.Cube); g.transform.position = at; g.transform.localScale = size; GameObjectUtility.SetStaticEditorFlags(g, StaticEditorFlags.ContributeGI); var mr = g.GetComponent<MeshRenderer>(); mr.sharedMaterial = m; return mr; };
+            Func<Color, Material> paint = c => { var m = new Material(Shader.Find(urp ? "Universal Render Pipeline/Lit" : "Standard")); m.SetColor(urp ? "_BaseColor" : "_Color", c); return m; };
+            // A red wall, a glowing box and a screen full of holes: colors, light from surfaces and the any-hit shader all go through the second Unity.
+            var floor = box(Vector3.zero, new Vector3(4, 0.1f, 4), paint(Color.white)); box(new Vector3(-2, 1, 0), new Vector3(0.1f, 2, 4), paint(Color.red));
+            var glow = paint(Color.black); glow.EnableKeyword("_EMISSION"); glow.globalIlluminationFlags = MaterialGlobalIlluminationFlags.BakedEmissive; glow.SetColor("_EmissionColor", Color.green * 2); box(new Vector3(1.5f, 0.5f, -1.5f), Vector3.one * 0.4f, glow);
+            var holes = new Texture2D(8, 8, TextureFormat.RGBA32, false); holes.SetPixels(Enumerable.Range(0, 64).Select(i => new Color(1, 1, 1, (i % 8 / 4 + i / 32) % 2)).ToArray()); holes.Apply();
+            var screen = paint(Color.white); screen.SetTexture(urp ? "_BaseMap" : "_MainTex", holes); screen.EnableKeyword("_ALPHATEST_ON"); screen.SetFloat(urp ? "_AlphaClip" : "_Mode", 1); screen.SetFloat("_Cutoff", 0.5f); screen.SetOverrideTag("RenderType", "TransparentCutout"); screen.renderQueue = 2450;
+            box(new Vector3(0.5f, 1, 1), new Vector3(1.5f, 0.05f, 1.5f), screen);
+            var sun = NewLight("Sun"); sun.type = LightType.Directional; sun.lightmapBakeType = LightmapBakeType.Baked; sun.shadows = LightShadows.Soft; sun.color = Color.white; sun.intensity = 1; sun.transform.rotation = Quaternion.Euler(60, 30, 0);
+            var probes = new GameObject("Probes").AddComponent<LightProbeGroup>(); probes.transform.position = Vector3.up; EditorSceneManager.SaveScene(scene, "Assets/AnyBakeTest/Second.unity");
+            var s = new BakeSettings { texelsPerUnit = 16, atlasSize = 256, samples = 64, bounces = 2, denoise = false, monoSH = true, ambientOcclusion = true };
+            try
+            {
+                RtWorker.Force = false; var soft = Baker.Bake(s)[0].GetPixels(); var probe = LightmapSettings.lightProbes.bakedProbes; string was = Baker.LastBackend;
+                RtWorker.Force = true; var clock = System.Diagnostics.Stopwatch.StartNew(); var hard = Baker.Bake(s)[0].GetPixels(); var probe2 = LightmapSettings.lightProbes.bakedProbes;
+                double all = 0, off = 0, tint = 0; for (int i = 0; i < soft.Length; i++) { Color d = hard[i] - soft[i]; all += soft[i].r + soft[i].g + soft[i].b; off += Mathf.Abs(d.r) + Mathf.Abs(d.g) + Mathf.Abs(d.b); tint += d.r + d.g + d.b; }
+                float worst = 0; for (int i = 0; i < probe.Length; i++) for (int c = 0; c < 3; c++) worst = Mathf.Max(worst, Mathf.Abs(probe[i][c, 0] - probe2[i][c, 0]) / Mathf.Max(0.05f, Mathf.Abs(probe[i][c, 0])));
+                Check(was == "software BVH" && Baker.LastBackend.Contains("DirectX 12") && all > 100 && off / all < 0.05 && Math.Abs(tint / all) < 0.01 && worst < 0.05f,
+                    "on DirectX 11 a second Unity traces with the card's ray tracing, to the same light (" + Baker.LastBackend + ", texels off by " + off / all * 100 + "%, in all " + tint / all * 100 + "%, probes " + worst * 100 + "%, " + clock.Elapsed.TotalSeconds + " s)");
+            }
+            finally { RtWorker.Force = null; }
+            Baker.Clear(); RenderSettings.ambientMode = mode; RenderSettings.ambientLight = color;
+#endif
         }
 
         // A tube of ten sides with smooth normals: sunlight fades out around it as on a round one, instead of ending in steps where its flat sides turn away.
@@ -453,7 +494,7 @@ namespace AnyBake
             try
             {
                 failed = 0;
-                if (!Baker.Hdrp) { WallFoot(); LampRings(); RoundShapes(); Joints(); OwnShaders(); } // HDRP has no flat sky, and other units
+                if (!Baker.Hdrp) { WallFoot(); LampRings(); RoundShapes(); Joints(); OwnShaders(); SecondUnity(); } // HDRP has no flat sky, and other units
                 Skins(); Groups(); TurnedVolume(); MovedProbes();
                 var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                 Directory.CreateDirectory("Assets/AnyBakeTest");
@@ -560,6 +601,8 @@ namespace AnyBake
                     int most;
                     var quota = Baker.Quota(sums, 256, 64, ref spare, out most);
                     Check(most >= 64 * 8 && quota.Count(q => q == most) == 5 && quota[0] == most && quota[128] == most && quota.Count(q => q == 64) == quota.Length - 5 && spare < 1000, "extra samples go to noise only, even next to a bright surface, not to empty or black parts (" + most + ", " + spare + " spare)");
+                    double one = Baker.Spare(new[] { 4096 }, 256), fine = Baker.Spare(new[] { 4096 }, 1024), many = Baker.Spare(Enumerable.Repeat(2048, 27).ToArray(), 256);
+                    Check(one == 16384 && fine == 4096 && many == 65536, "the reserve of extra samples goes with the size of the bake (" + one + ", " + fine + ", " + many + ")");
                     float android = Baker.EncodingLimit(BuildTarget.Android);
                     Check(android > 4 && (android < 5 || android > 34), "the brightest value the lightmap encoding keeps on Android is known (" + android + ")");
                 }

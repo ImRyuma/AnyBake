@@ -565,6 +565,36 @@ namespace AnyBake
 
 #if UNITY_2022_1_OR_NEWER
         // Empty acceleration structure, filled by hand. Unity 6 renamed its settings type.
+        // One mesh holding the whole scene, so PrimitiveIndex() is the index into _Tris / _Mats. once: its cut part calls the any-hit shader once per triangle.
+        // made: what to destroy after the bake.
+        internal static RayTracingAccelerationStructure SceneAccel(Vector3[] verts, int cutStart, bool once, out Object[] made)
+        {
+            var hitShader = Shader.Find("Hidden/AnyBake/Hit");
+            var mesh = new Mesh { indexFormat = IndexFormat.UInt32 };
+            mesh.SetVertices(verts);
+            var idx = Enumerable.Range(0, verts.Length).ToArray();
+            bool hasCut = cutStart < verts.Length / 3 && cutStart > 0;
+            if (hasCut)
+            {
+                mesh.subMeshCount = 2;
+                mesh.SetTriangles(idx.Take(cutStart * 3).ToArray(), 0); mesh.SetTriangles(idx.Skip(cutStart * 3).ToArray(), 1);
+            }
+            else mesh.SetTriangles(idx, 0);
+            var hitMat = new Material(hitShader); var hitMatCut = new Material(hitShader);
+            hitMatCut.SetFloat("_PrimOffset", hasCut ? cutStart : 0);
+            var opaqueFlags = RayTracingSubMeshFlags.Enabled | RayTracingSubMeshFlags.ClosestHitOnly;
+            var cutFlags = RayTracingSubMeshFlags.Enabled | (once ? RayTracingSubMeshFlags.UniqueAnyHitCalls : 0);
+            var go = new GameObject("AnyBake RT", typeof(MeshFilter), typeof(MeshRenderer)) { hideFlags = HideFlags.HideAndDontSave };
+            go.GetComponent<MeshFilter>().sharedMesh = mesh;
+            var renderer = go.GetComponent<MeshRenderer>();
+            renderer.sharedMaterials = hasCut ? new[] { hitMat, hitMatCut } : new[] { cutStart == 0 ? hitMatCut : hitMat };
+            made = new Object[] { go, mesh, hitMat, hitMatCut };
+            var accel = NewAccel();
+            accel.AddInstance(renderer, hasCut ? new[] { opaqueFlags, cutFlags } : new[] { cutStart == 0 ? cutFlags : opaqueFlags }, false, false, 0xFF);
+            accel.Build();
+            return accel;
+        }
+
         internal static RayTracingAccelerationStructure NewAccel()
         {
 #if UNITY_6000_0_OR_NEWER
@@ -1145,6 +1175,8 @@ namespace AnyBake
         // Light below QuotaDark is too dark for its noise to be seen. All blocks together get at most QuotaBudget of the samples the lightmap already
         // took, and half of what is spare (in blocks: QuotaSpare for a bake, and what the lightmaps before left): beyond that, all settle for more noise.
         // Bounced light changes slowly, so what a texel differs from the middle of its two neighbors is noise.
+        // The reserve a bake starts with. A fixed one made for many lightmaps let a single one take twice its samples again; and 1024 samples need less help than 256.
+        internal static double Spare(int[] sizes, int samples) { return Math.Min(QuotaSpare, 0.25 * sizes.Sum(n => (double)n * n) / (QuotaBlock * QuotaBlock)) * Math.Min(1, 256.0 / samples); }
         internal static uint[] Quota(Vector4[] sums, int size, int samples, ref double spare, out int most)
         {
             int wide = (size + QuotaBlock - 1) / QuotaBlock;
@@ -2000,7 +2032,14 @@ namespace AnyBake
             if (outer) keptBake = null;
             try { return BakeNow(s, keepRaw); }
             catch { if (outer) RestoreUnityBake(); throw; }
-            finally { if (outer) { keptBake = null; foreach (var m in posedMeshes) Object.DestroyImmediate(m); posedMeshes.Clear(); } }
+            finally { if (outer) { CloseWorker(); keptBake = null; foreach (var m in posedMeshes) Object.DestroyImmediate(m); posedMeshes.Clear(); } }
+        }
+
+        static void CloseWorker()
+        {
+#if UNITY_2022_1_OR_NEWER
+            RtWorker.Close();
+#endif
         }
 
         static Texture2D[] BakeNow(BakeSettings s, bool keepRaw)
@@ -2277,6 +2316,8 @@ namespace AnyBake
                         if (metaMats.Contains(mi)) metaMats.Add(matData.Count / 4 - 1);
                         mi = matData.Count / 4 - 1;
                     }
+                    // In Bakery a glowing material on a renderer with Cast Shadows Off lights nothing (measured), and its worlds have lamps in its place: both would be twice the light.
+                    else if (drawn && s.bakeryScene && (src.flags & 2) != 0) matData[mi * 4 + 1] = new Vector4(0, 0, 0, matData[mi * 4 + 1].w);
                     Texture filter;
                     if (drawn && filters.TryGetValue(src.owner, out filter))
                     {
@@ -2534,14 +2575,19 @@ namespace AnyBake
             var hitShader = Shader.Find("Hidden/AnyBake/Hit");
             RayTracingAccelerationStructure accel = null;
             rt = s.hardwareRT && SystemCheck.HardwareRT && rts && hitShader; // HardwareRT: the check's GPU test passed on this backend
+            RtWorker worker = !rt && s.hardwareRT && !probesOnly && RtWorker.Useful(Minutes(receivers.Sum(r => (double)r.w * r.h), s, false)) ? RtWorker.Start() : null;
+            rt |= worker != null;
 #endif
             LastBackend = rt ? "hardware ray tracing" : "software BVH";
+#if UNITY_2022_1_OR_NEWER
+            if (worker != null) LastBackend += " in a second Unity on DirectX 12";
+#endif
             LastDenoiser = "none";
             // Try the editor's Open Image Denoise on a tiny image first, so a missing library falls back before any work is done.
             string oidnError = null;
             bool useOidn = s.denoise && s.oidn && Oidn.Usable(out oidnError);
             if (oidnError != null) Debug.LogWarning("AnyBake: Open Image Denoise is not usable here (" + oidnError + "), using the built-in filter.");
-            GameObject rtGo = null; Mesh rtMesh = null; Material hitMat = null, hitMatCut = null;
+            Object[] accelParts = new Object[0];
             int triCount = verts.Count / 3;
             int[] order = null;
             Bvh.Node[] nodes = rt ? null : Bvh.Build(verts, out order);
@@ -2614,7 +2660,7 @@ namespace AnyBake
             if (lightData.Count == 0) lightData.AddRange(new Vector4[7]); // buffers cannot be empty
             var cellBuf = new ComputeBuffer(lightCells.Length / 4, 16); cellBuf.SetData(lightCells);
             var idBuf = new ComputeBuffer(lightIds.Length, 4); idBuf.SetData(lightIds);
-            double spare = QuotaSpare;
+            double spare = Spare(sizes, s.samples);
             var quotaBuf = new ComputeBuffer((A / QuotaBlock + 1) * (A / QuotaBlock + 1), 4);
             var nodeBuf = rt ? null : new ComputeBuffer(nodes.Length, Bvh.Stride);
             var triBuf = new ComputeBuffer(triCount, 48);
@@ -2755,43 +2801,28 @@ namespace AnyBake
                 int groups = (A + 7) / 8;
                 Action<string, ComputeBuffer> setBuf = null; Action<string, int> setInt = null;
                 Action<string, Texture> setTex = null; Action<string, Vector4> setVec = null; Action<int> dispatch = null; // the edge of the tile to cover, in texels
+                Action begin = () => { }; Action<string> fetch = only => { }; // a new lightmap's textures go to the second Unity, and its light comes back
                 if (rt)
                 {
 #if UNITY_2022_1_OR_NEWER
-                    // One mesh holding the whole scene, so PrimitiveIndex() is the index into _Tris / _Mats.
-                    rtMesh = new Mesh { indexFormat = IndexFormat.UInt32 };
-                    rtMesh.SetVertices(verts);
-                    var idx = new int[verts.Count];
-                    for (int i = 0; i < idx.Length; i++) idx[i] = i;
-                    bool hasCut = cutStart < triCount && cutStart > 0;
-                    if (hasCut)
+                    bool once = Enumerable.Range(0, matData.Count / 4).Any(i => matData[i * 4 + 3].z < 0); // twice through a pane would tint twice
+                    if (worker != null) worker.Scene(verts, cutStart, once);
+                    else
                     {
-                        rtMesh.subMeshCount = 2;
-                        var opaque = new int[cutStart * 3]; var cutout = new int[idx.Length - opaque.Length];
-                        Array.Copy(idx, opaque, opaque.Length); Array.Copy(idx, opaque.Length, cutout, 0, cutout.Length);
-                        rtMesh.SetTriangles(opaque, 0); rtMesh.SetTriangles(cutout, 1);
+                        // Hit shaders read these as globals.
+                        Shader.SetGlobalBuffer("_TriUVs", uvBuf); Shader.SetGlobalBuffer("_Mats", matBuf); Shader.SetGlobalTexture("_Tex", texArray);
+                        accel = SceneAccel(verts.ToArray(), cutStart, once, out accelParts);
+                        rts.SetShaderPass("AnyBake");
+                        rts.SetAccelerationStructure("_Scene", accel);
+                        setBuf = (n, b) => rts.SetBuffer(n, b); setInt = (n, v) => rts.SetInt(n, v); setTex = (n, t) => rts.SetTexture(n, t);
+                        setVec = (n, v) => rts.SetVector(n, v);
+                        dispatch = w => rts.Dispatch("RayGen", w, w, 1);
                     }
-                    else rtMesh.SetTriangles(idx, 0);
-                    hitMat = new Material(hitShader);
-                    hitMatCut = new Material(hitShader);
-                    hitMatCut.SetFloat("_PrimOffset", hasCut ? cutStart : 0);
-                    // Hit shaders read these as globals.
-                    Shader.SetGlobalBuffer("_TriUVs", uvBuf); Shader.SetGlobalBuffer("_Mats", matBuf); Shader.SetGlobalTexture("_Tex", texArray);
-                    var opaqueFlags = RayTracingSubMeshFlags.Enabled | RayTracingSubMeshFlags.ClosestHitOnly;
-                    var cutFlags = RayTracingSubMeshFlags.Enabled | (Enumerable.Range(0, matData.Count / 4).Any(i => matData[i * 4 + 3].z < 0) ? RayTracingSubMeshFlags.UniqueAnyHitCalls : 0); // twice through a pane would tint twice
-                    rtGo = new GameObject("AnyBake RT", typeof(MeshFilter), typeof(MeshRenderer)) { hideFlags = HideFlags.HideAndDontSave };
-                    rtGo.GetComponent<MeshFilter>().sharedMesh = rtMesh;
-                    var rtRenderer = rtGo.GetComponent<MeshRenderer>();
-                    rtRenderer.sharedMaterials = hasCut ? new[] { hitMat, hitMatCut } : new[] { cutStart == 0 ? hitMatCut : hitMat };
-                    accel = NewAccel();
-                    accel.AddInstance(rtRenderer, hasCut ? new[] { opaqueFlags, cutFlags }
-                        : new[] { cutStart == 0 ? cutFlags : opaqueFlags }, false, false, 0xFF);
-                    accel.Build();
-                    rts.SetShaderPass("AnyBake");
-                    rts.SetAccelerationStructure("_Scene", accel);
-                    setBuf = (n, b) => rts.SetBuffer(n, b); setInt = (n, v) => rts.SetInt(n, v); setTex = (n, t) => rts.SetTexture(n, t);
-                    setVec = (n, v) => rts.SetVector(n, v);
-                    dispatch = w => rts.Dispatch("RayGen", w, w, 1);
+                    if (worker != null)
+                    {
+                        setBuf = worker.Set; setInt = worker.Set; setTex = worker.Set; setVec = worker.Set; dispatch = worker.Dispatch;
+                        begin = worker.Begin; fetch = worker.Fetch;
+                    }
 #endif
                 }
                 else
@@ -2930,9 +2961,11 @@ namespace AnyBake
 
                     // 6. Path trace.
                     setTex("_Pos", pos); setTex("_Nrm", nrm); setTex("_Accum", accum); setTex("_Direct", direct); setTex("_DirAcc", dirAcc); setTex("_Mask", mask); setTex("_Occ", occ); setTex("_Axes", axes); setTex("_Tan", tan);
-                    bool more = s.samples >= 16 && s.samples % 4 == 0; // direct light is weighted for whole groups of 4
+                    bool fetched = false, more = s.samples >= 16 && s.samples % 4 == 0; // direct light is weighted for whole groups of 4
                     float even = more ? 0.65f : 1; // of the lightmap's time, before its noisy parts: 254 of the stress test's 398 s
+                    begin();
                     trace(accum, s.samples, done => groups * groups / 4, f => report(f * even));
+                    if (more) fetch("_Accum");
                     // Light that comes through a door left ajar is found by one ray in a hundred: what is still noisy gets more samples.
                     if (more)
                     {
@@ -2943,18 +2976,20 @@ namespace AnyBake
                         if (most > s.samples)
                         {
                             label += ", noisy parts";
-                            quotaBuf.SetData(quota); setInt("_QuotaWidth", (A + QuotaBlock - 1) / QuotaBlock);
+                            quotaBuf.SetData(quota); setBuf("_Quota", quotaBuf); setInt("_QuotaWidth", (A + QuotaBlock - 1) / QuotaBlock);
                             // Few blocks need the last of these samples: progress goes by the work done, not by the samples.
                             Func<float, double> work = f => quota.Sum(q => Math.Min(Math.Max(0, q - (double)s.samples), f * (most - s.samples)));
                             double all = work(1);
                             trace(accum, most - s.samples, done => quota.Count(q => q > s.samples + done), f => report(even + (1 - even) * (float)(work(f) / all)));
                             setInt("_QuotaWidth", 0);
+                            fetch(null); fetched = true;
                             int level = cs.FindKernel("Level");
                             cs.SetTexture(level, "_Accum", accum); cs.SetTexture(level, "_Direct", direct); cs.SetTexture(level, "_DirAcc", dirAcc); cs.SetTexture(level, "_Mask", mask); cs.SetTexture(level, "_Occ", occ); cs.SetTexture(level, "_Axes", axes);
                             cs.SetFloat("_Total", s.samples);
                             cs.Dispatch(level, groups, groups, 1);
                         }
                     }
+                    if (!fetched) fetch(null);
 
                     label += ", denoising";
                     report(1);
@@ -3202,7 +3237,9 @@ namespace AnyBake
                             posTex.SetPixels(pos); posTex.Apply(); nrmTex.SetPixels(nrm); nrmTex.Apply();
                             foreach (var target in new[] { accum, direct, lightDir, occ }) { Graphics.SetRenderTarget(target); GL.Clear(false, true, Color.clear); }
                             float batchStart = start / (float)pp.Length, batchSpan = (end - start) / (float)pp.Length;
+                            begin();
                             trace(accum, ProbeSamples, done => used / (QuotaBlock * QuotaBlock), f => report(batchStart + f * batchSpan));
+                            fetch(null);
                             RenderTexture.active = accum; read.ReadPixels(new Rect(0, 0, A, A), 0, 0);
                             var seen = read.GetPixels();
                             RenderTexture.active = direct; read.ReadPixels(new Rect(0, 0, A, A), 0, 0);
@@ -3300,6 +3337,9 @@ namespace AnyBake
                 }
                 traced = true;
             }
+#if UNITY_2022_1_OR_NEWER
+            catch (IOException e) when (worker != null) { throw RtWorker.Broke(e); }
+#endif
             finally
             {
                 if (denoised != null) try { denoised.Wait(); } catch (AggregateException) { } // after a cancel: nothing may go on behind the editor's back
@@ -3308,6 +3348,7 @@ namespace AnyBake
                 EditorUtility.ClearProgressBar();
                 File.Delete(RunningFile);
                 if (!traced) foreach (var t in volumeTex.SelectMany(t => t)) Object.DestroyImmediate(t);
+                if (!probesOnly) CloseWorker(); // its video memory
                 if (nodeBuf != null) nodeBuf.Release();
                 if (skyBuf != null) skyBuf.Release();
                 triBuf.Release(); uvBuf.Release(); matBuf.Release(); lightBuf.Release(); emitBuf.Release(); cellBuf.Release(); idBuf.Release(); cookieBuf.Release(); quotaBuf.Release();
@@ -3315,7 +3356,7 @@ namespace AnyBake
 #if UNITY_2022_1_OR_NEWER
                 if (accel != null) accel.Dispose();
 #endif
-                foreach (var o in new Object[] { rasterMat, rtGo, rtMesh, hitMat, hitMatCut, texArray, cube, cookieArray, sync, readback }.Concat(temp)) if (o) Object.DestroyImmediate(o);
+                foreach (var o in new Object[] { rasterMat, texArray, cube, cookieArray, sync, readback }.Concat(accelParts).Concat(temp)) if (o) Object.DestroyImmediate(o);
             }
 
             if (probesOnly) return null;

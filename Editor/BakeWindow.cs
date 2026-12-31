@@ -250,6 +250,9 @@ namespace AnyBake
             bool hardware = settings.hardwareRT && SystemCheck.HardwareRT;
             int count;
             double texels = Count(settings, out count), minutes = Baker.Minutes(texels, settings, hardware);
+#if UNITY_2022_1_OR_NEWER
+            if (!hardware && settings.hardwareRT && RtWorker.Useful(minutes)) { hardware = true; minutes = Baker.Minutes(texels, settings, true); }
+#endif
             if (minutes < 10) return true;
             string text = string.Format("This bake is long: very roughly {0:0} min on an RTX 4060 Ti.\n\nAbout {1} lightmap(s). {2}, {3} ray tracing.", minutes, count, Baker.Describe(settings), hardware ? "hardware" : "software");
             if (noUv != null && noUv.Count + noUvOther > 0) text += "\n\nSome models have no lightmap UVs and may take far more room than they need: Generate Lightmap UVs first.";
@@ -344,8 +347,8 @@ namespace AnyBake
             GUILayout.Label("Expert", EditorStyles.boldLabel);
             using (new EditorGUI.DisabledScope(!settings.denoise))
                 settings.oidn = EditorGUILayout.Toggle(new GUIContent("Open Image Denoise", "Uses the Intel denoiser shipped with the Unity editor. Off, or if it is missing: a simpler built-in filter."), settings.oidn);
-            using (new EditorGUI.DisabledScope(!SystemInfo.supportsRayTracing))
-                settings.hardwareRT = EditorGUILayout.Toggle(new GUIContent("Hardware Ray Tracing", "Used when the editor runs on DX12 with a ray tracing GPU. Off: the software BVH, on any GPU."), settings.hardwareRT);
+            using (new EditorGUI.DisabledScope(!SystemInfo.supportsRayTracing && SystemInfo.graphicsDeviceType != UnityEngine.Rendering.GraphicsDeviceType.Direct3D11))
+                settings.hardwareRT = EditorGUILayout.Toggle(new GUIContent("Hardware Ray Tracing", "Used with a ray tracing GPU. On DX11, bakes of a minute or more start a second Unity on DX12, without a window, for it. Off: the software BVH, on any GPU."), settings.hardwareRT);
             using (new EditorGUI.DisabledScope(!settings.lightProbes))
             {
                 settings.probeDirections = EditorGUILayout.IntSlider(new GUIContent("Probe Directions", "Directions traced around each light probe."), settings.probeDirections, 16, 1024);

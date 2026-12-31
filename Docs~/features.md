@@ -140,7 +140,7 @@ Each one is marked with a `shortcut:` comment in the code.
 - Unity 2021.3: no Direct3D 12 (use Direct3D 11), so software ray tracing only. On Direct3D 12 the editor sometimes closed during a bake (4 of 19
   runs of the self-test, 178 bakes each): the Direct3D debug layer shows Unity updating one of its textures with an illegal call
   (`UpdateTileMappings`), which AnyBake never makes. AnyBake refuses to bake there and says what to change. Not seen in 2022.3 or Unity 6.
-- Hardware ray tracing is DX12 only (no Vulkan RT / Metal yet) and needs Unity 2022.3 or newer.
+- Hardware ray tracing runs on DX12, or beside an editor on DX11 (no Vulkan RT / Metal yet), and needs Unity 2022.3 or newer.
 - Assumes a Linear color space project.
 - Open Image Denoise was only tried on Windows editors (2021.3, 2022.3 and 6000.0).
 
