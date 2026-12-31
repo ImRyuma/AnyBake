@@ -137,9 +137,10 @@ namespace AnyBake
         {
             to.Write('B'); to.Write(name); to.Write(b.count); to.Write(b.stride);
             long size = (long)b.count * b.stride;
-            for (long done = 0; done < size; done += Chunk)
+            int step = Chunk / b.stride * b.stride; // whole elements only
+            for (long done = 0; done < size; done += step)
             {
-                int n = (int)Math.Min(Chunk, size - done);
+                int n = (int)Math.Min(step, size - done);
                 b.GetData(chunk, 0, (int)done, n); to.Write(chunk, 0, n);
             }
         }
@@ -277,9 +278,10 @@ namespace AnyBake
                             ComputeBuffer b;
                             if (buffers.TryGetValue(name, out b)) b.Release();
                             buffers[name] = b = new ComputeBuffer(count, stride);
-                            for (long done = 0; done < size; done += Chunk)
+                            int step = Chunk / stride * stride;
+                            for (long done = 0; done < size; done += step)
                             {
-                                int n = (int)Math.Min(Chunk, size - done);
+                                int n = (int)Math.Min(step, size - done);
                                 for (int got = 0, k; got < n; got += k) if ((k = from.Read(chunk, got, n - got)) == 0) throw new EndOfStreamException();
                                 b.SetData(chunk, 0, (int)done, n);
                             }
