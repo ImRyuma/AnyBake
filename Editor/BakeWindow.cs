@@ -75,6 +75,7 @@ namespace AnyBake
         [SerializeField] string settingsFrom; // the scene the settings were loaded for: a script reload keeps the user's edits
         bool hasStorage;
         string unfinished; // where a bake was when the editor closed
+        bool canGoBack; // the scene was switched from Bakery
         string bakery; // what the scene holds of Bakery's, null when AnyBake reads it all
         AnyBakeStorage[] states = new AnyBakeStorage[0]; // lighting states kept in the active scene
         string stateName = "";
@@ -124,6 +125,7 @@ namespace AnyBake
             hasStorage = Baker.Stores().Length > 0;
             unfinished = Baker.Unfinished;
             bakery = BakeryImport.Needed(settings) ? BakeryImport.Describe() : null;
+            canGoBack = BakeryImport.CanGoBack(settings);
             states = Baker.States(EditorSceneManager.GetActiveScene());
         }
 
@@ -147,6 +149,9 @@ namespace AnyBake
                 EditorGUILayout.HelpBox("This scene is set up for Bakery: " + bakery + ". AnyBake can take over its lights, sky and settings.", MessageType.Info);
                 if (GUILayout.Button("Switch from Bakery") && EditorUtility.DisplayDialog("AnyBake", SwitchText(), "Switch", "Cancel")) { SwitchFromBakery(); GUIUtility.ExitGUI(); }
             }
+            if (canGoBack && !string.IsNullOrEmpty(scene.path) && GUILayout.Button(new GUIContent("Go Back to Bakery", "Puts everything Switch from Bakery changed back in place, with Bakery's own lightmaps."), EditorStyles.miniButton)
+                && EditorUtility.DisplayDialog("AnyBake", "Go back to Bakery?\n\nBakery's lights, volumes, materials, lightmaps and light probes come back as they were before the switch. Changes made since to those lights and materials are lost; the rest of the scene stays as it is.\n\n"
+                    + "The open scenes are kept as they are now, with AnyBake's lighting, in copies named '(AnyBake)'.", "Go Back", "Cancel")) { GoBackToBakery(); GUIUtility.ExitGUI(); }
             if (contributors == 0)
                 EditorGUILayout.HelpBox("Nothing to bake: mark the objects that should get lightmaps as Static (Contribute GI), with Receive Global Illumination set to Lightmaps.", MessageType.Warning);
             bool sky = settings.bakeryScene || RenderSettings.ambientMode == AmbientMode.Skybox && RenderSettings.skybox ? true
@@ -215,12 +220,29 @@ namespace AnyBake
 
         void SwitchFromBakery()
         {
-            foreach (var sc in Baker.OpenScenes())
-                if (!string.IsNullOrEmpty(sc.path)) EditorSceneManager.SaveScene(sc, AssetDatabase.GenerateUniqueAssetPath(sc.path.Substring(0, sc.path.Length - ".unity".Length) + " (Bakery).unity"), true);
+            KeepCopies("Bakery");
             var notes = new List<string>();
             settings = BakeryImport.Switch(settings, notes);
             string text = "The scene is ready for AnyBake: press Bake." + (notes.Count > 0 ? "\n\nNot the same as in Bakery:\n- " + string.Join("\n- ", notes) : "");
             Debug.Log("AnyBake: switched from Bakery. " + text);
+            EditorUtility.DisplayDialog("AnyBake", text, "OK");
+            Rescan();
+        }
+
+        static void KeepCopies(string name)
+        {
+            foreach (var sc in Baker.OpenScenes())
+                if (!string.IsNullOrEmpty(sc.path)) EditorSceneManager.SaveScene(sc, AssetDatabase.GenerateUniqueAssetPath(sc.path.Substring(0, sc.path.Length - ".unity".Length) + " (" + name + ").unity"), true);
+        }
+
+        void GoBackToBakery()
+        {
+            KeepCopies("AnyBake"); // these also keep Clear from throwing AnyBake's lightmaps away
+            var notes = new List<string>();
+            BakeryImport.GoBack(notes);
+            LoadSceneSettings();
+            string text = "The scene is Bakery's again." + (notes.Count > 0 ? "\n\nTo know:\n- " + string.Join("\n- ", notes) : "");
+            Debug.Log("AnyBake: went back to Bakery. " + text);
             EditorUtility.DisplayDialog("AnyBake", text, "OK");
             Rescan();
         }
@@ -331,6 +353,7 @@ namespace AnyBake
             settings.emissionIntensity = EditorGUILayout.Slider(new GUIContent("Emission Intensity", "Brightness of the light that glowing materials give. How they look themselves does not change. 1: as the material says."), settings.emissionIntensity, 0, 5);
             if (settings.bakeryScene)
                 settings.shadowlessGlow = EditorGUILayout.Slider(new GUIContent("Shadowless Glow", "This scene was switched from Bakery, where glowing objects with Cast Shadows off, such as neon strips, light nothing. 0: the same here. 1: they light the scene as any other glowing object, for more light and color."), settings.shadowlessGlow, 0, 1);
+            GUILayout.Label((settings.bakeryScene ? "Emission Intensity and Shadowless Glow are" : "Emission Intensity is") + " best left as set. Change only if you know what it does to the light of your scene.", sub);
             settings.metalsReflect = EditorGUILayout.Toggle(new GUIContent("Metals Reflect", "Metals and mirrors send on the light they reflect. Off: next to nothing, as Unity's bake."), settings.metalsReflect);
             settings.ambientOcclusion = EditorGUILayout.Toggle(new GUIContent("Ambient Occlusion", "Darkens corners and crevices, as Unity's setting of the same name."), settings.ambientOcclusion);
             using (new EditorGUI.DisabledScope(!settings.ambientOcclusion))

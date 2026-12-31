@@ -1720,7 +1720,11 @@ namespace AnyBake
                     bool leaks = Baker.SettingsOf(next).bakeryScene;
                     EditorSceneManager.CloseScene(next, true);
                     Check(switched.bakeryScene && switched.samples == 77 && !leaks, "a switched scene keeps its settings, for itself (" + switched.bakeryScene + ", " + switched.samples + ", " + leaks + ")");
-                    foreach (var store in Baker.Stores()) UnityEngine.Object.DestroyImmediate(store.gameObject);
+                    // Clear keeps them, and going back leaves nothing behind. shortcut: without Bakery here, its lights and lightmaps are only tested on real maps.
+                    Baker.Clear(); bool kept = Baker.SettingsOf(scene).bakeryScene, record = Baker.All<AnyBakeSwitchRecord>().Length == 1;
+                    BakeryImport.GoBack(new System.Collections.Generic.List<string>());
+                    Check(kept && record && Baker.Stores().Length == 0 && Baker.All<AnyBakeSwitchRecord>().Length == 0 && !Baker.SettingsOf(scene).bakeryScene && AssetDatabase.FindAssets("Bakery lighting", new[] { "Assets/AnyBakeTest" }).Length == 0,
+                        "going back to Bakery leaves nothing of the switch (" + kept + ", " + record + ")");
                 }
 
                 // META pass render (custom shaders' bounce color): a texture black below, white above, tinted orange.

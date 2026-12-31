@@ -1340,7 +1340,7 @@ namespace AnyBake
             return false;
         }
 
-        const string UnityBakedKey = "AnyBake.UnityBaked";
+        internal const string UnityBakedKey = "AnyBake.UnityBaked";
         static bool ownBake;
 
         [InitializeOnLoadMethod]
@@ -1884,6 +1884,7 @@ namespace AnyBake
             CheckNotPlaying();
             var scene = EditorSceneManager.GetActiveScene();
             AnyBakeStorage.Show("", scene);
+            var own = SettingsStore(scene); string switched = own && SettingsOf(scene).bakeryScene ? own.settings : null;
             foreach (var store in Stores().Where(x => x.gameObject.scene == scene))
             {
                 foreach (var r in store.renderers) if (r) { r.lightmapIndex = -1; r.lightmapScaleOffset = new Vector4(1, 1, 0, 0); }
@@ -1911,6 +1912,7 @@ namespace AnyBake
                 else Debug.LogWarning("AnyBake: " + dir + " is kept: other scenes use its lightmaps (" + string.Join(", ", others) + ").");
             }
             LastSummary = null; LastOverlaps = new Component[0];
+            if (switched != null) BakeryImport.KeepSettings(scene, switched); // its sky and lights still come from Bakery's components
             EditorSceneManager.MarkSceneDirty(scene);
         }
 
@@ -3672,19 +3674,20 @@ namespace AnyBake
                 if (old) { EditorUtility.CopySerialized(tex[t], old); Object.DestroyImmediate(tex[t]); tex[t] = old; EditorUtility.SetDirty(old); }
                 else { AssetDatabase.DeleteAsset(file); AssetDatabase.CreateAsset(tex[t], file); }
             }
+            var before = v.bakedTexture0; // Bakery's, the first time after a switch
             v.bakedTexture0 = tex[0]; v.bakedTexture1 = tex[1]; v.bakedTexture2 = tex[2];
             EditorUtility.SetDirty(v);
             PrefabUtility.RecordPrefabInstancePropertyModifications(v);
             foreach (var t in tex) AssetDatabase.SaveAssetIfDirty(t);
             v.Apply();
-            AssignVolumeToMaterials(v, true); // materials already bound follow a moved or resized volume
+            AssignVolumeToMaterials(v, true, before); // materials already bound follow a moved or resized volume
         }
 
         // Writes a volume's textures and box into the materials of the renderers it lights, as Bakery's shader does with
         // "Assign volume". The binding then lives in the materials, so it works where scripts are stripped (VRChat worlds).
         // onlyBound: only materials that already hold this volume. Returns the number of materials written.
         // shortcut: a material shared by renderers in two local volumes takes the last one, upgrade with per-volume material copies.
-        public static int AssignVolumeToMaterials(AnyBakeVolume v, bool onlyBound)
+        public static int AssignVolumeToMaterials(AnyBakeVolume v, bool onlyBound, Texture before = null)
         {
             if (!v.bakedTexture0) return 0;
             var b = v.bounds;
@@ -3696,7 +3699,7 @@ namespace AnyBake
                 foreach (var m in r.sharedMaterials)
                 {
                     if (!m || !m.HasProperty("_Volume0") || !seen.Add(m)) continue;
-                    if (onlyBound && m.GetTexture("_Volume0") != v.bakedTexture0) continue;
+                    if (onlyBound && m.GetTexture("_Volume0") != v.bakedTexture0 && (!before || m.GetTexture("_Volume0") != before)) continue;
                     Undo.RecordObject(m, "Assign AnyBake Volume");
                     m.SetTexture("_Volume0", v.bakedTexture0); m.SetTexture("_Volume1", v.bakedTexture1); m.SetTexture("_Volume2", v.bakedTexture2);
                     m.SetVector("_VolumeMin", v.corner);

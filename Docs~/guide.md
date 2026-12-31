@@ -143,7 +143,11 @@ Open the scene and press **Switch from Bakery** in the window (or **Bake**, whic
   too (Bakery's own shaders, Mochie, Poiyomi, Filamented, z3y; only Bakery's and Mochie's were tried), since VRChat removes the script that binds
   them. A Poiyomi material that is locked has to be unlocked first.
 
-What has no equivalent is listed at the end: light bitmasks, volumes that turn after the bake. The scene as it was is kept in a copy named
+**Go Back to Bakery** (in the window, once switched) undoes it all: lights, volumes, groups, materials, Bakery's lightmaps, light probes and reflections come back as they were. Only what the switch
+changed goes back: objects you moved or added since stay. AnyBake's bake is kept in a copy named `(AnyBake)`. Scenes switched with 0.7.0 or older have no record of the change: Bakery's
+components are switched on again, and it has to bake once.
+
+What has no equivalent is listed at the end: light bitmasks, sectors, light through leaves, volumes that turn after the bake. The scene as it was is kept in a copy named
 `(Bakery)`, and Bakery's components stay in the scene, switched off. From scripts: `BakeryImport.Switch(settings, notes)`.
 
 One light at a time on a floor, against Bakery 1.98's own bakes: 31 cases (falloffs, cones, sun, soft shadows, areas, sky colors and pictures) are within 3% of its light,
