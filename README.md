@@ -36,7 +36,7 @@ tested so far: reports from AMD and Intel cards are welcome.
 
 ## Install
 
-Unity 2021.3 or newer. Tested on Windows with 2021.3, 2022.3 and 6000.0. Pick one:
+Unity 2021.3 or newer. Tested on Windows with 2021.3, 2022.3, 6000.0, 6000.3 and 6000.7, and with the beta of Unity 7 in URP and HDRP (it no longer has the built-in pipeline). Pick one:
 
 - **Package Manager** (needs [Git](https://git-scm.com)): *Window > Package Manager > + > Add package from git URL*, then
 

@@ -181,6 +181,9 @@ Shader "AnyBake/URP Lit"
                 data.bakedGI = AnyBakeVolumeIrradiance(data.positionWS, data.normalWS);
                 #endif
 
+                #if UNITY_VERSION >= 70000000 && (defined(LIGHTMAP_ON) || defined(BAKERY_VOLUME)) // Unity 7's URP divides every diffuse light by pi
+                data.bakedGI *= PI;
+                #endif
                 half4 color = UniversalFragmentPBR(data, surface);
                 color.rgb = MixFog(color.rgb, data.fogCoord);
                 color.a = _Surface > 0.5 ? color.a : 1;

@@ -128,7 +128,7 @@ Left out: HDRP, URP Lit's specular workflow, and realtime global illumination (E
 
 An IES file holds how strongly a real lamp shines in each direction. Right-click it, **Create > AnyBake > Light Cookie From IES File**, and set the result as the *Cookie* of a **point light**:
 straight down in the file is straight down for a light that is not turned. The cookie holds the shape only, its strongest direction at full strength; the light's *Intensity* sets how bright
-it is. For the bake to use it, *Project Settings > Editor > Enable baked cookies support* must be on. Only files of type C are read, nearly all of them.
+it is. For the bake to use it, *Project Settings > Editor > Enable baked cookies support* must be on (Unity 6.3 and newer always do). Only files of type C are read, nearly all of them.
 
 ## Coming from Bakery
 

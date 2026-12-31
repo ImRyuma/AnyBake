@@ -749,7 +749,7 @@ namespace AnyBake
                     var raw = Baker.Bake(s);
                     if (reflBall) { UnityEngine.Object.DestroyImmediate(reflBall); UnityEngine.Object.DestroyImmediate(reflBox); }
                     Check((Baker.LastBackend == "hardware ray tracing") == hw, "backend is " + Baker.LastBackend);
-                    if (!Baker.Hdrp) Check(refl.bakedTexture && AssetDatabase.GetAssetPath(refl.bakedTexture).Contains("/ReflectionProbe-0"), "baked reflection probe is rendered with the new lightmaps");
+                    if (!Baker.Hdrp) Check(refl.bakedTexture && AssetDatabase.GetAssetPath(refl.bakedTexture).Contains("/ReflectionProbe-0") && refl.bakedTexture.width == refl.resolution, "baked reflection probe is rendered with the new lightmaps, in its own size");
                     else
                     {
                         var hdBaked = hdProbe ? (Texture)hdProbe.GetType().GetProperty("bakedTexture").GetValue(hdProbe) : null;
@@ -770,9 +770,8 @@ namespace AnyBake
                         Check(AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(refl.bakedTexture)) == guid && !File.Exists(stalePath),
                             "a re-bake keeps the reflection probe texture's GUID and removes stale ones");
                     }
-                    Vector4 so = floorR.lightmapScaleOffset;
-                    Func<Texture2D[], float, float, float> at = (maps, x, z) =>
-                        maps[floorR.lightmapIndex].GetPixelBilinear((x / 10 + 0.5f) * so.x + so.z, (z / 10 + 0.5f) * so.y + so.w).r;
+                    Func<Texture2D[], float, float, float> at = (maps, x, z) => // where the last bake put the floor: Unity 7 moves it
+                        maps[floorR.lightmapIndex].GetPixelBilinear((x / 10 + 0.5f) * floorR.lightmapScaleOffset.x + floorR.lightmapScaleOffset.z, (z / 10 + 0.5f) * floorR.lightmapScaleOffset.y + floorR.lightmapScaleOffset.w).r;
                     Check(Mathf.Abs(at(raw, -3, -2) - 1) < 0.01f, "open floor gets full sun (" + at(raw, -3, -2) + ")");
                     Check(at(raw, 3, 1.6f) > 0.99f, "texels under the cube are dropped, also with 0 bounces (" + at(raw, 3, 1.6f) + ")");
                     Check(at(raw, 3, -2) > 0.99f && at(raw, -3, 2) > 0.99f, "lightmap is not mirrored");
@@ -1045,7 +1044,7 @@ namespace AnyBake
                     s.directional = false;
                     var dirMap = new Texture2D(2, 2, TextureFormat.RGBA32, false, true);
                     dirMap.LoadImage(File.ReadAllBytes("Assets/AnyBakeTest/Test_AnyBake/Lightmap-0_dir.png"));
-                    Color dc = dirMap.GetPixelBilinear((-3 / 10f + 0.5f) * so.x + so.z, (-2 / 10f + 0.5f) * so.y + so.w);
+                    Color dc = dirMap.GetPixelBilinear((-3 / 10f + 0.5f) * floorR.lightmapScaleOffset.x + floorR.lightmapScaleOffset.z, (-2 / 10f + 0.5f) * floorR.lightmapScaleOffset.y + floorR.lightmapScaleOffset.w);
                     Vector3 toSun = -light.transform.forward, baked = new Vector3(dc.r, dc.g, dc.b) * 2 - Vector3.one;
                     Check((baked - toSun).magnitude < 0.03f && Mathf.Abs(dc.a - (toSun.y * 0.5f + 0.5f)) < 0.02f && LightmapSettings.lightmapsMode == LightmapsMode.CombinedDirectional,
                         "direction map points at the sun (" + baked + ", a " + dc.a + ")");
@@ -1054,7 +1053,7 @@ namespace AnyBake
                     var sh = Baker.Bake(s);
                     s.directional = s.monoSH = false;
                     dirMap.LoadImage(File.ReadAllBytes("Assets/AnyBakeTest/Test_AnyBake/Lightmap-0_dir.png"));
-                    dc = dirMap.GetPixelBilinear((-3 / 10f + 0.5f) * so.x + so.z, (-2 / 10f + 0.5f) * so.y + so.w);
+                    dc = dirMap.GetPixelBilinear((-3 / 10f + 0.5f) * floorR.lightmapScaleOffset.x + floorR.lightmapScaleOffset.z, (-2 / 10f + 0.5f) * floorR.lightmapScaleOffset.y + floorR.lightmapScaleOffset.w);
                     baked = new Vector3(dc.r, dc.g, dc.b) * 2 - Vector3.one;
                     float l0 = at(sh, -3, -2), readByUnity = l0 * (baked.y * 0.5f + 0.5f) / dc.a;
                     Check(Mathf.Abs(l0 - 0.25f) < 0.01f && (baked - toSun).magnitude < 0.03f && Mathf.Abs(readByUnity - 0.62f) < 0.03f, "MonoSH holds the sun's average light and direction (" + l0 + ", " + baked + ", as Unity reads it " + readByUnity + ")");
@@ -1073,7 +1072,7 @@ namespace AnyBake
                     for (int i = 0; i < 3; i++)
                     {
                         dirMap.LoadImage(File.ReadAllBytes("Assets/AnyBakeTest/Test_AnyBake/Lightmap-0_L1" + "xyz"[i] + ".png"));
-                        dc = dirMap.GetPixelBilinear((-3 / 10f + 0.5f) * so.x + so.z, (-2 / 10f + 0.5f) * so.y + so.w);
+                        dc = dirMap.GetPixelBilinear((-3 / 10f + 0.5f) * floorR.lightmapScaleOffset.x + floorR.lightmapScaleOffset.z, (-2 / 10f + 0.5f) * floorR.lightmapScaleOffset.y + floorR.lightmapScaleOffset.w);
                         axis[i] = dc.g * 2 - 1; gray = Mathf.Max(gray, Mathf.Abs(dc.r - dc.b));
                     }
                     l0 = at(sh, -3, -2);
@@ -1435,7 +1434,7 @@ namespace AnyBake
                     var redMat = new Material(Shader.Find("Standard")) { mainTexture = red };
                     cube.GetComponent<MeshRenderer>().sharedMaterial = redMat;
                     s.bounces = 2;
-                    var tinted = Baker.Bake(s)[floorR.lightmapIndex].GetPixelBilinear((3 / 10f + 0.5f) * so.x + so.z, (1.2f / 10 + 0.5f) * so.y + so.w);
+                    var tinted = Baker.Bake(s)[floorR.lightmapIndex].GetPixelBilinear((3 / 10f + 0.5f) * floorR.lightmapScaleOffset.x + floorR.lightmapScaleOffset.z, (1.2f / 10 + 0.5f) * floorR.lightmapScaleOffset.y + floorR.lightmapScaleOffset.w);
                     Check(tinted.r > tinted.g + 0.05f && Mathf.Abs(tinted.g - 0.707f) < 0.03f, "albedo texture tints bounced light (r " + tinted.r + ", g " + tinted.g + ")");
                     cube.GetComponent<MeshRenderer>().sharedMaterial = white;
 
@@ -1443,7 +1442,7 @@ namespace AnyBake
                     Func<Texture2D[], Texture2D[], float> rough = (m, direct) =>
                     {
                         Color[] p = m[floorR.lightmapIndex].GetPixels(), d = direct[floorR.lightmapIndex].GetPixels();
-                        int W = m[floorR.lightmapIndex].width, x0 = (int)(so.z * W) + 2, y0 = (int)(so.w * W) + 2, n = (int)(so.x * W) - 4;
+                        int W = m[floorR.lightmapIndex].width, x0 = (int)(floorR.lightmapScaleOffset.z * W) + 2, y0 = (int)(floorR.lightmapScaleOffset.w * W) + 2, n = (int)(floorR.lightmapScaleOffset.x * W) - 4;
                         float sum = 0;
                         for (int y = y0; y < y0 + n; y++)
                             for (int x = x0; x < x0 + n - 1; x++)
@@ -1453,7 +1452,7 @@ namespace AnyBake
                     Func<Texture2D[], Texture2D[], bool, float> total = (m, direct, far) =>
                     {
                         Color[] p = m[floorR.lightmapIndex].GetPixels(), d = direct[floorR.lightmapIndex].GetPixels();
-                        int W = m[floorR.lightmapIndex].width, x0 = (int)(so.z * W) + 2, y0 = (int)(so.w * W) + 2, n = (int)(so.x * W) - 4;
+                        int W = m[floorR.lightmapIndex].width, x0 = (int)(floorR.lightmapScaleOffset.z * W) + 2, y0 = (int)(floorR.lightmapScaleOffset.w * W) + 2, n = (int)(floorR.lightmapScaleOffset.x * W) - 4;
                         float sum = 0;
                         for (int y = y0; y < y0 + n; y++)
                             for (int x = x0; x < x0 + (far ? n / 2 : n); x++) sum += p[y * W + x].r - d[y * W + x].r; // far: only the half away from the cube

@@ -24,6 +24,10 @@
 - **Fixed**: the progress bar went back, and the time left jumped up, when a lightmap's noisy parts got their extra samples.
 - **Fixed**: scenes switched from Bakery came out too bright near glowing objects with *Cast Shadows* off, such as neon strips. Bakery bakes no light from them, and AnyBake now does the same there.
   *Shadowless Glow* (Advanced) gives it back, as much as you like, for more light and color.
+- **Reflection probes take half the time in a scene's first bake**: the pass that lets them see each other's metals is rendered small.
+- **Unity 6.3, 6.7 and the beta of Unity 7** are tested. Fixed there: HDRP lights baked 3.14 times too bright from 6.5 on; in Unity 7, *AnyBake/URP Lit* too dark, and Open Image
+  Denoise not found. Cookies are always baked from 6.3 on, as in Unity's own bakes, which dropped the setting.
+- **Noisy parts of a lightmap bake faster**: only the blocks still noisy are traced, side by side. They get at most 4096 samples.
 - **Go Back to Bakery**: puts back everything *Switch from Bakery* changed, with Bakery's own lightmaps and light probes, and keeps AnyBake's bake in a copy of the scene.
 - **Fixed** in *Switch from Bakery*: a scene baked plain became MonoSH, twice the memory, when one material was set to SH; volumes of a fixed resolution got another one; volumes with
   baking off were baked; materials bound to a Bakery volume kept its old light; *Clear* lost the scene's settings. It also names more of what has no equivalent.

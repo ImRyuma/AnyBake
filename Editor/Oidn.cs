@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 namespace AnyBake
 {
     // Intel Open Image Denoise, as shipped inside the Unity editor (next to the editor executable). Nothing to install.
-    // Uses the OIDN 1.x C API. shortcut: runs on the CPU, upgrade to OIDN 2 GPU devices if denoise time matters.
+    // Uses the C API of OIDN 1.x, and of 2.x where it differs. shortcut: runs on the CPU, upgrade to OIDN 2 GPU devices if denoise time matters.
     static class Oidn
     {
         const string Lib = "OpenImageDenoise";
@@ -16,6 +16,7 @@ namespace AnyBake
         [DllImport(Lib, CharSet = CharSet.Ansi)] static extern void oidnSetSharedFilterImage(IntPtr filter, string name, IntPtr ptr, int format,
             UIntPtr width, UIntPtr height, UIntPtr byteOffset, UIntPtr bytePixelStride, UIntPtr byteRowStride);
         [DllImport(Lib, CharSet = CharSet.Ansi)] static extern void oidnSetFilter1f(IntPtr filter, string name, float value);
+        [DllImport(Lib, CharSet = CharSet.Ansi)] static extern void oidnSetFilterFloat(IntPtr filter, string name, float value); // its name in OIDN 2, Unity 7's
         [DllImport(Lib)] static extern void oidnCommitFilter(IntPtr filter);
         [DllImport(Lib)] static extern void oidnExecuteFilter(IntPtr filter);
         [DllImport(Lib)] static extern void oidnReleaseFilter(IntPtr filter);
@@ -110,7 +111,7 @@ namespace AnyBake
             IntPtr device = IntPtr.Zero, filter = IntPtr.Zero;
             try
             {
-                device = oidnNewDevice(0); // default device
+                device = oidnNewDevice(1); // the processor: OIDN 2's default may be the graphics card, which cannot read these arrays
                 if (device == IntPtr.Zero) { error = "no OIDN device"; return false; }
                 oidnCommitDevice(device);
                 filter = oidnNewFilter(device, "RTLightmap");
@@ -118,7 +119,8 @@ namespace AnyBake
                 const int Float3 = 3;
                 oidnSetSharedFilterImage(filter, "color", src.AddrOfPinnedObject(), Float3, w, h, zero, pixel, row);
                 oidnSetSharedFilterImage(filter, "output", dst.AddrOfPinnedObject(), Float3, w, h, zero, pixel, row);
-                oidnSetFilter1f(filter, "hdrScale", 1); // the levels are known: no auto exposure
+                // The levels are known: no auto exposure.
+                try { oidnSetFilter1f(filter, "hdrScale", 1); } catch (EntryPointNotFoundException) { oidnSetFilterFloat(filter, "inputScale", 1); }
                 oidnCommitFilter(filter);
                 oidnExecuteFilter(filter);
                 IntPtr message;

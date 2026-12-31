@@ -556,6 +556,13 @@ namespace AnyBake
             return false;
         }
 
+        // Unity 6.3 took the setting away: its bakes always read cookies.
+#if UNITY_6000_3_OR_NEWER
+        internal static bool CookiesOn { get { return true; } }
+#else
+        internal static bool CookiesOn { get { return EditorSettings.enableCookiesInLightmapper; } }
+#endif
+
         internal static T[] All<T>() where T : Object
         {
 #if UNITY_2023_1_OR_NEWER
@@ -1170,10 +1177,10 @@ namespace AnyBake
             }
         }
 
-        const int QuotaBlock = 16, QuotaMost = 16; // QUOTA_BLOCK in AnyBakeCore.hlsl
+        const int QuotaBlock = 16, QuotaMost = 16, QuotaTop = 4096; // QUOTA_BLOCK in AnyBakeCore.hlsl
         const float QuotaNoise = 0.12f, QuotaDark = 0.01f, QuotaBudget = 0.25f, QuotaSpare = 65536;
 
-        // Samples each block of texels needs for its noise to come down to QuotaNoise of its light, at most QuotaMost times the usual ones.
+        // Samples each block of texels needs for its noise to come down to QuotaNoise of its light, at most QuotaMost times the usual ones and QuotaTop, or the usual ones above that.
         // Light below QuotaDark is too dark for its noise to be seen. All blocks together get at most QuotaBudget of the samples the lightmap already
         // took, and half of what is spare (in blocks: QuotaSpare for a bake, and what the lightmaps before left): beyond that, all settle for more noise.
         // Bounced light changes slowly, so what a texel differs from the middle of its two neighbors is noise.
@@ -1208,7 +1215,7 @@ namespace AnyBake
                 // Of a few texels, the noise is anyone's guess: counted alone, small things took half the time of a bake.
                 foreach (var part in parts) if (part[2] >= QuotaBlock * QuotaBlock / 4 || part[2] > 0 && part == parts[parts.Count - 1]) noise[b] = Math.Max(noise[b], part[0] / part[1] / 1.95); // 1.95: the mean of |2c - l - r| for a noise of 1
             });
-            Func<double, double, double> times = (n, goal) => Math.Min(QuotaMost, Math.Max(1, n * n / (goal * goal)));
+            Func<double, double, double> times = (n, goal) => Math.Min(Math.Max(1, Math.Min(QuotaMost, QuotaTop / samples)), Math.Max(1, n * n / (goal * goal)));
             double aim = QuotaNoise, share = QuotaBudget * noise.Count(n => n > 0), extra;
             while ((extra = noise.Sum(n => times(n, aim) - 1)) > share + spare / 2) aim *= 1.05;
             spare += share - extra;
@@ -2011,14 +2018,18 @@ namespace AnyBake
         static void RenderReflectionProbes(ReflectionProbe[] reflection, string outDir)
         {
             if (Hdrp) BakeHdrpProbes();
-            var reflectionTex = new Texture[reflection.Length];
+            var reflectionTex = new Texture[reflection.Length]; var clock = System.Diagnostics.Stopwatch.StartNew();
             // Metals are black in a reflection until they have one themselves: when a probe has none yet, all are rendered twice.
+            // Small the first time: Unity takes 3 s to import one of 1024 px, 13 s one of 2048, and what a reflection shows of another one may be blurry.
             for (int round = reflection.All(p => p.bakedTexture) ? 1 : 0; round < 2; round++)
             {
                 for (int i = 0; i < reflection.Length; i++)
                 {
                     string path = outDir + "/ReflectionProbe-" + i + ".exr";
-                    if (Lightmapping.BakeReflectionProbe(reflection[i], path)) reflectionTex[i] = AssetDatabase.LoadAssetAtPath<Texture>(path);
+                    int size = reflection[i].resolution;
+                    if (round == 0) reflection[i].resolution = Math.Min(size, 64);
+                    try { if (Lightmapping.BakeReflectionProbe(reflection[i], path)) reflectionTex[i] = AssetDatabase.LoadAssetAtPath<Texture>(path); }
+                    finally { reflection[i].resolution = size; }
                 }
                 foreach (var store in Stores())
                 {
@@ -2028,6 +2039,8 @@ namespace AnyBake
                     store.Apply();
                 }
             }
+            if (clock.Elapsed.TotalSeconds > 30 && reflection.Length > 0)
+                Debug.Log(string.Format("AnyBake: {0} reflection probe(s) took {1:0} s, nearly all of it Unity importing their textures. The biggest is {2} px: at half the Resolution, that is four times faster.", reflection.Length, clock.Elapsed.TotalSeconds, reflection.Max(p => p.resolution)));
         }
 
         public static Texture2D[] Bake(BakeSettings s, bool keepRaw = true)
@@ -2492,6 +2505,9 @@ namespace AnyBake
                     var g = hdrpGI[li];
                     c = new Color(g.color.red, g.color.green, g.color.blue) * g.color.intensity;
                     ind = new Color(g.indirectColor.red, g.indirectColor.green, g.indirectColor.blue) * g.indirectColor.intensity;
+#if UNITY_6000_5_OR_NEWER
+                    if (!rect) { c /= Mathf.PI; ind /= Mathf.PI; } // Unity's bake divides these by pi from 6.5 on, and the pipelines multiply them
+#endif
                     if (rect) area = new Vector2(g.shape0, g.shape1);
                 }
                 float cosOuter = Mathf.Cos(l.spotAngle * 0.5f * Mathf.Deg2Rad);
@@ -2529,9 +2545,9 @@ namespace AnyBake
                     mixedLightingMode = mixed ? mixedMode : MixedLightingMode.IndirectOnly, occlusionMaskChannel = ch, probeOcclusionLightIndex = probeOcc ? occlusionLights++ : -1 });
                 Vector3 origin = tr.position;
 #if UNITY_6000_3_OR_NEWER
-                var cookie = EditorSettings.enableCookiesInLightmapper ? EditorUtility.EntityIdToObject(gi[li].cookieTextureEntityId) as Texture : null;
+                var cookie = CookiesOn ? EditorUtility.EntityIdToObject(gi[li].cookieTextureEntityId) as Texture : null;
 #else
-                var cookie = EditorSettings.enableCookiesInLightmapper && gi[li].cookieID != 0 ? EditorUtility.InstanceIDToObject(gi[li].cookieID) as Texture : null;
+                var cookie = CookiesOn && gi[li].cookieID != 0 ? EditorUtility.InstanceIDToObject(gi[li].cookieID) as Texture : null;
 #endif
                 bool sized = !dir || gi[li].coneAngle > 0 && gi[li].innerConeAngle > 0; // HDRP 17 gives the sun's cookie no size (Unity's bake then loses the sun when it repeats): no cookie
                 if (cookie && sized && (cookie.dimension == TextureDimension.Cube) == (kind == GiType.Point)) // else it does not fit the light
@@ -2666,6 +2682,7 @@ namespace AnyBake
             var idBuf = new ComputeBuffer(lightIds.Length, 4); idBuf.SetData(lightIds);
             double spare = Spare(sizes, s.samples);
             var quotaBuf = new ComputeBuffer((A / QuotaBlock + 1) * (A / QuotaBlock + 1), 4);
+            var blockBuf = new ComputeBuffer(quotaBuf.count, 4);
             var nodeBuf = rt ? null : new ComputeBuffer(nodes.Length, Bvh.Stride);
             var triBuf = new ComputeBuffer(triCount, 48);
             var uvBuf = new ComputeBuffer(triCount, 32);
@@ -2852,7 +2869,7 @@ namespace AnyBake
 #else
                 setInt("_Bounces", s.bounces);
 #endif
-                setInt("_Probe", 0); setBuf("_Quota", quotaBuf); setInt("_QuotaWidth", 0);
+                setInt("_Probe", 0); setBuf("_Quota", quotaBuf); setInt("_QuotaWidth", 0); setBuf("_Blocks", blockBuf);
                 setVec("_GI", new Vector4(Mathf.Max(0, s.indirectIntensity), 1 / Mathf.Max(1, s.albedoBoost), s.samples / Mathf.Ceil(s.samples / 4f), Mathf.Max(0, s.Format - 1)));
                 setVec("_AO", new Vector4(s.ambientOcclusion ? Mathf.Max(1e-4f, s.aoMaxDistance) : 0, 0, 0, 0));
 
@@ -2886,9 +2903,10 @@ namespace AnyBake
                         label, LastBackend, SystemInfo.graphicsDeviceType, triCount, A, slowest));
                     if (Application.isBatchMode) Debug.Log(string.Format("AnyBake: {0} ({1:0.0} s)", label, spent)); // no progress bar there: each step goes to the log as it starts
                 };
-                Action<RenderTexture, int, Func<int, int>, Action<float>> trace = (waitOn, total, blocks, at) =>
+                // left: the blocks that still need samples after so many, only those are traced. Null: the whole target.
+                Action<RenderTexture, int, Func<int, int>, Action<float>, Func<int, uint[]>> trace = (waitOn, total, blocks, at, left) =>
                 {
-                    int tile = Mathf.Min(256, A), n = 1; // the next target may cost far more per sample than the last one
+                    int side = A, tile = Mathf.Min(256, A), n = 1, listed = -1; // the next target may cost far more per sample than the last one
                     if (!warm)
                     {
                         // An empty first pass: the driver compiles the shader then, for seconds, and in Unity 6 the first hardware pass of a session
@@ -2901,26 +2919,37 @@ namespace AnyBake
                     for (int done = 0; done < total;)
                     {
                         setInt("_Samples", n);
+                        if (left != null)
+                        {
+                            var list = left(done);
+                            if (list.Length != listed) // blocks only leave
+                            {
+                                listed = list.Length;
+                                int row = Mathf.CeilToInt(Mathf.Sqrt(listed)); bool full = tile >= side;
+                                side = row * QuotaBlock; if (full && done > 0) tile = side;
+                                blockBuf.SetData(list); setBuf("_Blocks", blockBuf); setInt("_BlockCount", listed); setInt("_BlockRow", row);
+                            }
+                        }
                         double ms = 0, whole = 0; // of the slowest tile, of all of them
-                        for (int y = 0; y < A; y += tile)
-                            for (int x = 0; x < A; x += tile)
+                        for (int y = 0; y < side; y += tile)
+                            for (int x = 0; x < side; x += tile)
                             {
                                 setInt("_OriginX", x); setInt("_OriginY", y);
                                 var passClock = System.Diagnostics.Stopwatch.StartNew();
-                                dispatch(tile);
+                                dispatch(Mathf.Min(tile, side));
                                 RenderTexture.active = waitOn; // reading a texel back waits for the GPU
                                 sync.ReadPixels(new Rect(0, 0, 1, 1), 0, 0);
                                 ms = Math.Max(ms, passClock.Elapsed.TotalMilliseconds); whole += passClock.Elapsed.TotalMilliseconds; slowest = Math.Max(slowest, ms);
-                                if (tile < A) at(done / (float)total);
+                                if (tile < side) at(done / (float)total);
                             }
                         done += n;
                         at(done / (float)total);
                         int next = Mathf.Min(total - done, done < 4 ? 4 - done : Mathf.Min(2 * Mathf.Max(4, n), 4 * Mathf.Clamp(4096 / Mathf.Max(1, blocks(done)), 1, 16)));
                         ms *= next / (double)n; whole *= next / (double)n; // what the next pass would take
                         n = next;
-                        if (whole <= 250) tile = A;
-                        else if (ms > 250 && tile > 32) tile = Mathf.Min(tile, Mathf.NextPowerOfTwo(A)) / 2;
-                        else if (ms <= 60) tile = Mathf.Min(A, tile * 2);
+                        if (whole <= 250) tile = side;
+                        else if (ms > 250 && tile > 32) tile = Mathf.Min(tile, Mathf.NextPowerOfTwo(side)) / 2;
+                        else if (ms <= 60) tile = Mathf.Min(side, tile * 2);
                     }
                 };
 
@@ -2968,7 +2997,7 @@ namespace AnyBake
                     bool fetched = false, more = s.samples >= 16 && s.samples % 4 == 0; // direct light is weighted for whole groups of 4
                     float even = more ? 0.65f : 1; // of the lightmap's time, before its noisy parts: 254 of the stress test's 398 s
                     begin();
-                    trace(accum, s.samples, done => groups * groups / 4, f => report(f * even));
+                    trace(accum, s.samples, done => groups * groups / 4, f => report(f * even), null);
                     if (more) fetch("_Accum");
                     // Light that comes through a door left ajar is found by one ray in a hundred: what is still noisy gets more samples.
                     if (more)
@@ -2984,7 +3013,8 @@ namespace AnyBake
                             // Few blocks need the last of these samples: progress goes by the work done, not by the samples.
                             Func<float, double> work = f => quota.Sum(q => Math.Min(Math.Max(0, q - (double)s.samples), f * (most - s.samples)));
                             double all = work(1);
-                            trace(accum, most - s.samples, done => quota.Count(q => q > s.samples + done), f => report(even + (1 - even) * (float)(work(f) / all)));
+                            trace(accum, most - s.samples, done => quota.Count(q => q > s.samples + done), f => report(even + (1 - even) * (float)(work(f) / all)),
+                                done => Enumerable.Range(0, quota.Length).Where(b => quota[b] > s.samples + done).Select(b => (uint)b).ToArray());
                             setInt("_QuotaWidth", 0);
                             fetch(null); fetched = true;
                             int level = cs.FindKernel("Level");
@@ -3242,7 +3272,7 @@ namespace AnyBake
                             foreach (var target in new[] { accum, direct, lightDir, occ }) { Graphics.SetRenderTarget(target); GL.Clear(false, true, Color.clear); }
                             float batchStart = start / (float)pp.Length, batchSpan = (end - start) / (float)pp.Length;
                             begin();
-                            trace(accum, ProbeSamples, done => used / (QuotaBlock * QuotaBlock), f => report(batchStart + f * batchSpan));
+                            trace(accum, ProbeSamples, done => used / (QuotaBlock * QuotaBlock), f => report(batchStart + f * batchSpan), null);
                             fetch(null);
                             RenderTexture.active = accum; read.ReadPixels(new Rect(0, 0, A, A), 0, 0);
                             var seen = read.GetPixels();
@@ -3355,7 +3385,7 @@ namespace AnyBake
                 if (!probesOnly) CloseWorker(); // its video memory
                 if (nodeBuf != null) nodeBuf.Release();
                 if (skyBuf != null) skyBuf.Release();
-                triBuf.Release(); uvBuf.Release(); matBuf.Release(); lightBuf.Release(); emitBuf.Release(); cellBuf.Release(); idBuf.Release(); cookieBuf.Release(); quotaBuf.Release();
+                triBuf.Release(); uvBuf.Release(); matBuf.Release(); lightBuf.Release(); emitBuf.Release(); cellBuf.Release(); idBuf.Release(); cookieBuf.Release(); quotaBuf.Release(); blockBuf.Release();
                 texArray.Release(); cube.Release(); cookieArray.Release();
 #if UNITY_2022_1_OR_NEWER
                 if (accel != null) accel.Dispose();

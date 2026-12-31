@@ -249,7 +249,7 @@ namespace AnyBake
 
             if (masked > 0) notes.Add(masked + " light(s) use Bakery's Bitmask: AnyBake lets every light reach every object.");
             if (clouds > 0) notes.Add(clouds + " sun(s) lose their cloud shadow texture.");
-            if (cookies > 0 && !EditorSettings.enableCookiesInLightmapper) notes.Add(cookies + " light(s) have a cookie, and this project bakes none: turn on Project Settings > Editor > Enable baked cookies support.");
+            if (cookies > 0 && !Baker.CookiesOn) notes.Add(cookies + " light(s) have a cookie, and this project bakes none: turn on Project Settings > Editor > Enable baked cookies support.");
             if (Find("BakerySkyLight").Count(c => c.isActiveAndEnabled) > 1) notes.Add("Only one Sky Light is used.");
             int near = Find("BakeryLightMesh").Count(c => c.isActiveAndEnabled && c.GetComponent<MeshRenderer>() && Number(c, "cutoff", 100) < 100);
             if (near > 0) notes.Add(near + " glowing mesh(es) stop at Bakery's Cutoff: AnyBake lets their light go on, fading.");

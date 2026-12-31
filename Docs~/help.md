@@ -53,6 +53,7 @@ To have hardware ray tracing for every bake, run the editor itself on DirectX 12
 - What costs most is the number of lightmaps, written under *Last bake* in the window. The Console names the biggest objects in them: lower *Scale In Lightmap* in the Mesh Renderer of those that
   matter least.
 - Models without lightmap UVs can fill whole lightmaps on their own: press **Generate Lightmap UVs** in the window.
+- Many reflection probes: Unity takes about 3 s to import one of 1024 px, 13 s one of 2048. 256 or 512 is enough for most (*Resolution*, in the Reflection Probe).
 - With a ray tracing card, check that the window says *hardware ray tracing* under its title ([how](#it-says-software-ray-tracing-but-my-card-has-ray-tracing)).
 
 ### Not enough video memory
