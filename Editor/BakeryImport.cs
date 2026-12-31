@@ -113,7 +113,7 @@ namespace AnyBake
                 s.texelsPerUnit = Mathf.Clamp(Number(storage, "renderSettingsTexelsPerUnit", 20), 0.5f, 128);
                 s.bounces = Mathf.Clamp((int)Number(storage, "renderSettingsBounces", 5), 0, 8);
                 int n = (int)Number(storage, "renderSettingsGISamples", 16);
-                s.samples = Mathf.Clamp(n * n, 64, 1024); // Bakery's number is the side of a square of rays
+                s.samples = Mathf.Clamp(n * n, 64, 1024) / 4 * 4; // Bakery's number is the side of a square of rays; the noisy parts get more samples only with a multiple of 4
                 s.atlasSize = Mathf.ClosestPowerOfTwo(Mathf.Clamp((int)Number(storage, "renderSettingsMaxAutoResolution", 4096), 256, 4096));
                 int dir = (int)Number(storage, "renderSettingsRenderDirMode"); // 2 dominant direction, 3 RNM, 4 SH, 6 MonoSH
                 s.splitByScene = Number(storage, "renderSettingsSplitByScene") > 0;
@@ -121,7 +121,7 @@ namespace AnyBake
                 s.indirectIntensity = Number(storage, "renderSettingsHackIndirectBoost", 1);
                 s.ambientOcclusion = Number(storage, "renderSettingsHackAOIntensity") > 0;
                 if (s.ambientOcclusion) { s.aoMaxDistance = Number(storage, "renderSettingsHackAORadius", 1); notes.Add("Ambient occlusion is on, but its strength is not Bakery's: check Indirect Contribution."); }
-                if (Number(storage, "renderSettingsHackEmissiveBoost", 1) != 1) notes.Add("Bakery's Emissive Boost has no equivalent: raise the emission of the materials.");
+                s.emissionIntensity = Number(storage, "renderSettingsHackEmissiveBoost", 1);
                 if (dir == 1) notes.Add("Bakery's Baked Normal Maps has no equivalent: Directional shows normal maps instead.");
             }
             if (storage || format > 0) s.Format = format;

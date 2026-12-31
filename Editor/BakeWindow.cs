@@ -328,6 +328,9 @@ namespace AnyBake
             settings.fixSeams = EditorGUILayout.Toggle(new GUIContent("Fix Seams", "Matches lightmap texels on both sides of UV seams, so smooth surfaces show no line there."), settings.fixSeams);
             settings.indirectIntensity = EditorGUILayout.Slider(new GUIContent("Indirect Intensity", "Brightness of bounced light, as Unity's setting of the same name. 1: physically based."), settings.indirectIntensity, 0, 5);
             settings.albedoBoost = EditorGUILayout.Slider(new GUIContent("Albedo Boost", "Brightens the colors light bounces off, as Unity's setting of the same name. 1: off."), settings.albedoBoost, 1, 10);
+            settings.emissionIntensity = EditorGUILayout.Slider(new GUIContent("Emission Intensity", "Brightness of the light that glowing materials give. How they look themselves does not change. 1: as the material says."), settings.emissionIntensity, 0, 5);
+            if (settings.bakeryScene)
+                settings.shadowlessGlow = EditorGUILayout.Slider(new GUIContent("Shadowless Glow", "This scene was switched from Bakery, where glowing objects with Cast Shadows off, such as neon strips, light nothing. 0: the same here. 1: they light the scene as any other glowing object, for more light and color."), settings.shadowlessGlow, 0, 1);
             settings.metalsReflect = EditorGUILayout.Toggle(new GUIContent("Metals Reflect", "Metals and mirrors send on the light they reflect. Off: next to nothing, as Unity's bake."), settings.metalsReflect);
             settings.ambientOcclusion = EditorGUILayout.Toggle(new GUIContent("Ambient Occlusion", "Darkens corners and crevices, as Unity's setting of the same name."), settings.ambientOcclusion);
             using (new EditorGUI.DisabledScope(!settings.ambientOcclusion))

@@ -60,6 +60,8 @@ The window has three modes, picked at the top. **Simple** shows the first two se
 | Fix Seams | On | No line where two parts of the lightmap UVs meet, nor between objects that share an edge, such as pieces of a wall. |
 | Indirect Intensity | 1 | Brightness of bounced light, as Unity's setting. |
 | Albedo Boost | 1 | Brightens the colors light bounces off, as Unity's setting. |
+| Emission Intensity | 1 | Brightness of the light that glowing materials give. |
+| Shadowless Glow | 0 | Scenes switched from Bakery only: the light of glowing objects with *Cast Shadows* off, such as neon strips. 0: none, as in Bakery. 1: as any other glowing object. |
 | Metals Reflect | On | Metals and mirrors send on the light they reflect. Off: next to nothing, as Unity's bake. |
 | Ambient Occlusion | Off | Darkens corners, with Unity's *Max Distance*, *Indirect* and *Direct Contribution*. |
 

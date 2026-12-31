@@ -30,6 +30,8 @@ namespace AnyBake
         public bool hardwareRT = true; // used when the editor runs on a ray tracing capable API (DX12), else software BVH
         public float indirectIntensity = 1; // scales bounced light, as Unity's Indirect Intensity
         public float albedoBoost = 1;       // brightens bounce colors toward white, as Unity's Albedo Boost (1 = off)
+        public float emissionIntensity = 1; // scales the light of glowing materials, as Bakery's Emissive Boost
+        public float shadowlessGlow = 0;    // bakeryScene only: that of glowing renderers with Cast Shadows Off. 0: none, as in Bakery (measured), whose worlds have lamps in their place
         // Ambient occlusion, as Unity's Lighting settings of the same names: the share of a texel's surroundings blocked
         // within Max Distance darkens indirect (and optionally direct) light by that share raised to the contribution.
         public bool ambientOcclusion = false;
@@ -2096,7 +2098,8 @@ namespace AnyBake
             // Materials: 4 vectors each (albedo, emission + double sided GI, tiling/offset, texture slices + alpha cutoff). Index 0 = default gray.
             // Known shaders: read from their properties. Others: color rendered by their META pass (a Material in textures).
             var matData = new List<Vector4> { Color.gray, Color.clear, new Vector4(1, 1, 0, 0), Vector4.zero };
-            Func<Material, int, Vector4> emission = (m, flags) => { Vector4 e = Emission(m); e.w = flags + (m.doubleSidedGI ? 1 : 0); return e; };
+            Func<int, float> glowing = flags => Mathf.Max(0, s.emissionIntensity * (s.bakeryScene && (flags & 2) != 0 ? s.shadowlessGlow : 1));
+            Func<Material, int, Vector4> emission = (m, flags) => { Vector4 e = Emission(m) * glowing(flags); e.w = flags + (m.doubleSidedGI ? 1 : 0); return e; };
             var matIndex = new Dictionary<(Material, int), int>();
             var metaMats = new List<int>(); // materials whose bounce color is a META render, sampled through their own UV range when needed
             var textures = new List<Object> { Texture2D.whiteTexture };
@@ -2163,6 +2166,7 @@ namespace AnyBake
                         float scale;
                         var glow = MetaEmission(m, TexSize, out scale);
                         if (glow) { temp.Add(glow); glowMap = slice(glow); }
+                        scale *= glowing(flags);
                         matData[i * 4 + 1] = new Vector4(scale, scale, scale, matData[i * 4 + 1].w);
                     }
                     matData.Add(new Vector4(slice(m), glowMap, m.HasProperty("_TransparencyLM") ? cutoffOf(m) : cutoff > 0 && !alphaMap ? 0.5f : cutoff, 0));
@@ -2316,8 +2320,6 @@ namespace AnyBake
                         if (metaMats.Contains(mi)) metaMats.Add(matData.Count / 4 - 1);
                         mi = matData.Count / 4 - 1;
                     }
-                    // In Bakery a glowing material on a renderer with Cast Shadows Off lights nothing (measured), and its worlds have lamps in its place: both would be twice the light.
-                    else if (drawn && s.bakeryScene && (src.flags & 2) != 0) matData[mi * 4 + 1] = new Vector4(0, 0, 0, matData[mi * 4 + 1].w);
                     Texture filter;
                     if (drawn && filters.TryGetValue(src.owner, out filter))
                     {

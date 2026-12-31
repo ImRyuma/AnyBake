@@ -224,8 +224,10 @@ namespace AnyBake
             UnityEngine.Object.DestroyImmediate(pane); lamp.enabled = false; s.bounces = 1;
             var neon = GameObject.CreatePrimitive(PrimitiveType.Cube); neon.transform.position = Vector3.up; var tube = neon.GetComponent<MeshRenderer>(); tube.scaleInLightmap = 0; GameObjectUtility.SetStaticEditorFlags(neon, StaticEditorFlags.ContributeGI);
             tube.sharedMaterial = new Material(plain) { globalIlluminationFlags = MaterialGlobalIlluminationFlags.BakedEmissive }; tube.sharedMaterial.EnableKeyword("_EMISSION"); tube.sharedMaterial.SetColor("_EmissionColor", Color.white);
-            Color casts = at(Baker.Bake(s), 0.1f, 0.1f); tube.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off; Color none = at(Baker.Bake(s), 0.1f, 0.1f); s.bakeryScene = false; Color plainScene = at(Baker.Bake(s), 0.1f, 0.1f);
+            Color casts = at(Baker.Bake(s), 0.1f, 0.1f); tube.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off; Color none = at(Baker.Bake(s), 0.1f, 0.1f);
+            s.shadowlessGlow = 0.5f; Color half = at(Baker.Bake(s), 0.1f, 0.1f); s.emissionIntensity = 4; Color twice = at(Baker.Bake(s), 0.1f, 0.1f); s.emissionIntensity = 1; s.shadowlessGlow = 0; s.bakeryScene = false; Color plainScene = at(Baker.Bake(s), 0.1f, 0.1f);
             Check(casts.g > 0.05f && none.g < 0.001f && Mathf.Abs(plainScene.g / casts.g - 1) < 0.1f, "a glowing object without shadows lights nothing in a scene switched from Bakery only (" + casts.g + ", " + none.g + ", " + plainScene.g + ")");
+            Check(Mathf.Abs(half.g / casts.g - 0.5f) < 0.05f && Mathf.Abs(twice.g / casts.g - 2) < 0.2f, "Shadowless Glow and Emission Intensity scale the light of glowing objects (" + half.g / casts.g + ", " + twice.g / casts.g + ")");
             UnityEngine.Object.DestroyImmediate(tube.sharedMaterial); UnityEngine.Object.DestroyImmediate(neon);
             Baker.Clear();
             RenderSettings.ambientMode = mode; RenderSettings.ambientLight = color; RenderSettings.defaultReflectionMode = reflections;
