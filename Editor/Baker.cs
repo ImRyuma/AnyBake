@@ -950,8 +950,26 @@ namespace AnyBake
 
         // About how long a bake takes on a card such as an RTX 4060 Ti, to warn before a long one. Measured on two VRChat worlds of 53 and 107 lights (software
         // ray tracing) and the stress test (hardware): 0.17 to 0.23 and 0.35 billion texels x samples x path steps per second.
-        // shortcut: other cards, and the number of lights, are not counted, upgrade by timing this computer's own bakes.
-        internal static double Minutes(double texels, BakeSettings s, bool hardware) { return texels * s.samples * (s.bounces + 1) / (hardware ? 0.35e9 : 0.2e9) / 60; }
+        // Other cards, and scenes with more lights, have other speeds: the project's last bake on this card tells them.
+        internal static double Minutes(double texels, BakeSettings s, bool hardware)
+        {
+            double speed = Speed(hardware);
+            return Work(texels, s) / (speed > 0 ? speed : hardware ? 0.35e9 : 0.2e9) / 60;
+        }
+        static double Work(double texels, BakeSettings s) { return texels * s.samples * (s.bounces + 1); }
+        static string SpeedKey(bool hardware) { return "AnyBake.Speed." + (hardware ? "Hardware." : "Software.") + SystemInfo.graphicsDeviceName; }
+        // 0 before the first bake long enough to tell.
+        internal static double Speed(bool hardware)
+        {
+            double speed;
+            return double.TryParse(EditorUserSettings.GetConfigValue(SpeedKey(hardware)), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out speed) ? speed : 0;
+        }
+        // In a few seconds, what does not grow with the lightmaps weighs too much.
+        internal static void Learn(double texels, BakeSettings s, bool hardware, double seconds)
+        {
+            if (seconds >= 10 && texels > 0) EditorUserSettings.SetConfigValue(SpeedKey(hardware), (Work(texels, s) / seconds).ToString("R", System.Globalization.CultureInfo.InvariantCulture));
+        }
+        internal static void ForgetSpeed(bool hardware) { EditorUserSettings.SetConfigValue(SpeedKey(hardware), ""); }
         internal static string Describe(BakeSettings s) { return string.Format("{0} samples, {1} bounces, {2:0.#} texels per meter, lightmaps up to {3}px", s.samples, s.bounces, s.texelsPerUnit, s.atlasSize); }
 
         static AnyBakeLightmapGroup GroupOf(Component c) { return c.GetComponentsInParent<AnyBakeLightmapGroup>(true).FirstOrDefault(); }
@@ -1338,8 +1356,10 @@ namespace AnyBake
                 KeepUnityBake(unityDir);
                 if (ProbePlacer.Place(set, wanted, unityDir + "/LightingData.asset")) { ShowLastBake(); return; }
             }
-#if UNITY_2020_1_OR_NEWER
-            CheapUnityBake();
+#if UNITY_2022_3_OR_NEWER
+            CheapUnityBake(SupportedRenderingFeatures.active.overridesLightProbeSystem); // with Adaptive Probe Volumes on, Unity places those, in scenes without one too
+#elif UNITY_2020_1_OR_NEWER
+            CheapUnityBake(false);
 #else
             Debug.LogWarning("AnyBake: light probes skipped. Generate lighting once with Unity so the scene has a probe set, then bake again.");
 #endif
@@ -1420,7 +1440,8 @@ namespace AnyBake
         }
 
         // Unity's own bake at the cheapest settings it accepts, only for what it places: light probes, Adaptive Probe Volumes.
-        internal static void CheapUnityBake()
+        // geometry: whether the objects matter to it, as they do to probe volumes. Light probes go where their groups say, and a big scene takes Unity long.
+        internal static void CheapUnityBake(bool geometry)
         {
             // Unity's bake is about to replace this file anyway; when it overwrites an old one in place, writing probes afterwards crashes the editor.
             string scenePath = EditorSceneManager.GetActiveScene().path;
@@ -1437,12 +1458,21 @@ namespace AnyBake
                 mixedBakeMode = old ? old.mixedBakeMode : Lightmapping.lightingSettingsDefaults.mixedBakeMode, // probe volumes read it
                 lightmapper = LightingSettings.Lightmapper.ProgressiveGPU }; // with the CPU one, Unity turns the Baking Set's Sky Occlusion off
             var reflection = BakedReflectionProbes(); // rendered later, with AnyBake's light
+            var hidden = geometry ? new Renderer[0] : All<Renderer>().Where(x => x.enabled && GameObjectUtility.AreStaticEditorFlagsSet(x.gameObject, StaticEditorFlags.ContributeGI)).ToArray();
+            var terrains = geometry ? new Terrain[0] : All<Terrain>().Where(x => x.enabled).ToArray();
+            // Unity notes down what differs from the prefabs while it bakes. Left there, a later change of a prefab would not reach its instances.
+            var clean = reflection.Cast<Component>().Concat(hidden).Concat(terrains).Where(x => PrefabUtility.IsPartOfPrefabInstance(x) && !new SerializedObject(x).FindProperty("m_Enabled").prefabOverride).ToArray();
             foreach (var probe in reflection) probe.enabled = false;
+            foreach (var x in hidden) x.enabled = false;
+            foreach (var x in terrains) x.enabled = false;
             try { ownBake = true; Lightmapping.lightingSettings = off; LightVolumesBaker.KeepThrough(() => Lightmapping.Bake()); SessionState.SetBool(UnityBakedKey, false); }
             finally
             {
                 ownBake = false; Lightmapping.lightingSettings = old; Object.DestroyImmediate(off);
                 foreach (var probe in reflection) if (probe) probe.enabled = true;
+                foreach (var x in hidden) if (x) x.enabled = true;
+                foreach (var x in terrains) if (x) x.enabled = true;
+                foreach (var x in clean) if (x) PrefabUtility.RevertPropertyOverride(new SerializedObject(x).FindProperty("m_Enabled"), InteractionMode.AutomatedAction);
                 ShowLastBake();
             }
         }
@@ -2940,6 +2970,7 @@ namespace AnyBake
                         dispatch(1);
                         RenderTexture.active = waitOn; sync.ReadPixels(new Rect(0, 0, 1, 1), 0, 0);
                         warm = true;
+                        traceClock.Restart(); // what compiling took says nothing about the time left
                     }
                     for (int done = 0; done < total;)
                     {
@@ -3215,6 +3246,7 @@ namespace AnyBake
                     if (16L * 8 * A * A > SystemInfo.graphicsMemorySize * 131072L) finish();
                 }
                 if (finish != null) finish();
+                if (!probesOnly && !partial) Learn(receivers.Sum(r => (double)r.w * r.h), s, rt, traceClock.Elapsed.TotalSeconds);
 
                 A = s.atlasSize;
                 // 7b. Light probes: one texel per probe and direction (light arriving from there), one per probe and light

@@ -47,7 +47,7 @@ To have hardware ray tracing for every bake, run the editor itself on DirectX 12
 
 ### It takes very long
 
-- Before a long bake AnyBake says very roughly how long, and offers *Bake Lighter*. *Switch from Bakery* keeps Bakery's settings, often heavier than AnyBake's *Standard* and *High*: the numbers are
+- Before a long bake AnyBake says very roughly how long (from its last bake in the project, once there is one of 10 s or more), and offers *Bake Lighter*. *Switch from Bakery* keeps Bakery's settings, often heavier than AnyBake's *Standard* and *High*: the numbers are
   under those two in *Simple*, and in the title of the progress bar.
 - Find the right light with *Quality: Preview* and a lower *Lightmap Detail*. Raise them for the last bake only.
 - What costs most is the number of lightmaps, written under *Last bake* in the window. The Console names the biggest objects in them: lower *Scale In Lightmap* in the Mesh Renderer of those that

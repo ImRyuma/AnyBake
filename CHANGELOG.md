@@ -15,7 +15,8 @@
 - **Lightmap groups**: an *AnyBake Lightmap Group* on an object gives it and its children lightmaps of their own, with their own size and number. Switching from Bakery keeps its groups.
 - **Skinned meshes** marked *Contribute GI* are baked, in the pose they have. They were left out.
 - **Light probes moved, added or removed** no longer cost a bake by Unity (10 to 35 s on a big scene): AnyBake places them itself, in less than a second. Only a scene's first
-  bake still runs Unity's.
+  bake still runs Unity's, now without the scene's objects, which it does not need for that: 0.4 to 0.9 s instead of 2.2 to 3.5 s with 4000 cubes and spheres.
+- **Fixed**: after a scene's first bake, reflection probes in prefabs kept an override of their *enabled* box, so that a later change of the prefab did not reach them.
 - **Fixed**: scenes whose light probes are not on a grid ran Unity's bake again at every bake.
 - **AnyBake Volumes can turn** around the vertical axis (*Rotate Around Y*). Switching from Bakery keeps the turn of its volumes.
 - **IES files**: right-click one, *Create > AnyBake > Light Cookie From IES File*, and set the cookie on a point light. Switching from Bakery does it for its IES lights.
@@ -37,7 +38,7 @@
 - **Hardware ray tracing in projects on DirectX 11**, such as VRChat worlds, with nothing to set up. Bakes of a minute or more start a second Unity, without a window and on DirectX 12, that only traces the rays. The project and the editor stay on DirectX 11. Needs Unity 2022.3 or newer.
 - Bakes of a few lightmaps no longer spend most of their time on the noisy parts, above all with many samples.
 - **Bake says when it will take long** (10 minutes or more, very roughly), with the settings that make it so, and offers lighter ones: those taken over from Bakery can be
-  heavy. *Simple* now shows the numbers behind *Quality* and *Lightmap Detail*, and the progress bar those of the bake.
+  heavy. From a project's second bake on, the time comes from the speed of the last one, on that card and in that scene. *Simple* now shows the numbers behind *Quality* and *Lightmap Detail*, and the progress bar those of the bake.
 
 ## 0.7.0-beta.1 - 2026-12-29
 

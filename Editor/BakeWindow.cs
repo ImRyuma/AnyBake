@@ -276,7 +276,7 @@ namespace AnyBake
             if (!hardware && settings.hardwareRT && RtWorker.Useful(minutes)) { hardware = true; minutes = Baker.Minutes(texels, settings, true); }
 #endif
             if (minutes < 10) return true;
-            string text = string.Format("This bake is long: very roughly {0:0} min on an RTX 4060 Ti.\n\nAbout {1} lightmap(s). {2}, {3} ray tracing.", minutes, count, Baker.Describe(settings), hardware ? "hardware" : "software");
+            string text = string.Format("This bake is long: very roughly {0:0} min{4}.\n\nAbout {1} lightmap(s). {2}, {3} ray tracing.", minutes, count, Baker.Describe(settings), hardware ? "hardware" : "software", Baker.Speed(hardware) > 0 ? ", going by the last one in this project" : " on an RTX 4060 Ti");
             if (noUv != null && noUv.Count + noUvOther > 0) text += "\n\nSome models have no lightmap UVs and may take far more room than they need: Generate Lightmap UVs first.";
             var light = Lighter(settings);
             if (JsonUtility.ToJson(light) == JsonUtility.ToJson(settings)) return EditorUtility.DisplayDialog("AnyBake", text, "Bake", "Cancel");

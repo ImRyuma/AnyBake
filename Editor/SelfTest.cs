@@ -472,7 +472,19 @@ namespace AnyBake
                 return group;
             };
             var s = new BakeSettings { texelsPerUnit = 1, atlasSize = 256, samples = 1, bounces = 0, probeDirections = 16 };
-            start(wanted); Baker.Bake(s);
+            start(wanted);
+            // Unity's first bake, for the probes alone, does not see the objects, and they come out of it as they were.
+            var source = GameObject.CreatePrimitive(PrimitiveType.Cube); GameObjectUtility.SetStaticEditorFlags(source, StaticEditorFlags.ContributeGI);
+            var mirror = new GameObject("Mirror").AddComponent<ReflectionProbe>(); mirror.resolution = 16; mirror.transform.parent = source.transform;
+            var prefab = PrefabUtility.SaveAsPrefabAsset(source, "Assets/AnyBakeTest/Moved.prefab"); source.GetComponent<Renderer>().enabled = false;
+            var instance = (GameObject)PrefabUtility.InstantiatePrefab(prefab); instance.transform.position = Vector3.down * 6;
+            int unityMaps = -1; Action look = () => unityMaps = LightmapSettings.lightmaps.Length; Lightmapping.bakeCompleted += look;
+            try { Baker.Bake(s); } finally { Lightmapping.bakeCompleted -= look; }
+            EditorSceneManager.SaveScene(EditorSceneManager.GetActiveScene());
+            bool overridden = PrefabUtility.GetPropertyModifications(instance).Any(m => m.propertyPath == "m_Enabled");
+            if (!UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline || LightmapSettings.lightProbes && LightmapSettings.lightProbes.count > 0)
+                Check(unityMaps == 0 && instance.GetComponent<Renderer>().enabled && instance.GetComponentInChildren<ReflectionProbe>().enabled && !overridden && !source.GetComponent<Renderer>().enabled && GameObject.Find("Cube").GetComponent<Renderer>().lightmapIndex >= 0,
+                    "light probes are placed without the scene's objects, which stay as they were (" + unityMaps + " lightmaps by Unity, " + overridden + ")");
             if (UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline && (!LightmapSettings.lightProbes || LightmapSettings.lightProbes.count == 0)) return; // the project uses Adaptive Probe Volumes
             var byUnity = LightmapSettings.lightProbes; var placed = byUnity.positions; int cells = byUnity.cellCount; var right = read(byUnity);
             bool again = Baker.ProbesMoved(placed, wanted);
@@ -1753,9 +1765,13 @@ namespace AnyBake
                 // The warning before a long bake: a real one of 5 lightmaps took 38 min, and what it offers instead is never heavier.
                 {
                     var heavy = new BakeSettings { samples = 900, bounces = 6, texelsPerUnit = 30, atlasSize = 4096 }; var eased = BakeWindow.Lighter(heavy); var low = BakeWindow.Lighter(new BakeSettings { samples = 64, bounces = 2, texelsPerUnit = 5, atlasSize = 1024 });
-                    double minutes = Baker.Minutes(5 * 4096.0 * 4096 * 0.72, heavy, false); int maps; float part; var one = Baker.Plan(new BakeSettings { texelsPerUnit = 4, atlasSize = 256 }, out maps, out part).Sum(t => t.count);
+                    double known = Baker.Speed(false), texels = 5 * 4096.0 * 4096 * 0.72; Baker.ForgetSpeed(false);
+                    double minutes = Baker.Minutes(texels, heavy, false); int maps; float part; var one = Baker.Plan(new BakeSettings { texelsPerUnit = 4, atlasSize = 256 }, out maps, out part).Sum(t => t.count);
                     Check(minutes > 25 && minutes < 50 && eased.samples == 256 && eased.bounces == 3 && eased.texelsPerUnit == 20 && eased.atlasSize == 2048 && low.samples == 64 && low.texelsPerUnit == 5 && low.atlasSize == 1024 && one > 0 && one <= maps * 65536.0,
                         "a long bake is told, with lighter settings (" + minutes + " min, " + one + " texels in " + maps + " lightmaps)");
+                    Baker.Learn(texels / 100, heavy, false, 5); double tooShort = Baker.Speed(false); Baker.Learn(texels / 100, heavy, false, 60); double learned = Baker.Minutes(texels, heavy, false);
+                    Baker.ForgetSpeed(false); if (known > 0) Baker.Learn(known, new BakeSettings { samples = 10, bounces = 0 }, false, 10);
+                    Check(tooShort == 0 && Math.Abs(learned - 100) < 0.01 && Math.Abs(Baker.Speed(false) - known) <= known * 1e-9, "the next bakes are estimated from a bake of 10 s or more here (" + tooShort + ", " + learned + " min)");
                 }
                 // Switched from Bakery, a scene keeps its settings before its first bake, and they are not another scene's.
                 {
