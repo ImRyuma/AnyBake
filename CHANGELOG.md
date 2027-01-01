@@ -27,6 +27,8 @@
 - **Reflection probes take half the time in a scene's first bake**: the pass that lets them see each other's metals is rendered small.
 - **Unity 6.3, 6.7 and the beta of Unity 7** are tested. Fixed there: HDRP lights baked 3.14 times too bright from 6.5 on; in Unity 7, *AnyBake/URP Lit* too dark, and Open Image
   Denoise not found. Cookies are always baked from 6.3 on, as in Unity's own bakes, which dropped the setting.
+- **Less memory for the same detail**: objects are placed by the shape of their lightmap UVs, not by the rectangle around them, so small ones fill the holes of big ones. The
+  last lightmap can also be half as high as wide. Up to 5% less detail on it is accepted when that halves it. In three VRChat worlds this saved from nothing to half of the memory, depending on the detail asked.
 - **Noisy parts of a lightmap bake faster**: only the blocks still noisy are traced, side by side. They get at most 4096 samples.
 - **Go Back to Bakery**: puts back everything *Switch from Bakery* changed, with Bakery's own lightmaps and light probes, and keeps AnyBake's bake in a copy of the scene.
 - **Fixed** in *Switch from Bakery*: a scene baked plain became MonoSH, twice the memory, when one material was set to SH; volumes of a fixed resolution got another one; volumes with

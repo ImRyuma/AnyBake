@@ -62,7 +62,7 @@ namespace AnyBake
         public static string LastDenoiser { get; private set; }
         public static string LastSummary { get; private set; } // one line for the bake window
 
-        class Receiver { public Component owner; public int texelFlags; public Matrix4x4 l2w, n2w; public Mesh mesh; public int w, h, atlas; public Vector2 scale, uvMin; public Vector4 st; public List<Vector4> seams; public List<Rim> rims; }
+        class Receiver { public Component owner; public int texelFlags; public Matrix4x4 l2w, n2w; public Mesh mesh; public int w, h, atlas; public Vector2 scale, uvMin; public Vector4 st; public Shape shape; public List<Vector4> seams; public List<Rim> rims; }
         struct Rim { public Vector3 a, b, normal; public Vector2 ua, ub; } // an edge where a mesh's surface stops or bends, on one side, in the mesh's space and in its lightmap UVs
 
 
@@ -892,9 +892,6 @@ namespace AnyBake
             return quality == "Low" ? Mathf.Pow(2, 2.2f) : quality == "Normal" ? Mathf.Pow(5, 2.2f) : float.PositiveInfinity;
         }
 
-        // Places receivers on lightmaps of this size: guillotine packing, biggest first, into the tightest free rectangle of the first
-        // lightmap that has room; the rest of that rectangle is cut in two and stays free. Returns the number of lightmaps used, or 0
-        // when more than max are needed (the receivers then stay where they were).
         // The place a mesh takes in a lightmap of `size`: scales, texels per unit of its lightmap UVs; w and h, in texels. area: of its surface in the world.
         // Returns the texels per unit its longest side really gets: less than wanted when the object is too big for one lightmap, 0 without usable UVs.
         static float AtlasRect(Mesh mesh, Vector2[] luv, float area, float wanted, int size, out Vector2 uvMin, out Vector2 scales, out int w, out int h)
@@ -940,12 +937,12 @@ namespace AnyBake
                 float area = 0, detail = 0;
                 var all = luv.Length == at.Length ? Triangles(mesh, -1) : new int[0];
                 for (int i = 0; i < all.Length; i += 3) area += Vector3.Cross(at[all[i + 1]] - at[all[i]], at[all[i + 2]] - at[all[i]]).magnitude * 0.5f;
-                var r = new Receiver { owner = mr };
+                var r = new Receiver { owner = mr, mesh = mesh };
                 if (area > 0) detail = AtlasRect(mesh, luv, area, s.texelsPerUnit * LightmapScale(mr), MapSize(GroupOf(mr), s), out r.uvMin, out r.scale, out r.w, out r.h);
                 if (detail <= 0) { if (mr is SkinnedMeshRenderer) Object.DestroyImmediate(mesh); continue; }
                 receivers.Add(r); plan.Add(new Texels { renderer = mr, mesh = mesh, uvMin = r.uvMin, scale = r.scale, detail = detail, posed = mr is SkinnedMeshRenderer, cut = detail < s.texelsPerUnit * LightmapScale(mr) * 0.99f });
             }
-            var sizes = PackAll(receivers.OrderByDescending(r => Mathf.Max(r.w, r.h)).ThenByDescending(r => Mathf.Min(r.w, r.h)).ToList(), s, out share);
+            var sizes = PackAll(receivers.OrderByDescending(r => Mathf.Max(r.w, r.h)).ThenByDescending(r => Mathf.Min(r.w, r.h)).ToList(), s, out _, out share);
             lightmaps = sizes == null ? 0 : sizes.Length;
             for (int i = 0; i < plan.Count; i++) { plan[i].detail *= receivers[i].scale.x / plan[i].scale.x; plan[i].scale = receivers[i].scale; plan[i].count = (double)receivers[i].w * receivers[i].h; }
             return plan;
@@ -969,11 +966,11 @@ namespace AnyBake
             return "place " + g.gameObject.scene.path + key;
         }
 
-        // Gives every object its place. Returns the size of each lightmap, null when they do not fit in as many as allowed; share: of the detail asked, where the least is left.
-        static int[] PackAll(List<Receiver> receivers, BakeSettings s, out float share)
+        // Gives every object its place. Returns the width of each lightmap, null when they do not fit in as many as allowed; share: of the detail asked, where the least is left.
+        static int[] PackAll(List<Receiver> receivers, BakeSettings s, out int[] heights, out float share)
         {
-            share = 1;
-            var sizes = new List<int>();
+            share = 1; heights = null;
+            var sizes = new List<int>(); var tall = new List<int>();
             foreach (var g in receivers.GroupBy(r => (scene: s.splitByScene ? r.owner.gameObject.scene.path : "", group: GroupKey(GroupOf(r.owner)))).OrderBy(g => g.Key.scene, StringComparer.Ordinal).ThenBy(g => g.Key.group, StringComparer.Ordinal))
             {
                 var group = g.ToList();
@@ -983,74 +980,100 @@ namespace AnyBake
                 int count = PackWithin(group, full, sizes.Count, most, out part);
                 if (count == 0) return null;
                 share = Mathf.Min(share, part);
-                // The last lightmap is often mostly empty: take the smallest size its objects fit in (half the side, a quarter of the memory).
-                int size = full, last = sizes.Count + count - 1;
+                // The last lightmap is often mostly empty: halve its height, then its width, while its objects fit. Up to 5% less detail is worth half the memory.
+                int wide = full, high = full, last = sizes.Count + count - 1;
                 var tail = group.Where(r => r.atlas == last).ToList();
-                while (size > 64 && Pack(tail, size / 2, last, 1) == 1) size /= 2;
-                sizes.AddRange(Enumerable.Repeat(full, count - 1)); sizes.Add(size);
+                var was = Sizes(tail); float kept = 1;
+                for (bool fits = true; fits && wide * high > 64 * 64;)
+                {
+                    int w = wide == high ? wide : wide / 2, h = wide == high ? high / 2 : high;
+                    fits = false;
+                    foreach (float less in new[] { 1, 0.98f, 0.95f })
+                    {
+                        if (fits || less > kept) continue;
+                        Shrink(tail, was, less);
+                        if (Pack(tail, w, h, last, 1) == 1) { fits = true; kept = less; wide = w; high = h; }
+                    }
+                }
+                Shrink(tail, was, kept); SetShapes(tail); // as in the last try that fitted
+                sizes.AddRange(Enumerable.Repeat(full, count - 1)); sizes.Add(wide);
+                tall.AddRange(Enumerable.Repeat(full, count - 1)); tall.Add(high);
             }
+            heights = tall.ToArray();
             return sizes.ToArray();
+        }
+
+        static (int w, int h, Vector2 scale)[] Sizes(List<Receiver> receivers) { return receivers.Select(r => (r.w, r.h, r.scale)).ToArray(); }
+        static void Shrink(List<Receiver> receivers, (int w, int h, Vector2 scale)[] full, float part)
+        {
+            for (int i = 0; i < full.Length; i++)
+            {
+                receivers[i].w = Mathf.Max(2, Mathf.CeilToInt(full[i].w * part)); receivers[i].h = Mathf.Max(2, Mathf.CeilToInt(full[i].h * part));
+                receivers[i].scale = full[i].scale * part;
+            }
         }
 
         // Packs into at most `most` lightmaps (0: any number), with the largest share of the detail that lets everything fit. 0 lightmaps: nothing does.
         static int PackWithin(List<Receiver> receivers, int size, int first, int most, out float share)
         {
             share = 1;
-            int count = Pack(receivers, size, first, most > 0 ? most : int.MaxValue);
+            int count = Pack(receivers, size, size, first, most > 0 ? most : int.MaxValue);
             if (count > 0 || most <= 0 || receivers.Count == 0) return count;
-            var full = receivers.Select(r => (r.w, r.h, r.scale)).ToArray();
-            Func<float, int> pack = part =>
-            {
-                for (int i = 0; i < full.Length; i++)
-                {
-                    receivers[i].w = Mathf.Max(2, Mathf.CeilToInt(full[i].w * part)); receivers[i].h = Mathf.Max(2, Mathf.CeilToInt(full[i].h * part));
-                    receivers[i].scale = full[i].scale * part;
-                }
-                return Pack(receivers, size, first, most);
-            };
+            var full = Sizes(receivers);
+            Func<float, int> pack = part => { Shrink(receivers, full, part); return Pack(receivers, size, size, first, most); };
             float fits = 0, not = 1;
             for (int i = 0; i < 9; i++) { float half = (fits + not) / 2; if (pack(half) > 0) fits = half; else not = half; }
             share = fits > 0 ? fits : 1;
             return pack(share);
         }
 
-        static int Pack(List<Receiver> receivers, int size, int first, int max)
+        // Places receivers on lightmaps of this size, in their order, each in the first one that has room for its shape. Returns the number of lightmaps used,
+        // or 0 when more than max are needed (the receivers then stay where they were).
+        static int Pack(List<Receiver> receivers, int width, int height, int first, int max)
         {
-            var free = new List<List<RectInt>>(); // per lightmap
-            var place = new List<Vector3Int>(receivers.Count); // x, y, lightmap
+            var pages = new List<Page>();
+            var place = new List<(Vector2Int at, int page)>(receivers.Count);
+            SetShapes(receivers);
+            double most = max * (double)width * height;
+            if (receivers.Sum(r => (double)r.shape.count) > most) return 0;
             foreach (var r in receivers)
             {
-                int tw = r.w + 4, th = r.h + 4, at = -1, slot = -1;
-                if (tw > size || th > size) return 0;
-                for (int a = 0; a < free.Count && at < 0; a++)
-                    for (int i = 0; i < free[a].Count; i++)
-                    {
-                        var f = free[a][i];
-                        if (f.width < tw || f.height < th) continue;
-                        if (at < 0 || f.width * f.height < free[a][slot].width * free[a][slot].height) { at = a; slot = i; }
-                    }
-                if (at < 0)
+                if (r.shape.w > width || r.shape.h > height) return 0;
+                Vector2Int at; int a = 0;
+                while (true)
                 {
-                    if (free.Count == max) return 0;
-                    free.Add(new List<RectInt> { new RectInt(0, 0, size, size) }); at = free.Count - 1; slot = 0;
+                    if (a == max) return 0;
+                    if (a == pages.Count) pages.Add(new Page(width, height));
+                    if (pages[a].Place(r.shape, out at)) break;
+                    a++;
                 }
-                var spot = free[at][slot];
-                free[at].RemoveAt(slot);
-                // Cut the leftover so that its bigger part stays in one piece.
-                bool wide = spot.width - tw > spot.height - th;
-                var right = new RectInt(spot.x + tw, spot.y, spot.width - tw, wide ? spot.height : th);
-                var top = new RectInt(spot.x, spot.y + th, wide ? tw : spot.width, spot.height - th);
-                if (right.width > 0 && right.height > 0) free[at].Add(right);
-                if (top.width > 0 && top.height > 0) free[at].Add(top);
-                place.Add(new Vector3Int(spot.x, spot.y, first + at));
+                place.Add((at, a));
             }
             for (int i = 0; i < place.Count; i++)
             {
                 var r = receivers[i];
-                r.atlas = place[i].z;
-                r.st = new Vector4(r.scale.x, r.scale.y, place[i].x + 2 - r.uvMin.x * r.scale.x, place[i].y + 2 - r.uvMin.y * r.scale.y) / size;
+                r.atlas = first + place[i].page;
+                // In parts of the width on both sides: a bake works in squares, and cuts them to their height when it saves.
+                r.st = new Vector4(r.scale.x, r.scale.y, place[i].at.x + Shape.Border - r.uvMin.x * r.scale.x, place[i].at.y + Shape.Border - r.uvMin.y * r.scale.y) / width;
             }
-            return free.Count;
+            return pages.Count;
+        }
+
+        // Finds the texels each receiver needs, at its size. Copies of an object share theirs.
+        static void SetShapes(List<Receiver> receivers)
+        {
+            var uvs = new Dictionary<Mesh, Vector2[]>(); // of every triangle corner
+            foreach (var r in receivers)
+            {
+                if (uvs.ContainsKey(r.mesh)) continue;
+                var luv = r.mesh.uv2; if (luv.Length != r.mesh.vertexCount) luv = r.mesh.uv;
+                uvs[r.mesh] = Triangles(r.mesh, -1).Select(i => luv[i]).ToArray();
+            }
+            System.Threading.Tasks.Parallel.ForEach(receivers.GroupBy(r => (r.mesh, r.uvMin, r.scale, r.w, r.h)).ToArray(), g =>
+            {
+                var shape = new Shape(Array.ConvertAll(uvs[g.Key.mesh], uv => Vector2.Scale(uv - g.Key.uvMin, g.Key.scale)), g.Key.w, g.Key.h);
+                foreach (var r in g) r.shape = shape;
+            });
         }
 
         // Fills the sky cube with a cubemap turned and tinted, or with one color; upperHalf: nothing below the horizon.
@@ -1165,16 +1188,23 @@ namespace AnyBake
             int A = read.width;
             foreach (var r in mine)
             {
-                int x0 = Mathf.RoundToInt((r.st.x * r.uvMin.x + r.st.z) * A), y0 = Mathf.RoundToInt((r.st.y * r.uvMin.y + r.st.w) * A), covered = 0, twice = 0;
-                for (int y = Mathf.Max(0, y0); y < Mathf.Min(A, y0 + r.h); y++)
-                    for (int x = Mathf.Max(0, x0); x < Mathf.Min(A, x0 + r.w); x++)
-                    {
-                        float n = px[(y * A + x) * 4];
-                        if (n > 0.5f) covered++;
-                        if (n > 1.5f) twice++;
-                    }
+                int covered = 0, twice = 0;
+                foreach (int i in Own(r, A, A))
+                {
+                    if (px[i * 4] > 0.5f) covered++;
+                    if (px[i * 4] > 1.5f) twice++;
+                }
                 if (twice > 4 && twice > covered * 0.02f) found.Add((r.owner, twice / (float)covered));
             }
+        }
+
+        // The texels of a lightmap that belong to this object, with those around it. Other objects may lie in its holes.
+        static IEnumerable<int> Own(Receiver r, int A, int high)
+        {
+            int x0 = Mathf.RoundToInt((r.st.x * r.uvMin.x + r.st.z) * A) - Shape.Border, y0 = Mathf.RoundToInt((r.st.y * r.uvMin.y + r.st.w) * A) - Shape.Border;
+            for (int row = Mathf.Max(0, -y0); row < r.shape.h && y0 + row < high; row++)
+                foreach (var run in r.shape.runs[row])
+                    for (int x = Mathf.Max(0, x0 + run.x); x < Mathf.Min(A, x0 + run.x + run.y); x++) yield return (y0 + row) * A + x;
         }
 
         const int QuotaBlock = 16, QuotaMost = 16, QuotaTop = 4096; // QUOTA_BLOCK in AnyBakeCore.hlsl
@@ -1535,22 +1565,14 @@ namespace AnyBake
 
         // Writes the places of these receivers into the lightmap files they lie in.
         static readonly string[] ShFiles = { "_L1x.png", "_L1y.png", "_L1z.png" }, RnmFiles = { "_RNM1.exr", "_RNM2.exr" };
-        static void SaveSelected(string dir, List<Receiver> receivers, int[] sizes, Color[][] raw, byte[][] dirPng, byte[][] maskPng, byte[][] axisPng, Color[][] axisPx)
+        static void SaveSelected(string dir, List<Receiver> receivers, int[] sizes, int[] heights, Color[][] raw, byte[][] dirPng, byte[][] maskPng, byte[][] axisPng, Color[][] axisPx)
         {
             for (int atlas = 0; atlas < sizes.Length; atlas++)
             {
                 if (raw[atlas] == null) continue;
-                int A = sizes[atlas];
+                int A = sizes[atlas], high = heights[atlas];
                 var mine = receivers.Where(r => r.atlas == atlas).ToList();
-                Action<Color[], Color[]> merge = (from, into) =>
-                {
-                    foreach (var r in mine)
-                    {
-                        int x0 = Mathf.RoundToInt((r.st.x * r.uvMin.x + r.st.z) * A) - 2, y0 = Mathf.RoundToInt((r.st.y * r.uvMin.y + r.st.w) * A) - 2;
-                        for (int y = Mathf.Max(0, y0); y < Mathf.Min(A, y0 + r.h + 4); y++)
-                            for (int x = Mathf.Max(0, x0); x < Mathf.Min(A, x0 + r.w + 4); x++) into[y * A + x] = from[y * A + x];
-                    }
-                };
+                Action<Color[], Color[]> merge = (from, into) => { foreach (var r in mine) foreach (int i in Own(r, A, high)) into[i] = from[i]; };
                 // The other objects' light, from the file: imported on the side without compression, the only way to read an EXR in Unity 2021 and 2022.
                 var pngs = new List<(string file, byte[] png)> { (dir + "/Lightmap-" + atlas + "_dir.png", dirPng[atlas]), (dir + "/Shadowmask-" + atlas + ".png", atlas < maskPng.Length ? maskPng[atlas] : null) };
                 for (int k = 0; k < 3 && axisPng.Length > 0; k++) pngs.Add((dir + "/Lightmap-" + atlas + ShFiles[k], axisPng[atlas * 3 + k]));
@@ -1563,9 +1585,9 @@ namespace AnyBake
                     var old = ImportTexture(side, imp => { imp.textureType = TextureImporterType.Default; imp.sRGBTexture = false; imp.isReadable = true; imp.mipmapEnabled = false; imp.textureCompression = TextureImporterCompression.Uncompressed; imp.npotScale = TextureImporterNPOTScale.None; });
                     var px = old.GetPixels();
                     AssetDatabase.DeleteAsset(side);
-                    if (px.Length != A * A) throw new InvalidOperationException(path + " is not the size it was baked at: bake the whole scene.");
+                    if (px.Length != A * high) throw new InvalidOperationException(path + " is not the size it was baked at: bake the whole scene.");
                     merge(light, px);
-                    File.WriteAllBytes(path, ImageConversion.EncodeArrayToEXR(px, GraphicsFormat.R32G32B32A32_SFloat, (uint)A, (uint)A, 0, Texture2D.EXRFlags.CompressZIP));
+                    File.WriteAllBytes(path, ImageConversion.EncodeArrayToEXR(px, GraphicsFormat.R32G32B32A32_SFloat, (uint)A, (uint)high, 0, Texture2D.EXRFlags.CompressZIP));
                     ImportTexture(path, imp => { });
                 }
                 foreach (var (file, png) in pngs)
@@ -1573,7 +1595,7 @@ namespace AnyBake
                     if (png == null || !File.Exists(file)) continue;
                     Texture2D now = new Texture2D(2, 2, TextureFormat.RGBA32, false, true), was = new Texture2D(2, 2, TextureFormat.RGBA32, false, true);
                     now.LoadImage(png); was.LoadImage(File.ReadAllBytes(file));
-                    if (was.width == A)
+                    if (was.width == A && was.height == high)
                     {
                         var into = was.GetPixels();
                         merge(now.GetPixels(), into);
@@ -2409,13 +2431,13 @@ namespace AnyBake
                 verts = v2; triUVs = u2;
             }
 
-            // 2. Atlas: each renderer gets the bounding box of its lightmap UVs plus a 2 texel border.
-            // shortcut: one rectangle per renderer, never rotated (a renderer has one scale and offset), upgrade to packing by shape.
+            // 2. Atlas: each renderer gets the shape of its lightmap UVs plus a 2 texel border, never turned (a renderer has one scale and offset).
             // Equal ones by place: Unity lists a scene's objects in any order, and the same scene should get the same lightmaps every time.
             Func<Receiver, (int, int, float, float, float)> byPlace = r => (-Mathf.Max(r.w, r.h), -Mathf.Min(r.w, r.h), r.l2w.m03, r.l2w.m13, r.l2w.m23);
             receivers = receivers.OrderBy(byPlace).ToList();
             float share = 1;
-            var sizes = partial ? new int[0] : PackAll(receivers, s, out share);
+            int[] heights = null;
+            var sizes = partial ? new int[0] : PackAll(receivers, s, out heights, out share);
             if (sizes == null) throw new InvalidOperationException("The objects do not fit in the lightmaps allowed, at any detail: raise Most Lightmaps or Lightmap Size, in the window or on the AnyBake Lightmap Group.");
             if (share < 1 && !probesOnly) Debug.Log(string.Format("AnyBake: to fit in the lightmaps allowed, objects get down to {0:0.#} texels per unit instead of {1:0.#}.", s.texelsPerUnit * share, s.texelsPerUnit));
             if (partial)
@@ -2423,7 +2445,8 @@ namespace AnyBake
                 // In the place and at the size they already have.
                 var home = BakedWith(scene);
                 sizes = new int[home.SelectMany(x => x.lightmaps).Max(FileNumber) + 1];
-                foreach (var t in home.SelectMany(x => x.lightmaps)) sizes[FileNumber(t)] = t.width;
+                heights = new int[sizes.Length];
+                foreach (var t in home.SelectMany(x => x.lightmaps)) { sizes[FileNumber(t)] = t.width; heights[FileNumber(t)] = t.height; }
                 foreach (var r in receivers)
                     foreach (var store in home)
                     {
@@ -2431,10 +2454,12 @@ namespace AnyBake
                         if (at < 0) continue;
                         r.atlas = FileNumber(store.lightmaps[r.owner is Terrain ? store.terrainIndices[at] : store.indices[at]]);
                         r.st = r.owner is Terrain ? store.terrainScaleOffsets[at] : store.scaleOffsets[at];
+                        float squash = heights[r.atlas] / (float)sizes[r.atlas]; r.st.y *= squash; r.st.w *= squash;
                         var was = r.scale;
                         r.scale = new Vector2(r.st.x, r.st.y) * sizes[r.atlas];
                         r.w = Mathf.CeilToInt(r.w * r.scale.x / was.x - 0.01f); r.h = Mathf.CeilToInt(r.h * r.scale.y / was.y - 0.01f); // rounding must not reach into a neighbor
                     }
+                SetShapes(receivers);
             }
             int atlasCount = sizes.Length;
             // Meshes without lightmap UVs fall back to their texture UVs, which often tile far past 0..1: each then fills a
@@ -3108,6 +3133,9 @@ namespace AnyBake
                         rawPx[index] = readback.GetPixels();
                         var joints = FindJoints(nrm, A, receivers, index);
                         FixSeams(rawPx[index], joints, A);
+                        int high = heights[index]; // what is saved of the square: nothing lies above
+                        Func<Color[], Color[]> saved = all => { if (high < A) Array.Resize(ref all, A * high); return all; };
+                        rawPx[index] = saved(rawPx[index]);
 
                         if (useMask)
                         {
@@ -3117,10 +3145,10 @@ namespace AnyBake
                             pass("MaskResolve");
                             RenderTexture.active = src;
                             readback.ReadPixels(new Rect(0, 0, A, A), 0, 0);
-                            var mtex = new Texture2D(A, A, TextureFormat.RGBA32, false, true);
+                            var mtex = new Texture2D(A, high, TextureFormat.RGBA32, false, true);
                             var mpx = DilateMask(readback.GetPixels(), A);
                             FixSeams(mpx, joints, A, 4);
-                            mtex.SetPixels(mpx);
+                            mtex.SetPixels(saved(mpx));
                             maskPng[index] = mtex.EncodeToPNG();
                             Object.DestroyImmediate(mtex);
                         }
@@ -3143,7 +3171,7 @@ namespace AnyBake
                             var px = readback.GetPixels();
                             if (s.Format == 4)
                             {
-                                var light = rawPx[index];
+                                var light = rawPx[index]; px = saved(px);
                                 for (int i = 0; i < px.Length; i++) px[i] = new Color(px[i].r * light[i].r, px[i].g * light[i].g, px[i].b * light[i].b, light[i].a);
                                 if (axis == 0) first = px; else axisPx[index * 2 + axis - 1] = px;
                                 if (axis == 2) rawPx[index] = first; // the lightmap itself is the first of the three
@@ -3151,8 +3179,8 @@ namespace AnyBake
                             }
                             for (int i = 0; i < px.Length; i++) px[i] = new Color(px[i].r * 0.5f + 0.5f, px[i].g * 0.5f + 0.5f, px[i].b * 0.5f + 0.5f);
                             FixSeams(px, joints, A);
-                            var atex = new Texture2D(A, A, TextureFormat.RGB24, false, true);
-                            atex.SetPixels(px);
+                            var atex = new Texture2D(A, high, TextureFormat.RGB24, false, true);
+                            atex.SetPixels(saved(px));
                             axisPng[index * 3 + axis] = atex.EncodeToPNG();
                             Object.DestroyImmediate(atex);
                         }
@@ -3171,12 +3199,12 @@ namespace AnyBake
                             cs.SetTexture(encode, "_Nrm", nrm); cs.SetInt("_MonoSH", s.monoSH ? 1 : 0);
                             pass("DirEncode");
                             for (int i = 0; i < 8; i++) pass("Dilate");
-                            var dtex = new Texture2D(A, A, TextureFormat.RGBA32, false, true);
+                            var dtex = new Texture2D(A, high, TextureFormat.RGBA32, false, true);
                             RenderTexture.active = src;
                             readback.ReadPixels(new Rect(0, 0, A, A), 0, 0);
                             var dpx = readback.GetPixels();
                             FixSeams(dpx, joints, A, 4);
-                            dtex.SetPixels(dpx);
+                            dtex.SetPixels(saved(dpx));
                             dirPng[index] = dtex.EncodeToPNG();
                             Object.DestroyImmediate(dtex);
                         }
@@ -3396,7 +3424,7 @@ namespace AnyBake
             if (probesOnly) return null;
             if (partial)
             {
-                SaveSelected(OutputFolder(scene), receivers, sizes, rawPx, dirPng, maskPng, axisPng, axisPx);
+                SaveSelected(OutputFolder(scene), receivers, sizes, heights, rawPx, dirPng, maskPng, axisPng, axisPx);
                 foreach (var store in Stores()) store.Apply();
                 LastSummary = string.Format("{0} selected object(s) in {1:0.0}s, the rest kept ({2}, denoiser: {3})", receivers.Count, clock.Elapsed.TotalSeconds, LastBackend, LastDenoiser);
                 Debug.Log("AnyBake: " + LastSummary);
@@ -3482,13 +3510,13 @@ namespace AnyBake
             if (clipped.Sum() > filled.Sum() * 0.001f)
                 Debug.LogWarning(string.Format("AnyBake: {0:0.0}% of the lightmaps is brighter than {1:0.0}, the most the Lightmap Encoding of {2} keeps: it will look flat and too dark there. Raise Lightmap Encoding in Project Settings > Player > Other Settings, or dim the lights.",
                     100f * clipped.Sum() / filled.Sum(), limit, EditorUserBuildSettings.activeBuildTarget));
-            System.Threading.Tasks.Parallel.For(0, atlasCount, i => exr[i] = ImageConversion.EncodeArrayToEXR(rawPx[i], UnityEngine.Experimental.Rendering.GraphicsFormat.R32G32B32A32_SFloat, (uint)sizes[i], (uint)sizes[i], 0, Texture2D.EXRFlags.CompressZIP));
+            System.Threading.Tasks.Parallel.For(0, atlasCount, i => exr[i] = ImageConversion.EncodeArrayToEXR(rawPx[i], UnityEngine.Experimental.Rendering.GraphicsFormat.R32G32B32A32_SFloat, (uint)sizes[i], (uint)heights[i], 0, Texture2D.EXRFlags.CompressZIP));
             for (int i = 0; i < atlasCount; i++)
             {
                 string path = outDir + "/Lightmap-" + i + ".exr";
                 if (keepRaw)
                 {
-                    raw[i] = new Texture2D(sizes[i], sizes[i], TextureFormat.RGBAFloat, false, true);
+                    raw[i] = new Texture2D(sizes[i], heights[i], TextureFormat.RGBAFloat, false, true);
                     raw[i].SetPixels(rawPx[i]);
                 }
                 rawPx[i] = null;
@@ -3510,7 +3538,7 @@ namespace AnyBake
                 for (int k = 0; k < 2 && s.Format == 4; k++)
                 {
                     path = outDir + "/Lightmap-" + i + RnmFiles[k];
-                    File.WriteAllBytes(path, ImageConversion.EncodeArrayToEXR(axisPx[i * 2 + k], GraphicsFormat.R32G32B32A32_SFloat, (uint)sizes[i], (uint)sizes[i], 0, Texture2D.EXRFlags.CompressZIP));
+                    File.WriteAllBytes(path, ImageConversion.EncodeArrayToEXR(axisPx[i * 2 + k], GraphicsFormat.R32G32B32A32_SFloat, (uint)sizes[i], (uint)heights[i], 0, Texture2D.EXRFlags.CompressZIP));
                     axisPx[i * 2 + k] = null;
                     axisMaps[i * 2 + k] = ImportTexture(path, asLightmap);
                 }
@@ -3520,6 +3548,7 @@ namespace AnyBake
                 dirMaps[i] = ImportTexture(path, imp => { imp.textureType = TextureImporterType.DirectionalLightmap; imp.wrapMode = TextureWrapMode.Clamp; imp.textureCompression = fine; });
             }
 
+            foreach (var r in receivers) { float stretch = sizes[r.atlas] / (float)heights[r.atlas]; r.st.y *= stretch; r.st.w *= stretch; } // from parts of the square to parts of what was saved
             // Prefabs that bring their own lighting get this bake's here.
             foreach (var p in All<AnyBakeStorage>()) if (p.kind == AnyBakeStorage.Kind.Prefab && p.enabled) { p.enabled = false; PrefabUtility.RecordPrefabInstancePropertyModifications(p); }
             // One storage per open scene, since a scene cannot keep references to another's objects. They share the lightmaps.
@@ -3575,7 +3604,8 @@ namespace AnyBake
             RenderReflectionProbes(reflection, outDir);
 
             if (BakesOnLoad) Debug.LogWarning("AnyBake: Unity is set to bake this scene when it opens and will drop these lightmaps. Turn it off in the AnyBake window, or set Lightmapping.bakeOnSceneLoad to Never.");
-            string sizeText = sizes.Take(sizes.Length - 1).Any(x => x < A) ? A + "px or less" : sizes.Length > 0 && sizes[atlasCount - 1] < A ? A + "px (the last one " + sizes[atlasCount - 1] + "px)" : A + "px";
+            int tail = atlasCount - 1;
+            string sizeText = sizes.Take(sizes.Length - 1).Any(x => x < A) ? A + "px or less" : A + "px" + (tail < 0 || heights[tail] == A ? "" : " (the last one " + sizes[tail] + (heights[tail] < sizes[tail] ? " x " + heights[tail] : "") + "px)");
             LastSummary = string.Format("{0} lightmap(s) of {1}, {2} light probes in {3:0.0}s ({4}, denoiser: {5})",
                 atlasCount, sizeText, probeCount + voxels, clock.Elapsed.TotalSeconds, LastBackend, LastDenoiser);
             Debug.Log(string.Format("AnyBake: {0} triangles ({11} alpha cutout), {1} renderers, {2} lightmap(s) of {3}, {10} light probes ({12} inside geometry, filled from neighbours), {4} samples, {5} bounces in {6:0.00}s on {7} ({8}, denoiser: {9})",
@@ -3592,10 +3622,10 @@ namespace AnyBake
                     overlaps.Count, string.Join(", ", overlaps.OrderByDescending(o => o.share).Take(5).Select(o => string.Format("{0} {1:0}%", o.owner.name, 100 * o.share)).ToArray())), LastOverlaps[0]);
             if (atlasCount > 0)
             {
-                double area = sizes.Sum(n => (double)n * n), used = receivers.Sum(r => (double)(r.w + 4) * (r.h + 4));
+                double area = sizes.Select((n, i) => (double)n * heights[i]).Sum(), used = receivers.Sum(r => (double)r.shape.count);
                 Debug.Log(string.Format("AnyBake: the lightmaps take {0:0.0} MB in {1} builds, {2:0}% of their surface is used. Biggest: {3}. Lower Scale In Lightmap on what matters least to save memory.",
                     maps.Concat(dirMaps).Concat(axisMaps).Concat(masks).Sum(t => TextureBytes(t)) / 1048576, EditorUserBuildSettings.activeBuildTarget, 100 * used / area,
-                    string.Join(", ", receivers.OrderByDescending(r => (r.w + 4) * (r.h + 4)).Take(5).Select(r => string.Format("{0} {1:0.0}%", r.owner.name, 100 * (r.w + 4) * (double)(r.h + 4) / area)).ToArray())));
+                    string.Join(", ", receivers.OrderByDescending(r => r.shape.count).Take(5).Select(r => string.Format("{0} {1:0.0}%", r.owner.name, 100 * (double)r.shape.count / area)).ToArray())));
             }
             if (Baked != null) Baked();
             return raw;

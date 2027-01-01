@@ -341,6 +341,52 @@ namespace AnyBake
             RenderSettings.ambientMode = mode; RenderSettings.ambientLight = color;
         }
 
+        // Glowing frames and dark tiles, all of one lightmap: the tiles go in the holes of the frames, and keep their own light there.
+        internal static void Shapes()
+        {
+            Directory.CreateDirectory("Assets/AnyBakeTest");
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var mode = RenderSettings.ambientMode; var color = RenderSettings.ambientLight; RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat; RenderSettings.ambientLight = Color.black;
+            var sun = NewLight("Sun"); sun.type = LightType.Directional; sun.lightmapBakeType = LightmapBakeType.Baked; sun.color = Color.white; sun.intensity = 1; sun.transform.eulerAngles = new Vector3(90, 0, 0);
+            Func<string, float, float, MeshRenderer> make = (name, side, hole) =>
+            {
+                // A square ring facing up, its lightmap UVs laid out as it is. Without a hole: a tile, facing down, in the dark.
+                var corners = new[] { new Vector2(0, 0), new Vector2(1, 0), new Vector2(1, 1), new Vector2(0, 1) };
+                var uv = corners.Concat(corners.Select(c => (c - Vector2.one * 0.5f) * hole + Vector2.one * 0.5f)).ToArray();
+                var tris = new System.Collections.Generic.List<int>();
+                for (int i = 0; i < 4; i++) { int n = (i + 1) % 4; tris.AddRange(new[] { i, i + 4, n, n, i + 4, n + 4 }); }
+                var mesh = new Mesh { vertices = uv.Select(c => new Vector3((c.x - 0.5f) * side, 0, (c.y - 0.5f) * side)).ToArray(), uv = uv, uv2 = uv, triangles = hole > 0 ? tris.ToArray() : new[] { 0, 1, 2, 0, 2, 3 } };
+                mesh.RecalculateNormals();
+                var g = new GameObject(name, typeof(MeshFilter), typeof(MeshRenderer)); g.GetComponent<MeshFilter>().sharedMesh = mesh;
+                var r = g.GetComponent<MeshRenderer>(); r.sharedMaterial = AssetDatabase.GetBuiltinExtraResource<Material>("Default-Diffuse.mat");
+                GameObjectUtility.SetStaticEditorFlags(g, StaticEditorFlags.ContributeGI); return r;
+            };
+            var frames = Enumerable.Range(0, 2).Select(i => { var r = make("Frame", 12, 0.8f); r.transform.position = new Vector3(i * 40, 0, 0); return r; }).ToArray();
+            var tiles = Enumerable.Range(0, 18).Select(i => { var r = make("Tile", 2, 0); r.transform.position = new Vector3(i * 40, 0, 40); return r; }).ToArray();
+            EditorSceneManager.SaveScene(scene, "Assets/AnyBakeTest/Shapes.unity");
+            var s = new BakeSettings { texelsPerUnit = 10, atlasSize = 256, samples = 16, bounces = 1, lightProbes = false };
+            foreach (bool again in new[] { false, true })
+            {
+                // Then one frame alone, in the dark now: the tiles in its hole and the other frame keep their light.
+                if (again) { frames[0].transform.eulerAngles = new Vector3(180, 0, 0); Baker.BakeSelected(s, new[] { frames[0].gameObject }); }
+                else Baker.Bake(s);
+                var maps = LightmapSettings.lightmaps.Select(m => m.lightmapColor).ToArray();
+                Func<MeshRenderer, float, float, float> at = (r, u, v) =>
+                {
+                    var o = r.lightmapScaleOffset; var m = maps[r.lightmapIndex]; var target = RenderTexture.GetTemporary(m.width, m.height, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear);
+                    Graphics.Blit(m, target); RenderTexture.active = target; var read = new Texture2D(m.width, m.height, TextureFormat.RGBAFloat, false, true); read.ReadPixels(new Rect(0, 0, m.width, m.height), 0, 0); RenderTexture.active = null; RenderTexture.ReleaseTemporary(target);
+                    float light = read.GetPixelBilinear(u * o.x + o.z, v * o.y + o.w).r; UnityEngine.Object.DestroyImmediate(read); return light;
+                };
+                var edge = new[] { 0f, 0.05f, 0.5f, 0.95f, 1f };
+                float dark = tiles.Max(r => edge.Max(u => edge.Max(v => at(r, u, v)))), lit = frames.Skip(again ? 1 : 0).Min(r => edge.Min(u => Mathf.Min(at(r, u, 0), at(r, u, 1)))), turned = at(frames[0], 0.5f, 0.05f);
+                // As rectangles, the frames alone take 124 x 124 texels each, the tiles 24 x 24: more than 256 x 128 together.
+                Check(maps.Length == 1 && maps[0].width == 256 && maps[0].height == 128 && dark < lit * 0.05f && lit > 0.2f && (!again || turned < lit * 0.05f),
+                    (again ? "Selected Only leaves the objects in the holes of another alone" : "small objects go in the holes of bigger ones and keep their own light, in a lightmap half as high as wide")
+                    + " (" + maps.Length + " of " + maps[0].width + " x " + maps[0].height + ", dark " + dark + ", lit " + lit + ", turned " + turned + ")");
+            }
+            RenderSettings.ambientMode = mode; RenderSettings.ambientLight = color;
+        }
+
         // Four floors, two of them in groups of one name: these share a lightmap of the size asked, alone, and are lit as the others.
         internal static void Groups()
         {
@@ -497,7 +543,7 @@ namespace AnyBake
             {
                 failed = 0;
                 if (!Baker.Hdrp) { WallFoot(); LampRings(); RoundShapes(); Joints(); OwnShaders(); SecondUnity(); } // HDRP has no flat sky, and other units
-                Skins(); Groups(); TurnedVolume(); MovedProbes();
+                Skins(); Groups(); Shapes(); TurnedVolume(); MovedProbes();
                 var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                 Directory.CreateDirectory("Assets/AnyBakeTest");
 
@@ -1442,7 +1488,7 @@ namespace AnyBake
                     Func<Texture2D[], Texture2D[], float> rough = (m, direct) =>
                     {
                         Color[] p = m[floorR.lightmapIndex].GetPixels(), d = direct[floorR.lightmapIndex].GetPixels();
-                        int W = m[floorR.lightmapIndex].width, x0 = (int)(floorR.lightmapScaleOffset.z * W) + 2, y0 = (int)(floorR.lightmapScaleOffset.w * W) + 2, n = (int)(floorR.lightmapScaleOffset.x * W) - 4;
+                        int W = m[floorR.lightmapIndex].width, x0 = (int)(floorR.lightmapScaleOffset.z * W) + 2, y0 = (int)(floorR.lightmapScaleOffset.w * m[floorR.lightmapIndex].height) + 2, n = (int)(floorR.lightmapScaleOffset.x * W) - 4;
                         float sum = 0;
                         for (int y = y0; y < y0 + n; y++)
                             for (int x = x0; x < x0 + n - 1; x++)
@@ -1452,7 +1498,7 @@ namespace AnyBake
                     Func<Texture2D[], Texture2D[], bool, float> total = (m, direct, far) =>
                     {
                         Color[] p = m[floorR.lightmapIndex].GetPixels(), d = direct[floorR.lightmapIndex].GetPixels();
-                        int W = m[floorR.lightmapIndex].width, x0 = (int)(floorR.lightmapScaleOffset.z * W) + 2, y0 = (int)(floorR.lightmapScaleOffset.w * W) + 2, n = (int)(floorR.lightmapScaleOffset.x * W) - 4;
+                        int W = m[floorR.lightmapIndex].width, x0 = (int)(floorR.lightmapScaleOffset.z * W) + 2, y0 = (int)(floorR.lightmapScaleOffset.w * m[floorR.lightmapIndex].height) + 2, n = (int)(floorR.lightmapScaleOffset.x * W) - 4;
                         float sum = 0;
                         for (int y = y0; y < y0 + n; y++)
                             for (int x = x0; x < x0 + (far ? n / 2 : n); x++) sum += p[y * W + x].r - d[y * W + x].r; // far: only the half away from the cube
@@ -1695,7 +1741,7 @@ namespace AnyBake
                         normals = Enumerable.Repeat(Vector3.up, 4).ToArray(), uv = new[] { new Vector2(0, 0), new Vector2(0, 0.1f), new Vector2(1, 0.1f), new Vector2(1, 0) } };
                     var stripR = strip.GetComponent<MeshRenderer>(); stripR.sharedMaterial = white; GameObjectUtility.SetStaticEditorFlags(strip, StaticEditorFlags.ContributeGI);
                     Baker.Bake(new BakeSettings { texelsPerUnit = 4, atlasSize = 256, samples = 1, bounces = 0 });
-                    var stripSt = stripR.lightmapScaleOffset * LightmapSettings.lightmaps[stripR.lightmapIndex].lightmapColor.width;
+                    var stripMap = LightmapSettings.lightmaps[stripR.lightmapIndex].lightmapColor; var stripSt = Vector4.Scale(stripR.lightmapScaleOffset, new Vector4(stripMap.width, stripMap.height));
                     Check(Mathf.Abs(stripSt.x - 252) < 1 && Mathf.Abs(stripSt.y - 600) < 1, "an object too long for a lightmap gets the detail it loses along its length across it, up to half as much again (" + stripSt.x + ", " + stripSt.y + ")");
                     UnityEngine.Object.DestroyImmediate(strip);
                     AssetDatabase.DeleteAsset("Assets/AnyBakeTest/Second.unity");

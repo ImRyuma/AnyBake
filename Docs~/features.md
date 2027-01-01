@@ -91,7 +91,7 @@ What AnyBake does, how close it comes to Unity's own bake, and [what it does not
 - Lightmap UVs that overlap, a common cause of dark blotches, are found during the bake: the log names the worst objects and the window
   selects them.
 - Texels buried inside geometry are dropped and filled from their neighbors; thin triangles are rasterized conservatively.
-- Memory: the last lightmap shrinks to the smallest size its objects fit in, and the bake log says how much the lightmaps take,
+- Memory: objects are placed by their shape, small ones in the holes of big ones. The last lightmap shrinks to the smallest size its objects fit in, square or half as high (with up to 5% less detail if that halves it), and the bake log says how much the lightmaps take,
   how full they are and which objects use most of them.
 - Long GPU passes are split by measured time, so heavy scenes do not trip the Windows GPU timeout.
 
@@ -171,7 +171,7 @@ Each one is marked with a `shortcut:` comment in the code.
 
 **Lightmaps**
 
-- One atlas rectangle per renderer (the bounding box of its lightmap UVs, packed tightly but never rotated), no per-chart repacking.
+- Each renderer keeps the layout of its lightmap UVs: it is placed as one piece, never rotated, and its charts are not repacked.
 - Directional lightmaps fall back to plain lighting on texels where differently oriented faces touch (small objects).
 - Scenes baked separately can be loaded additively. Baking several open scenes at once gives them shared lightmaps, in
   the active scene's folder, and one AnyBake Storage each. *Lightmaps Per Scene* gives each its own instead.
