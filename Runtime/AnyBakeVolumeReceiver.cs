@@ -35,7 +35,7 @@ namespace AnyBake
             if (rs.Count == 0 || isActiveAndEnabled && !seen) return;
             AnyBakeVolume inside = null;
             if (isActiveAndEnabled) foreach (var v in AnyBakeVolume.active)
-                if (!v.isGlobal && v.bakedTexture0 && v.bounds.Contains(seen.bounds.center)) { inside = v; break; }
+                if (!v.isGlobal && v.bakedTexture0 && v.Contains(seen.bounds.center)) { inside = v; break; }
             if (ReferenceEquals(inside, current) && !(again && inside)) return; // by reference: a destroyed volume must still be left
             // shortcut: what other scripts change in the blocks while inside a volume is lost on leaving, upgrade if that matters.
             if ((object)current == null)

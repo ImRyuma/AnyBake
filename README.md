@@ -26,6 +26,7 @@ tested so far: reports from AMD and Intel cards are welcome.
 
 - **Light**: every kind of light Unity bakes, skies, glowing materials, cookies, colored glass, metals and mirrors, bounced light, soft shadows, ambient occlusion.
 - **Lightmaps**: plain, directional, MonoSH, SH or RNM, in all of Unity's Mixed light modes, denoised and with their seams fixed.
+- **Shaders**: its own lit shaders for the built-in pipeline and URP, where baked lights shine on smooth surfaces. Yours work too.
 - **Probes**: light probes, reflection probes, Adaptive Probe Volumes, [VRC Light Volumes](https://github.com/REDSIM/VRCLightVolumes), and volumes for the shaders that read Bakery's.
 - **Built-in pipeline, URP and HDRP**, and VRChat worlds.
 - **[One button to switch from Bakery](Docs~/guide.md#coming-from-bakery)**: lights, sky, settings and materials.
@@ -35,7 +36,7 @@ tested so far: reports from AMD and Intel cards are welcome.
 
 ## Install
 
-Unity 2021.3 or newer. Tested on Windows with 2021.3, 2022.3 and 6000.0. Pick one:
+Unity 2021.3 or newer. Tested on Windows with 2021.3, 2022.3, 6000.0, 6000.3 and 6000.7, and with the beta of Unity 7 in URP and HDRP (it no longer has the built-in pipeline). Pick one:
 
 - **Package Manager** (needs [Git](https://git-scm.com)): *Window > Package Manager > + > Add package from git URL*, then
 
@@ -54,8 +55,7 @@ Unity 2021.3 or newer. Tested on Windows with 2021.3, 2022.3 and 6000.0. Pick on
 3. Fix what the window points out: most problems come with a button.
 4. Press **Bake**.
 
-**Faster with a ray tracing card** (RTX, RX 6000, Arc, or newer): run the editor on DirectX 12. Put it first in *Project Settings > Player > Other Settings >
-Graphics APIs for Windows*, or start the editor with `-force-d3d12`. Needs Unity 2022.3 or newer.
+**Faster with a ray tracing card** (RTX, RX 6000, Arc, or newer), on DirectX 12 and 11, with nothing to set up. Needs Unity 2022.3 or newer.
 
 ## Documentation
 

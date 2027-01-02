@@ -8,6 +8,7 @@ Shader "Hidden/AnyBake/VolumeProbeMaterial"
         _Volume2 ("Volume 2", 3D) = "black" {}
         _VolumeMin ("Volume Min", Vector) = (0, 0, 0, 0)
         _VolumeInvSize ("Volume Inv Size", Vector) = (1000001, 1000001, 1000001, 0)
+        _VolumeRY ("Volume Turn", Vector) = (0, 1, 0, 0)
     }
     SubShader
     {

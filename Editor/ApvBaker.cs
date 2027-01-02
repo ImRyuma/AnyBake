@@ -141,7 +141,7 @@ namespace AnyBake
             var baker = new ApvBaker(s);
             var previous = AdaptiveProbeVolumes.GetLightingBakerOverride();
             AdaptiveProbeVolumes.SetLightingBakerOverride(baker);
-            try { Baker.CheapUnityBake(); }
+            try { Baker.CheapUnityBake(true); }
             finally { AdaptiveProbeVolumes.SetLightingBakerOverride(previous); }
             if (baker.error != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(baker.error).Throw();
             return baker.done;

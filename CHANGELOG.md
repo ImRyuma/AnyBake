@@ -1,5 +1,45 @@
 # Changelog
 
+## Unreleased
+
+- **AnyBake's own shaders**, *AnyBake/Standard* (built-in pipeline, VRChat worlds) and *AnyBake/URP Lit*: Unity's lit shaders, with highlights from
+  baked light, every lightmap format (the bake sets it on the materials), AnyBake Volumes, and options to smooth coarse lightmaps, to dim
+  reflections in the dark and to keep far highlights from flickering. *Use AnyBake's Shaders* (Advanced) switches a scene's materials at once.
+- **Fixed: bands and blocks around lamps on MonoSH and Dominant Direction lightmaps.** Their direction maps were compressed too much. They take the same
+  video memory as before on PC, about twice as much on Android; set *Compression* to *Low Quality* there to go back.
+- **No line between objects that continue each other**, such as pieces of a wall or a floor, when they share an edge and a lightmap. *Fix Seams* did this within one object
+  only. It now also covers direction maps, SH and shadowmasks.
+- Light on round objects of few sides fades smoothly, instead of ending in steps where their flat sides turn away.
+- **Most Lightmaps** (Advanced): a limit on the number of lightmaps; the detail is lowered until everything fits.
+- **Lightmaps Per Scene** (Advanced, with several scenes open): each scene gets lightmaps of its own, so that loading one does not load the others'.
+- **Lightmap groups**: an *AnyBake Lightmap Group* on an object gives it and its children lightmaps of their own, with their own size and number. Switching from Bakery keeps its groups.
+- **Skinned meshes** marked *Contribute GI* are baked, in the pose they have. They were left out.
+- **Light probes moved, added or removed** no longer cost a bake by Unity (10 to 35 s on a big scene): AnyBake places them itself, in less than a second. Only a scene's first
+  bake still runs Unity's, now without the scene's objects, which it does not need for that: 0.4 to 0.9 s instead of 2.2 to 3.5 s with 4000 cubes and spheres.
+- **Fixed**: after a scene's first bake, reflection probes in prefabs kept an override of their *enabled* box, so that a later change of the prefab did not reach them.
+- **Fixed**: scenes whose light probes are not on a grid ran Unity's bake again at every bake.
+- **AnyBake Volumes can turn** around the vertical axis (*Rotate Around Y*). Switching from Bakery keeps the turn of its volumes.
+- **IES files**: right-click one, *Create > AnyBake > Light Cookie From IES File*, and set the cookie on a point light. Switching from Bakery does it for its IES lights.
+- **Show Texels In Scene View**: before a bake, the lightmap texels each object would get, and about how many lightmaps to expect.
+- Scenes switched from Bakery keep the color of its *Light Filters*.
+- **Fixed**: the progress bar went back, and the time left jumped up, when a lightmap's noisy parts got their extra samples.
+- **Fixed**: scenes switched from Bakery came out too bright near glowing objects with *Cast Shadows* off, such as neon strips. Bakery bakes no light from them, and AnyBake now does the same there.
+  *Shadowless Glow* (Advanced) gives it back, as much as you like, for more light and color.
+- **Reflection probes take half the time in a scene's first bake**: the pass that lets them see each other's metals is rendered small.
+- **Unity 6.3, 6.7 and the beta of Unity 7** are tested. Fixed there: HDRP lights baked 3.14 times too bright from 6.5 on; in Unity 7, *AnyBake/URP Lit* too dark, and Open Image
+  Denoise not found. Cookies are always baked from 6.3 on, as in Unity's own bakes, which dropped the setting.
+- **Less memory for the same detail**: objects are placed by the shape of their lightmap UVs, not by the rectangle around them, so small ones fill the holes of big ones. The
+  last lightmap can also be half as high as wide. Up to 5% less detail on it is accepted when that halves it. In three VRChat worlds this saved from nothing to half of the memory, depending on the detail asked.
+- **Noisy parts of a lightmap bake faster**: only the blocks still noisy are traced, side by side. They get at most 4096 samples.
+- **Go Back to Bakery**: puts back everything *Switch from Bakery* changed, with Bakery's own lightmaps and light probes, and keeps AnyBake's bake in a copy of the scene.
+- **Fixed** in *Switch from Bakery*: a scene baked plain became MonoSH, twice the memory, when one material was set to SH; volumes of a fixed resolution got another one; volumes with
+  baking off were baked; materials bound to a Bakery volume kept its old light; *Clear* lost the scene's settings. It also names more of what has no equivalent.
+- **Emission Intensity** (Advanced): how much light glowing materials give. Switching from Bakery takes over its *Emissive Boost*.
+- **Hardware ray tracing in projects on DirectX 11**, such as VRChat worlds, with nothing to set up. Bakes of a minute or more start a second Unity, without a window and on DirectX 12, that only traces the rays. The project and the editor stay on DirectX 11. Needs Unity 2022.3 or newer.
+- Bakes of a few lightmaps no longer spend most of their time on the noisy parts, above all with many samples.
+- **Bake says when it will take long** (10 minutes or more, very roughly), with the settings that make it so, and offers lighter ones: those taken over from Bakery can be
+  heavy. From a project's second bake on, the time comes from the speed of the last one, on that card and in that scene. *Simple* now shows the numbers behind *Quality* and *Lightmap Detail*, and the progress bar those of the bake.
+
 ## 0.7.0-beta.1 - 2026-12-29
 
 - **Time saved**: one piece of colored glass no longer doubles the rays of the whole scene, a path of light that ends makes room for the next at

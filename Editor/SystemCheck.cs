@@ -20,7 +20,7 @@ namespace AnyBake
         const string Version = "4"; // bump when the checks change, so everyone runs them again
         const string KeyDone = "AnyBake.Check.Done", KeyItems = "AnyBake.Check.Items", KeyRt = "AnyBake.Check.HardwareRT", KeyRunning = "AnyBake.Check.Running", KeySoftware = "AnyBake.Check.Software";
         const string ComputePath = "Packages/com.imryuma.anybake/Editor/AnyBake.compute";
-        const string RtPath = "Packages/com.imryuma.anybake/Editor/AnyBakeRT.raytrace";
+        internal const string RtPath = "Packages/com.imryuma.anybake/Editor/AnyBakeRT.raytrace";
 
         static List<Item> items;
 
@@ -84,6 +84,9 @@ namespace AnyBake
             string fp = Fingerprint, crashed = EditorPrefs.GetString(KeyRunning);
             if (!crashed.StartsWith(fp + "#")) crashed = ""; else crashed = crashed.Substring(fp.Length + 1);
             if (retry) crashed = "";
+#if UNITY_2022_1_OR_NEWER
+            if (retry) RtWorker.Forget();
+#endif
 
             add(Level.Info, SystemInfo.graphicsDeviceName + ", " + SystemInfo.graphicsDeviceVersion);
             var api = SystemInfo.graphicsDeviceType;
@@ -121,7 +124,8 @@ namespace AnyBake
 #if UNITY_2022_1_OR_NEWER
                 if (!SystemInfo.supportsRayTracing)
                     add(Level.Info, api == GraphicsDeviceType.Direct3D12 ? "No hardware ray tracing on this GPU: software ray tracing is used."
-                        : "Hardware ray tracing needs the editor on DirectX 12 (Project Settings > Player > Graphics APIs) and a ray tracing GPU. Software ray tracing is used.");
+                        : api == GraphicsDeviceType.Direct3D11 ? "On a ray tracing GPU, bakes of a minute or more use hardware ray tracing through a second Unity on DirectX 12, without a window. Others use software ray tracing."
+                        : "Hardware ray tracing needs the editor on DirectX 12 or 11 and a ray tracing GPU. Software ray tracing is used.");
                 else
                 {
                     error = crashed == "hardware" ? "the editor crashed during this test last time" : Test(true);
@@ -163,7 +167,7 @@ namespace AnyBake
 
         // Bakes three texels under a white sky and a directional light straight above: one below a small roof (must stay dark), one in the
         // open and one below a roof cut away by its alpha (must get exactly 1). Null when right, else what went wrong.
-        static string Test(bool hardware, bool again = false) // again: the editor closed during it once, by a crash or by its user
+        internal static string Test(bool hardware, bool again = false) // again: the editor closed during it once, by a crash or by its user
         {
             EditorUtility.DisplayProgressBar("AnyBake", "Testing the graphics card. The first time its driver compiles the shaders, which can take a few minutes.", 0.5f);
             EditorPrefs.SetString(KeyRunning, Fingerprint + "#" + (hardware ? "hardware" : again ? "software again" : "software")); // a crash leaves this behind
@@ -242,7 +246,7 @@ namespace AnyBake
                 setBuf("_Tris", triBuf); setBuf("_TriUVs", uvBuf); setBuf("_Mats", matBuf); setBuf("_Lights", lightBuf); setBuf("_Emit", buffer(1, 8)); setInt("_EmitCount", 0);
                 var idBuf = buffer(2, 4); idBuf.SetData(new uint[] { 1, 0 }); // one light, tested everywhere
                 setBuf("_Cookies", buffer(1, 48)); setTex("_CookieTex", tex);
-                setBuf("_SkyCdf", buffer(1, 4)); setInt("_SkyRes", 0); setBuf("_LightIds", idBuf); setBuf("_LightCells", buffer(1, 16)); setVec("_LightGrid", Vector4.zero); setBuf("_Quota", buffer(1, 4)); setInt("_QuotaWidth", 0);
+                setBuf("_SkyCdf", buffer(1, 4)); setInt("_SkyRes", 0); setBuf("_LightIds", idBuf); setBuf("_LightCells", buffer(1, 16)); setVec("_LightGrid", Vector4.zero); setBuf("_Quota", buffer(1, 4)); setBuf("_Blocks", buffer(1, 4)); setInt("_QuotaWidth", 0);
                 var axes = Baker.NewRT(4, 3); dispose.Add(() => { axes.Release(); Object.DestroyImmediate(axes); });
                 setTex("_Axes", axes); setTex("_Tan", pos); // only read and written for SH and RNM
                 setTex("_Tex", tex); setTex("_SkyCube", cube); setTex("_Pos", pos); setTex("_Nrm", nrm);

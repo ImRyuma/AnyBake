@@ -25,7 +25,7 @@ What AnyBake does, how close it comes to Unity's own bake, and [what it does not
 - Soft shadows from each light's Baked Shadow Radius / Baked Shadow Angle, with the width and profile of Unity's own bake (within
   0.02 of the light's brightness across the edge, built-in 2022.3 and Unity 6; URP 14 for the sun).
 - Light cookies, on every kind of light the render pipeline passes them for, with its size and offset: mostly within 0.5%
-  of Unity's bake, area lights within 5%. They follow the project's baked cookies editor setting.
+  of Unity's bake, area lights within 5%. They follow the project's baked cookies editor setting. [IES files](guide.md#ies-files) become cookies.
 - Point and spot falloff and spot cone shape follow Unity (legacy curves in the built-in pipeline, inverse square and the
   light's inner angle otherwise); lights set to "No Shadows" cast none. Rectangle and disc lights, as in Unity's bake, have
   no falloff to their range and stop where their centre is farther than range + half their size (half diagonal; half the
@@ -58,6 +58,8 @@ What AnyBake does, how close it comes to Unity's own bake, and [what it does not
 - Renderers with more materials than submeshes: the bounce color of the last material, the opacity of the first and the glow of the last
   that glows, as in Unity's bake.
 - Cast Shadows and Receive Shadows of renderers, and Cast Shadows of terrains, count as in Unity's bake.
+- Skinned meshes marked *Contribute GI* (statues, furniture, cloth) block and bounce light and get a lightmap, in the pose they have when
+  the bake starts. Those with an *Animator* or *Animation* that has something to play are left out, as anything that moves.
 - LOD groups: as in Unity, only LOD 0 blocks and bounces light; the other levels get lightmaps, which their own LOD 0
   does not darken.
 - Meshes without lightmap UVs (UV2) fall back to their texture UVs, as in Unity. The window lists them and its
@@ -72,6 +74,7 @@ What AnyBake does, how close it comes to Unity's own bake, and [what it does not
   Direction** is Unity's format, for any shader. **MonoSH** (L1 spherical harmonics, monochrome direction) is Bakery's format, for
   shaders that read it: turn it on in the material (Bakery Standard: *Enable MonoSH*, Mochie Standard: *Bakery Mode* MONOSH, VRChat
   Standard Lite: *Lightmap Type* MonoSH). Shaders without it still show these lightmaps, through Unity's own decoding.
+- [AnyBake's own shaders](guide.md#anybakes-shaders) read every format, and the bake sets it on their materials.
 - **SH** and **RNM**, Bakery's other two formats, with 3 and 2 more textures per lightmap. SH is MonoSH with a direction for each color: the best one where lights of
   different colors meet. RNM is older, for shaders that read nothing else. The maps are within 0.015 of Bakery's for lamps and the sun, SH also for
   skies (RNM: 0.07). Turn SH or RNM on in every material: others look wrong with these lightmaps, and the bake says how many there are. The
@@ -82,11 +85,13 @@ What AnyBake does, how close it comes to Unity's own bake, and [what it does not
 - Seam fixing: along every UV seam, the lightmap read through one chart must match the read through the other, the
   way the GPU filters it. Solved by least squares over all the texels those reads touch, so texels move only as much
   as the seams need; the self-test seam goes from 0.375 to 0.013. Skipped where the texels are not on the seam's own
-  surface, as on objects with less than a texel per chart.
+  surface, as on objects with less than a texel per chart. Direction maps, SH maps and shadowmasks get the same; RNM maps do not (their directions turn
+  with each chart). Between two objects: only where they share a whole edge, end to end, in the same lightmap.
+- Round objects of few sides are lit as the round shape their smooth normals stand for (Hanika 2021, as Cycles does), by lamps and the sun.
 - Lightmap UVs that overlap, a common cause of dark blotches, are found during the bake: the log names the worst objects and the window
   selects them.
 - Texels buried inside geometry are dropped and filled from their neighbors; thin triangles are rasterized conservatively.
-- Memory: the last lightmap shrinks to the smallest size its objects fit in, and the bake log says how much the lightmaps take,
+- Memory: objects are placed by their shape, small ones in the holes of big ones. The last lightmap shrinks to the smallest size its objects fit in, square or half as high (with up to 5% less detail if that halves it), and the bake log says how much the lightmaps take,
   how full they are and which objects use most of them.
 - Long GPU passes are split by measured time, so heavy scenes do not trip the Windows GPU timeout.
 
@@ -135,14 +140,14 @@ Each one is marked with a `shortcut:` comment in the code.
 - Unity 2021.3: no Direct3D 12 (use Direct3D 11), so software ray tracing only. On Direct3D 12 the editor sometimes closed during a bake (4 of 19
   runs of the self-test, 178 bakes each): the Direct3D debug layer shows Unity updating one of its textures with an illegal call
   (`UpdateTileMappings`), which AnyBake never makes. AnyBake refuses to bake there and says what to change. Not seen in 2022.3 or Unity 6.
-- Hardware ray tracing is DX12 only (no Vulkan RT / Metal yet) and needs Unity 2022.3 or newer.
+- Hardware ray tracing runs on DX12, or beside an editor on DX11 (no Vulkan RT / Metal yet), and needs Unity 2022.3 or newer.
 - Assumes a Linear color space project.
 - Open Image Denoise was only tried on Windows editors (2021.3, 2022.3 and 6000.0).
 
 **Lights and skies**
 
 - Built-in pipeline spot lights: the outer 10% of the cone can come out 5-15% darker than Unity's bake.
-- Baked highlights need a shader that reads it (see the [Guide](guide.md#highlights-from-baked-light)). Light cookies: as Unity's bake, their alpha, or their color without an alpha
+- Baked highlights need a shader that reads it: [AnyBake's](guide.md#anybakes-shaders), or [yours](guide.md#highlights-from-baked-light). Light cookies: as Unity's bake, their alpha, or their color without an alpha
   channel; the sun's is not baked in HDRP 17.
 - HDRP: without a Static Lighting Sky the sky is black, as in Unity's bake. The Static Lighting Sky is read as HDRP last
   rendered it, so (as for Unity's own bake) render one frame in the Scene view after changing it. Tube lights are not
@@ -166,16 +171,17 @@ Each one is marked with a `shortcut:` comment in the code.
 
 **Lightmaps**
 
-- One atlas rectangle per renderer (the bounding box of its lightmap UVs, packed tightly but never rotated), no per-chart repacking.
+- Each renderer keeps the layout of its lightmap UVs: it is placed as one piece, never rotated, and its charts are not repacked.
 - Directional lightmaps fall back to plain lighting on texels where differently oriented faces touch (small objects).
 - Scenes baked separately can be loaded additively. Baking several open scenes at once gives them shared lightmaps, in
-  the active scene's folder, and one AnyBake Storage each.
+  the active scene's folder, and one AnyBake Storage each. *Lightmaps Per Scene* gives each its own instead.
+- Seams are not smoothed between objects of different lightmaps, so nor between two lightmap groups.
 
 **Probes and volumes**
 
 - Light probes: Unity has no API to create a scene's probe set, so the first bake of a scene without one runs Unity's own
-  bake once at its cheapest settings to place the probes (10 - 35 s on the level below), and again whenever probes were
-  moved, added or removed since. Probes inside geometry (more than a quarter of their rays hit back
+  bake once at its cheapest settings to place the probes (10 - 35 s on the level below). Probes moved, added or removed since are
+  placed by AnyBake, except with several scenes open or with all probes in one plane, when Unity's bake runs again. Probes inside geometry (more than a quarter of their rays hit back
   faces) take the average of their 4 nearest open probes, instead of baking black.
 - Light probes: Unity 2021.3's and 2022.3's bakes put about 6% less light in legacy probes than the light that reaches them
   (every light type, every band; its lightmaps match the exact light). Unity 6's does not, and AnyBake's probes match

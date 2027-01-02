@@ -28,7 +28,11 @@ A yellow icon is only a warning: you can bake.
 
 ### It says "software ray tracing" but my card has ray tracing
 
-The result is the same, only slower. For the faster way, Unity 2022.3 or newer has to run on DirectX 12:
+The result is the same, only slower. On DirectX 11, nothing has to be changed: with Unity 2022.3 or newer, a bake of a minute or more starts a second Unity by itself, on DirectX 12 and
+without a window, that only traces the rays. Shorter bakes stay in software, since it takes 5 to 20 seconds to start. If it could not start, the Console says why, and **Re-run** tries it again.
+It uses video memory of its own: when a bake runs out of it, the next one goes back to software.
+
+To have hardware ray tracing for every bake, run the editor itself on DirectX 12:
 
 - In *Project Settings > Player > Other Settings*, untick *Auto Graphics API for Windows*, add Direct3D12, drag it to the top, and restart the editor.
 - Or leave the project as it is, which is best for a VRChat world, and start the editor with `-force-d3d12`. In Unity Hub: the menu of the project, *Add command line arguments*.
@@ -43,10 +47,13 @@ The result is the same, only slower. For the faster way, Unity 2022.3 or newer h
 
 ### It takes very long
 
+- Before a long bake AnyBake says very roughly how long (from its last bake in the project, once there is one of 10 s or more), and offers *Bake Lighter*. *Switch from Bakery* keeps Bakery's settings, often heavier than AnyBake's *Standard* and *High*: the numbers are
+  under those two in *Simple*, and in the title of the progress bar.
 - Find the right light with *Quality: Preview* and a lower *Lightmap Detail*. Raise them for the last bake only.
 - What costs most is the number of lightmaps, written under *Last bake* in the window. The Console names the biggest objects in them: lower *Scale In Lightmap* in the Mesh Renderer of those that
   matter least.
 - Models without lightmap UVs can fill whole lightmaps on their own: press **Generate Lightmap UVs** in the window.
+- Many reflection probes: Unity takes about 3 s to import one of 1024 px, 13 s one of 2048. 256 or 512 is enough for most (*Resolution*, in the Reflection Probe).
 - With a ray tracing card, check that the window says *hardware ray tracing* under its title ([how](#it-says-software-ray-tracing-but-my-card-has-ray-tracing)).
 
 ### Not enough video memory
@@ -132,7 +139,7 @@ If metals look black inside a reflection, raise *Reflection Bounces* to 2, in *W
 
 ### Normal maps look flat
 
-Set *Directional* (Advanced mode) to *Dominant Direction*, or to *MonoSH* if your shader reads it, and bake.
+Set *Directional* (Advanced mode) to *Dominant Direction*, or to *MonoSH* if your shader reads it ([AnyBake's](guide.md#anybakes-shaders) do), and bake.
 
 ### Materials look wrong since I chose SH or RNM
 

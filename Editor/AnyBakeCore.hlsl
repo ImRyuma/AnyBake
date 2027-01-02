@@ -54,6 +54,8 @@ int _OriginX, _OriginY; // first texel of the tile this pass covers
 StructuredBuffer<uint> _Quota; // samples each block of QUOTA_BLOCK x QUOTA_BLOCK texels should reach, row by row
 int _QuotaWidth;               // blocks in a row, 0: every texel gets every sample
 #define QUOTA_BLOCK 16
+StructuredBuffer<uint> _Blocks; // the blocks that still need samples, which a pass takes side by side: in their own places, most of the card would wait
+int _BlockCount, _BlockRow;     // how many, and how many of them in a row
 int _Probe; // above 0: texels are light probe samples, see BakeTexel; the number of directions a probe looks in
 float4 _SkyTop, _SkyMid, _SkyBot; // gradient sky; _SkyTop.a = the skybox's Intensity Multiplier
 int _UseSkyCube;
@@ -800,6 +802,16 @@ float3 OffRim(uint2 id, float4 P, float3 N)
 void BakeTexel(uint2 id)
 {
     id += uint2(_OriginX, _OriginY);
+    if (_QuotaWidth > 0)
+    {
+        uint2 slot = id / QUOTA_BLOCK;
+        if ((int)slot.x >= _BlockRow || (int)(slot.x + slot.y * _BlockRow) >= _BlockCount) return;
+        uint block = _Blocks[slot.x + slot.y * _BlockRow];
+        id = uint2(block % _QuotaWidth, block / _QuotaWidth) * QUOTA_BLOCK + id % QUOTA_BLOCK;
+        uint wide, high;
+        _Pos.GetDimensions(wide, high);
+        if (id.x >= wide || id.y >= high) return;
+    }
     float4 P = _Pos[id];
     float4 Nw = _Nrm[id];
     float3 N = Nw.xyz;
@@ -849,6 +861,17 @@ void BakeTexel(uint2 id)
         gMask = 0;
         if (any(Direct(p0, N, true, false, -1, rng, unusedDir) > 0) || any(gMask > 0)) back = -1e6; // a lamp reaches it: not inside anything
     }
+    uint own = _Probe ? 0 : (uint)Nw.w >> 1; // LOD group of this texel
+    // Direct light is taken on the round shape that smooth normals stand for (see UVRaster), if nothing stands in between.
+    float3 up = 0;
+    [branch] if (!_Probe)
+    {
+        float high = frac(Nw.w) / (1 - frac(Nw.w)), free = high;
+        float2 unusedAt;
+        gGroup = own;
+        [branch] if (high > eps && Hit(p0, N, free, true, unusedAt) < 0) up = N * high;
+        gGroup = 0;
+    }
     uint near = _Probe ? 0 : LightList(p0);
     bool many = near > 0 && _LightIds[near] > LAMP_RAYS;
     gReach = 0; gSoft = 0;
@@ -856,7 +879,6 @@ void BakeTexel(uint2 id)
     bool glowOnly = _Bounces < 0 && !_Probe;
     int bounces = glowOnly ? 1 : max(_Bounces, 0);
     uint seed = MixBits(id.x + id.y * 8192u + 1);
-    uint own = _Probe ? 0 : (uint)Nw.w >> 1; // LOD group of this texel
     if (done >= 16) gFaint = 0.1 * Lum(acc.rgb) / (done * max(_GI.x, 1e-6));
     float3 eL;
     int s;
@@ -898,7 +920,7 @@ void BakeTexel(uint2 id)
             }
             gMask = 0;
             gSpot = uint2((done + s) / 4, seed | 1);
-            dsum += Direct(pj, N, true, ((uint)Nw.w & 1) != 0, -1, rng, lamps) * every;
+            dsum += Direct(pj + up, N, true, ((uint)Nw.w & 1) != 0, -1, rng, lamps) * every;
             gPick = 0; gSpot = 0;
             msum += gMask * every;
             from.mean += lamps.mean * every; from.x += lamps.x * every; from.y += lamps.y * every; from.z += lamps.z * every; from.all += lamps.all * every;

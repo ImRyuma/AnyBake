@@ -86,12 +86,476 @@ namespace AnyBake
             }
         }
 
+        // AnyBake's own shaders, seen by a camera: a floor in a slanted sun, under every lightmap format, then with a normal map that leans each way.
+        // Also what else is drawn or read from a file: IES files, Bakery's Light Filter, the texel view's plan.
+        internal static void OwnShaders()
+        {
+            Directory.CreateDirectory("Assets/AnyBakeTest");
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            bool urp = UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline;
+            var mode = RenderSettings.ambientMode; var color = RenderSettings.ambientLight; var reflections = RenderSettings.defaultReflectionMode;
+            RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat; RenderSettings.ambientLight = Color.black;
+            RenderSettings.defaultReflectionMode = UnityEngine.Rendering.DefaultReflectionMode.Custom; // no reflection but the baked highlight
+            var floor = GameObject.CreatePrimitive(PrimitiveType.Quad); floor.transform.eulerAngles = new Vector3(90, 0, 0); floor.transform.localScale = new Vector3(4, 4, 1);
+            GameObjectUtility.SetStaticEditorFlags(floor, StaticEditorFlags.ContributeGI);
+            Func<string, Material> make = name => { var m = new Material(Shader.Find(name)); m.SetColor(urp ? "_BaseColor" : "_Color", Color.white); m.SetFloat(urp ? "_Smoothness" : "_Glossiness", 0); return m; };
+            var own = make(urp ? "AnyBake/URP Lit" : "AnyBake/Standard"); LitShaderGUI.SetKeywords(own);
+            var plain = make(urp ? "Universal Render Pipeline/Lit" : "Standard");
+            var r = floor.GetComponent<MeshRenderer>(); r.sharedMaterial = own;
+            // The quad's texture runs along +x and +z on the floor. The sun comes from both, at 55 degrees.
+            var sun = NewLight("Sun"); sun.type = LightType.Directional; sun.lightmapBakeType = LightmapBakeType.Baked; sun.shadows = LightShadows.Hard; sun.color = Color.white;
+            sun.intensity = 1; sun.transform.rotation = Quaternion.LookRotation(-new Vector3(1, 1, 1));
+            var cam = new GameObject("Camera").AddComponent<Camera>(); cam.clearFlags = CameraClearFlags.SolidColor; cam.backgroundColor = Color.black; cam.allowMSAA = false; cam.allowHDR = true;
+            cam.transform.position = new Vector3(0, 5, 0); cam.transform.eulerAngles = new Vector3(90, 0, 0); cam.fieldOfView = 10;
+            var rt = new RenderTexture(16, 16, 24, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear); var px = new Texture2D(16, 16, TextureFormat.RGBAFloat, false, true);
+            Func<Color> see = () => { cam.targetTexture = rt; cam.Render(); cam.Render(); RenderTexture.active = rt; px.ReadPixels(new Rect(0, 0, 16, 16), 0, 0); px.Apply(); RenderTexture.active = null; return px.GetPixel(8, 8); };
+            Func<float, float, Texture2D> leaning = (x, y) => { var n = new Vector3(x, y, 1).normalized; var t = new Texture2D(2, 2, TextureFormat.RGBA32, false, true); t.SetPixels(Enumerable.Repeat(new Color(n.x / 2 + 0.5f, n.y / 2 + 0.5f, n.z / 2 + 0.5f, 1), 4).ToArray()); t.Apply(); return t; };
+            var maps = new[] { leaning(0.5f, 0), leaning(-0.5f, 0), leaning(0, 0.5f), leaning(0, -0.5f) };
+            EditorSceneManager.SaveScene(scene, "Assets/AnyBakeTest/Shaders.unity");
+            var s = new BakeSettings { texelsPerUnit = 4, atlasSize = 256, samples = 16, bounces = 0, denoise = false, lightProbes = false };
+            float unityFloor = 0; float[] unityLean = null; bool async = ShaderUtil.allowAsyncCompilation; ShaderUtil.allowAsyncCompilation = false;
+            // What Unity's shader does to the plain lightmap under each normal map (screen space occlusion may see it) is not the format's doing.
+            own.SetFloat("_BakedSpecular", 0);
+            foreach (int format in new[] { 0, 1, 2, 3, 4 })
+            {
+                s.Format = format;
+                r.sharedMaterial = own; own.SetTexture("_BumpMap", null); LitShaderGUI.SetKeywords(own);
+                Baker.Bake(s);
+                if (format == 1 || format == 2) { var kept = LightmapSettings.lightmaps[0].lightmapDir.format; Check(kept == TextureFormat.BC7, "direction maps are stored without bands (" + kept + ")"); }
+                float told = own.GetFloat("_BakeryMode"), flat = see().g;
+                if (format == 0)
+                {
+                    r.sharedMaterial = plain; unityFloor = see().g; plain.EnableKeyword("_NORMALMAP");
+                    unityLean = maps.Select(m => { plain.SetTexture("_BumpMap", m); return see().g / unityFloor; }).ToArray();
+                    plain.SetTexture("_BumpMap", null); plain.DisableKeyword("_NORMALMAP"); r.sharedMaterial = own;
+                }
+                own.SetFloat("_BicubicLightmap", 1); LitShaderGUI.SetKeywords(own); float smooth = see().g; own.SetFloat("_BicubicLightmap", 0);
+                var lean = maps.Select((m, i) => { own.SetTexture("_BumpMap", m); LitShaderGUI.SetKeywords(own); return see().g / unityLean[i]; }).ToArray();
+                bool follows = format == 0 ? lean.All(v => Mathf.Abs(v - flat) < 0.02f) : lean[0] > flat * 1.03f && lean[2] > flat * 1.03f && lean[1] < flat * 0.93f && lean[3] < flat * 0.93f;
+                Check(told == (format == 3 ? 1 : format == 4 ? 2 : format == 2 ? 3 : 0) && unityFloor > 0.05f && Mathf.Abs(flat / unityFloor - 1) < (format == 2 || format == 3 ? 0.16f : 0.03f) && Mathf.Abs(smooth / flat - 1) < 0.02f && follows,
+                    "AnyBake's shader reads format " + format + " (Unity's " + unityFloor + ", own " + flat + ", smooth " + smooth + ", leaning " + string.Join(" ", lean) + ")");
+            }
+            // Set to a format the floor was not baked in, as when two scenes share a material: Unity's own decoding, not a flat floor.
+            s.Format = 1; Baker.Bake(s); own.SetTexture("_BumpMap", maps[0]); LitShaderGUI.SetKeywords(own); float right = see().g;
+            own.SetFloat("_BakeryMode", 1); LitShaderGUI.SetKeywords(own); float wrong = see().g;
+            Check(Mathf.Abs(wrong / right - 1) < 0.01f, "AnyBake's shader set to SH still reads a directional lightmap (" + right + ", " + wrong + ")");
+            // A material keeps what was turned off when it takes AnyBake's shader.
+            var moved = new Material(plain) { globalIlluminationFlags = MaterialGlobalIlluminationFlags.BakedEmissive }; moved.SetColor("_EmissionColor", Color.red); moved.SetFloat("_SpecularHighlights", 0); moved.EnableKeyword("_SPECULARHIGHLIGHTS_OFF");
+            new LitShaderGUI().AssignNewShaderToMaterial(moved, plain.shader, own.shader);
+            Check(moved.shader == own.shader && !moved.IsKeywordEnabled("_EMISSION") && moved.IsKeywordEnabled("_SPECULARHIGHLIGHTS_OFF"), "a material that takes AnyBake's shader keeps its glow and highlights off");
+            // All of a scene's at once: only files of the project, and back with one undo.
+            var file = new Material(plain); AssetDatabase.CreateAsset(file, "Assets/AnyBakeTest/Taken.mat"); r.sharedMaterials = new[] { file, plain };
+            var could = LitShaderGUI.CouldTake(); LitShaderGUI.Take(could); bool took = file.shader == own.shader && plain.shader != own.shader; Undo.PerformUndo();
+            Check(could.Length == 1 && took && file.shader == plain.shader, "a scene's materials take AnyBake's shader at once, and give it back");
+            r.sharedMaterials = new[] { own }; AssetDatabase.DeleteAsset("Assets/AnyBakeTest/Taken.mat");
+            // Baked highlight: a glossy black floor, seen from where the sun mirrors and from elsewhere.
+            own.SetTexture("_BumpMap", null); own.SetColor(urp ? "_BaseColor" : "_Color", Color.black); own.SetFloat(urp ? "_Smoothness" : "_Glossiness", 0.8f);
+            foreach (int format in new[] { 2, 3 })
+            {
+                s.Format = format; Baker.Bake(s);
+                Func<Vector3, float> from = d => { cam.transform.position = d.normalized * 5; cam.transform.LookAt(Vector3.zero); return see().g; };
+                own.SetFloat("_BakedSpecular", 1); LitShaderGUI.SetKeywords(own);
+                float mirror = from(new Vector3(-1, 1, -1)), beside = from(new Vector3(1, 1, 1));
+                own.SetFloat("_BakedSpecular", 0); LitShaderGUI.SetKeywords(own); float off = from(new Vector3(-1, 1, -1)); own.SetFloat("_BakedSpecular", 1);
+                Check(mirror > 0.05f && mirror > beside * 3 && off < mirror * 0.2f, "baked highlights show where the light mirrors, format " + format + " (" + mirror + ", beside " + beside + ", off " + off + ")");
+            }
+            ShaderUtil.allowAsyncCompilation = async;
+            UnityEngine.Object.DestroyImmediate(sun.gameObject);
+            Func<Texture2D[], float, float, Color> at = (m, x, z) => { var o = r.lightmapScaleOffset; return m[r.lightmapIndex].GetPixelBilinear((x / 4 + 0.5f) * o.x + o.z, (z / 4 + 0.5f) * o.y + o.w); };
+            s.Format = 0; s.samples = 64;
+
+            // The texel view counts what the bake makes.
+            int count; float share; var plan = Baker.Plan(s, out count, out share); Baker.Bake(s);
+            Check(count == LightmapSettings.lightmaps.Length && plan.Count == 1 && Mathf.Abs(plan[0].detail - 4) < 0.01f && Mathf.Abs(plan[0].scale.x - r.lightmapScaleOffset.x * LightmapSettings.lightmaps[0].lightmapColor.width) < 0.01f, "the texel view shows what a bake gives (" + count + " lightmap, " + (plan.Count > 0 ? plan[0].detail : 0) + " texels per unit)");
+
+            // A limit on the lightmaps lowers the detail until everything fits: two more floors would take a lightmap each.
+            {
+                var more = new[] { 5f, 10f }.Select(x => { var g = UnityEngine.Object.Instantiate(floor); g.transform.position = new Vector3(x, 0, 0); return g; }).ToArray();
+                s.texelsPerUnit = 25; s.atlasSize = 128; Baker.Bake(s); int free = LightmapSettings.lightmaps.Length;
+                s.maxLightmaps = 1; Baker.Plan(s, out count, out share); Baker.Bake(s);
+                float got = r.lightmapScaleOffset.x * LightmapSettings.lightmaps[0].lightmapColor.width / 4;
+                Check(free == 3 && LightmapSettings.lightmaps.Length == 1 && count == 1 && share < 1 && Mathf.Abs(got - 25 * share) < 0.01f && got > 12, "a limit on the lightmaps lowers the detail to fit (" + free + " to " + LightmapSettings.lightmaps.Length + ", " + got + " texels per unit instead of 25)");
+                s.maxLightmaps = 0; s.atlasSize = 256; foreach (var g in more) UnityEngine.Object.DestroyImmediate(g);
+            }
+            s.texelsPerUnit = 20;
+            // IES: a lamp that shines within 60 degrees of straight down, on the side of +x (90 degrees around) only, at half strength further than 30 degrees out.
+            var lines = "IESNA:LM-63-2002\n[TEST] AnyBake\nTILT=NONE\n1 1000 1 5 5 1 2 0 0 0\n1 1 10\n0 30 31 60 61\n0 90 180 270 360\n";
+            var profile = IesCookie.Read(lines + "100 0 0 0 0\n800 800 400 400 0\n100 0 0 0 0\n100 0 0 0 0\n100 0 0 0 0");
+            var fold = IesCookie.Read("TILT=INCLUDE\n1\n2\n0 90\n1 1\n1 1000 1 2 2 1 2 0 0 0\n1 1 10\n0 90\n0 90\n10 10\n5 5"); // a quarter of the turn stands for all of it
+            string refused = null; try { IesCookie.Read(lines + "100 0"); } catch (FormatException e) { refused = e.Message; }
+            Func<float, float, Vector3> dir = (down, around) => new Vector3(Mathf.Sin(down) * Mathf.Sin(around), -Mathf.Cos(down), Mathf.Sin(down) * Mathf.Cos(around));
+            float quarter = Mathf.PI / 2;
+            Check(Mathf.Abs(profile.At(dir(0.4f, quarter)) - 1) < 0.01f && Mathf.Abs(profile.At(dir(0.8f, quarter)) - 0.5f) < 0.01f && profile.At(dir(0.8f, -quarter)) < 0.01f && profile.At(Vector3.up) == 0
+                && Mathf.Abs(fold.At(dir(1, 3 * quarter)) - 0.5f) < 0.01f && Mathf.Abs(fold.At(dir(1, 2 * quarter)) - 1) < 0.01f && refused != null, "IES files are read, half and quarter turns filled in, a cut one refused (" + refused + ")");
+            var lamp = NewLight("Lamp"); lamp.type = LightType.Point; lamp.lightmapBakeType = LightmapBakeType.Baked; lamp.range = 10; lamp.color = Color.white; lamp.shadows = LightShadows.None; lamp.transform.position = Vector3.up;
+            bool cookies = EditorSettings.enableCookiesInLightmapper;
+            try
+            {
+                EditorSettings.enableCookiesInLightmapper = true;
+                var bare = Baker.Bake(s); float near = at(bare, 0.4f, 0).r, far = at(bare, 1, 0).r;
+                foreach (bool forward in new[] { false, true })
+                {
+                    lamp.cookie = IesCookie.Draw(profile, forward); lamp.transform.rotation = forward ? Quaternion.LookRotation(Vector3.down, Vector3.forward) : Quaternion.identity;
+                    var shaped = Baker.Bake(s);
+                    // Pointed down, the lamp's own left and right are the floor's, and its up is +z.
+                    float a = at(shaped, 0.4f, 0).r / near, b = at(shaped, 1, 0).r / far, c = at(shaped, -1, 0).r / far;
+                    Check(Mathf.Abs(a - 1) < 0.06f && Mathf.Abs(b - 0.5f) < 0.06f && c < 0.03f, "an IES cookie shapes a baked lamp" + (forward ? " along its axis" : "") + " (" + a + ", " + b + ", other side " + c + ")");
+                    UnityEngine.Object.DestroyImmediate(lamp.cookie);
+                }
+            }
+            finally { EditorSettings.enableCookiesInLightmapper = cookies; }
+
+            // Bakery's Light Filter: what goes through takes its picture's color; without one, the same panel blocks the light.
+            lamp.cookie = null; lamp.transform.position = Vector3.up * 2; lamp.shadows = LightShadows.Hard;
+            var bareMaps = Baker.Bake(s); Color open = at(bareMaps, 0.1f, 0.1f);
+            var pane = GameObject.CreatePrimitive(PrimitiveType.Quad); pane.transform.eulerAngles = new Vector3(90, 0, 0); pane.transform.position = Vector3.up; pane.transform.localScale = Vector3.one * 3;
+            pane.GetComponent<MeshRenderer>().scaleInLightmap = 0; GameObjectUtility.SetStaticEditorFlags(pane, StaticEditorFlags.ContributeGI); pane.GetComponent<MeshRenderer>().sharedMaterial = plain;
+            var red = new Texture2D(1, 1, TextureFormat.RGBA32, false, true); red.SetPixel(0, 0, new Color(1, 0, 0)); red.Apply();
+            var filter = BakeryImport.Filter;
+            try
+            {
+                s.bakeryScene = true;
+                BakeryImport.Filter = x => null; Color blocked = at(Baker.Bake(s), 0.1f, 0.1f);
+                BakeryImport.Filter = x => x.gameObject == pane ? red : null; Color through = at(Baker.Bake(s), 0.1f, 0.1f);
+                Check(open.r > 0.01f && blocked.r < 0.001f && Mathf.Abs(through.r / open.r - 1) < 0.1f && through.g < open.g * 0.02f, "Bakery's Light Filter colors the light (" + open + ", blocked " + blocked + ", filtered " + through + ")");
+            }
+            finally { BakeryImport.Filter = filter; }
+            // A neon with Cast Shadows Off: it lights the floor, but not in a scene switched from Bakery, as there.
+            UnityEngine.Object.DestroyImmediate(pane); lamp.enabled = false; s.bounces = 1;
+            var neon = GameObject.CreatePrimitive(PrimitiveType.Cube); neon.transform.position = Vector3.up; var tube = neon.GetComponent<MeshRenderer>(); tube.scaleInLightmap = 0; GameObjectUtility.SetStaticEditorFlags(neon, StaticEditorFlags.ContributeGI);
+            tube.sharedMaterial = new Material(plain) { globalIlluminationFlags = MaterialGlobalIlluminationFlags.BakedEmissive }; tube.sharedMaterial.EnableKeyword("_EMISSION"); tube.sharedMaterial.SetColor("_EmissionColor", Color.white);
+            Color casts = at(Baker.Bake(s), 0.1f, 0.1f); tube.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off; Color none = at(Baker.Bake(s), 0.1f, 0.1f);
+            s.shadowlessGlow = 0.5f; Color half = at(Baker.Bake(s), 0.1f, 0.1f); s.emissionIntensity = 4; Color twice = at(Baker.Bake(s), 0.1f, 0.1f); s.emissionIntensity = 1; s.shadowlessGlow = 0; s.bakeryScene = false; Color plainScene = at(Baker.Bake(s), 0.1f, 0.1f);
+            Check(casts.g > 0.05f && none.g < 0.001f && Mathf.Abs(plainScene.g / casts.g - 1) < 0.1f, "a glowing object without shadows lights nothing in a scene switched from Bakery only (" + casts.g + ", " + none.g + ", " + plainScene.g + ")");
+            Check(Mathf.Abs(half.g / casts.g - 0.5f) < 0.05f && Mathf.Abs(twice.g / casts.g - 2) < 0.2f, "Shadowless Glow and Emission Intensity scale the light of glowing objects (" + half.g / casts.g + ", " + twice.g / casts.g + ")");
+            UnityEngine.Object.DestroyImmediate(tube.sharedMaterial); UnityEngine.Object.DestroyImmediate(neon);
+            Baker.Clear();
+            RenderSettings.ambientMode = mode; RenderSettings.ambientLight = color; RenderSettings.defaultReflectionMode = reflections;
+            cam.targetTexture = null; rt.Release(); UnityEngine.Object.DestroyImmediate(px);
+        }
+
+        // Hardware ray tracing for an editor on DirectX 11.
+        internal static void SecondUnity()
+        {
+#if UNITY_2022_1_OR_NEWER
+            if (SystemInfo.graphicsDeviceType != UnityEngine.Rendering.GraphicsDeviceType.Direct3D11 || RtWorker.Refused != null && RtWorker.Refused.StartsWith("no hardware")) return;
+            if (SystemInfo.graphicsDeviceName == "Microsoft Basic Render Driver") { Debug.Log("AnyBake self-test: the second Unity is not tested without a graphics card (the ray tracing shader is too big for it)"); return; }
+            Directory.CreateDirectory("Assets/AnyBakeTest");
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single); bool urp = UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline;
+            var mode = RenderSettings.ambientMode; var color = RenderSettings.ambientLight; RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat; RenderSettings.ambientLight = new Color(0.1f, 0.2f, 0.4f);
+            Func<Vector3, Vector3, Material, MeshRenderer> box = (at, size, m) => { var g = GameObject.CreatePrimitive(PrimitiveType.Cube); g.transform.position = at; g.transform.localScale = size; GameObjectUtility.SetStaticEditorFlags(g, StaticEditorFlags.ContributeGI); var mr = g.GetComponent<MeshRenderer>(); mr.sharedMaterial = m; return mr; };
+            Func<Color, Material> paint = c => { var m = new Material(Shader.Find(urp ? "Universal Render Pipeline/Lit" : "Standard")); m.SetColor(urp ? "_BaseColor" : "_Color", c); return m; };
+            // A red wall, a glowing box and a screen full of holes: colors, light from surfaces and the any-hit shader all go through the second Unity.
+            var floor = box(Vector3.zero, new Vector3(4, 0.1f, 4), paint(Color.white)); box(new Vector3(-2, 1, 0), new Vector3(0.1f, 2, 4), paint(Color.red));
+            var glow = paint(Color.black); glow.EnableKeyword("_EMISSION"); glow.globalIlluminationFlags = MaterialGlobalIlluminationFlags.BakedEmissive; glow.SetColor("_EmissionColor", Color.green * 2); box(new Vector3(1.5f, 0.5f, -1.5f), Vector3.one * 0.4f, glow);
+            var holes = new Texture2D(8, 8, TextureFormat.RGBA32, false); holes.SetPixels(Enumerable.Range(0, 64).Select(i => new Color(1, 1, 1, (i % 8 / 4 + i / 32) % 2)).ToArray()); holes.Apply();
+            var screen = paint(Color.white); screen.SetTexture(urp ? "_BaseMap" : "_MainTex", holes); screen.EnableKeyword("_ALPHATEST_ON"); screen.SetFloat(urp ? "_AlphaClip" : "_Mode", 1); screen.SetFloat("_Cutoff", 0.5f); screen.SetOverrideTag("RenderType", "TransparentCutout"); screen.renderQueue = 2450;
+            box(new Vector3(0.5f, 1, 1), new Vector3(1.5f, 0.05f, 1.5f), screen);
+            var sun = NewLight("Sun"); sun.type = LightType.Directional; sun.lightmapBakeType = LightmapBakeType.Baked; sun.shadows = LightShadows.Soft; sun.color = Color.white; sun.intensity = 1; sun.transform.rotation = Quaternion.Euler(60, 30, 0);
+            var probes = new GameObject("Probes").AddComponent<LightProbeGroup>(); probes.transform.position = Vector3.up; EditorSceneManager.SaveScene(scene, "Assets/AnyBakeTest/Second.unity");
+            var s = new BakeSettings { texelsPerUnit = 16, atlasSize = 256, samples = 64, bounces = 2, denoise = false, monoSH = true, ambientOcclusion = true };
+            try
+            {
+                RtWorker.Force = false; var soft = Baker.Bake(s)[0].GetPixels(); var probe = LightmapSettings.lightProbes.bakedProbes; string was = Baker.LastBackend;
+                RtWorker.Force = true; var clock = System.Diagnostics.Stopwatch.StartNew(); var hard = Baker.Bake(s)[0].GetPixels(); var probe2 = LightmapSettings.lightProbes.bakedProbes;
+                double all = 0, off = 0, tint = 0; for (int i = 0; i < soft.Length; i++) { Color d = hard[i] - soft[i]; all += soft[i].r + soft[i].g + soft[i].b; off += Mathf.Abs(d.r) + Mathf.Abs(d.g) + Mathf.Abs(d.b); tint += d.r + d.g + d.b; }
+                float worst = 0; for (int i = 0; i < probe.Length; i++) for (int c = 0; c < 3; c++) worst = Mathf.Max(worst, Mathf.Abs(probe[i][c, 0] - probe2[i][c, 0]) / Mathf.Max(0.05f, Mathf.Abs(probe[i][c, 0])));
+                Check(was == "software BVH" && Baker.LastBackend.Contains("DirectX 12") && all > 100 && off / all < 0.05 && Math.Abs(tint / all) < 0.01 && worst < 0.05f,
+                    "on DirectX 11 a second Unity traces with the card's ray tracing, to the same light (" + Baker.LastBackend + ", texels off by " + off / all * 100 + "%, in all " + tint / all * 100 + "%, probes " + worst * 100 + "%, " + clock.Elapsed.TotalSeconds + " s)");
+            }
+            finally { RtWorker.Force = null; }
+            Baker.Clear(); RenderSettings.ambientMode = mode; RenderSettings.ambientLight = color;
+#endif
+        }
+
+        // A tube of ten sides with smooth normals: sunlight fades out around it as on a round one, instead of ending in steps where its flat sides turn away.
+        internal static void RoundShapes()
+        {
+            Directory.CreateDirectory("Assets/AnyBakeTest");
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            const int sides = 10;
+            var around = Enumerable.Range(0, sides + 1).Select(i => new Vector3(Mathf.Cos(i * 2 * Mathf.PI / sides), 0, Mathf.Sin(i * 2 * Mathf.PI / sides))).ToArray();
+            var mesh = new Mesh { vertices = around.SelectMany(d => new[] { d, d + Vector3.up }).ToArray(), normals = around.SelectMany(d => new[] { d, d }).ToArray() };
+            mesh.uv = mesh.uv2 = Enumerable.Range(0, sides + 1).SelectMany(i => new[] { new Vector2(i / (float)sides, 0), new Vector2(i / (float)sides, 1) }).ToArray();
+            mesh.triangles = Enumerable.Range(0, sides).SelectMany(i => new[] { i * 2, i * 2 + 1, i * 2 + 2, i * 2 + 2, i * 2 + 1, i * 2 + 3 }).ToArray();
+            var tube = new GameObject("Tube", typeof(MeshFilter), typeof(MeshRenderer)); tube.GetComponent<MeshFilter>().sharedMesh = mesh;
+            GameObjectUtility.SetStaticEditorFlags(tube, StaticEditorFlags.ContributeGI);
+            var r = tube.GetComponent<MeshRenderer>(); r.sharedMaterial = new Material(Shader.Find(UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline ? "Universal Render Pipeline/Lit" : "Standard"));
+            var sun = NewLight("Sun"); sun.type = LightType.Directional; sun.lightmapBakeType = LightmapBakeType.Baked; sun.shadows = LightShadows.Hard; sun.color = Color.white; sun.intensity = 1;
+            var to = new Vector3(Mathf.Cos(0.2f), 0, Mathf.Sin(0.2f)); sun.transform.rotation = Quaternion.LookRotation(-to);
+            var mode = RenderSettings.ambientMode; var color = RenderSettings.ambientLight; RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat; RenderSettings.ambientLight = Color.black;
+            EditorSceneManager.SaveScene(scene, "Assets/AnyBakeTest/Round.unity");
+            foreach (bool hardware in new[] { true, false })
+            {
+                var maps = Baker.Bake(new BakeSettings { texelsPerUnit = 20, atlasSize = 256, samples = 16, bounces = 0, denoise = false, lightProbes = false, hardwareRT = hardware });
+                float worst = 0; int at = 0; var o = r.lightmapScaleOffset;
+                for (int i = 0; i < 200; i++)
+                {
+                    float x = (i + 0.5f) / 200 * sides; int side = (int)x;
+                    var n = Vector3.Lerp(around[side], around[side + 1], x - side).normalized; // as the sides are shaded
+                    float off = Mathf.Abs(maps[r.lightmapIndex].GetPixelBilinear(x / sides * o.x + o.z, 0.5f * o.y + o.w).r - Mathf.Max(0, Vector3.Dot(n, to)));
+                    if (off > worst) { worst = off; at = i; }
+                }
+                Check(worst < 0.1f, "light fades around a tube of ten sides as on a round one (off by " + worst + " at most, at " + at + ", " + Baker.LastBackend + ")");
+            }
+            RenderSettings.ambientMode = mode; RenderSettings.ambientLight = color;
+        }
+
+        // A skinned mesh whose bone holds it 3 m from its rest pose: its shadow, its lightmap and its texels are those of the pose.
+        internal static void Skins()
+        {
+            Directory.CreateDirectory("Assets/AnyBakeTest");
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var mode = RenderSettings.ambientMode; var color = RenderSettings.ambientLight; RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat; RenderSettings.ambientLight = Color.black;
+            var floor = GameObject.CreatePrimitive(PrimitiveType.Quad); floor.transform.eulerAngles = new Vector3(90, 0, 0); floor.transform.localScale = Vector3.one * 10;
+            GameObjectUtility.SetStaticEditorFlags(floor, StaticEditorFlags.ContributeGI);
+            var quad = UnityEngine.Object.Instantiate(floor.GetComponent<MeshFilter>().sharedMesh); quad.uv2 = quad.uv;
+            quad.bindposes = new[] { Matrix4x4.identity }; quad.boneWeights = Enumerable.Repeat(new BoneWeight { weight0 = 1 }, quad.vertexCount).ToArray();
+            var body = new GameObject("Skin"); body.transform.position = Vector3.up; body.transform.eulerAngles = new Vector3(90, 0, 0); body.transform.localScale = Vector3.one * 2;
+            var bone = new GameObject("Bone").transform; bone.SetParent(body.transform, false); bone.localPosition = new Vector3(1.5f, 0, 0);
+            var skin = body.AddComponent<SkinnedMeshRenderer>(); skin.sharedMesh = quad; skin.bones = new[] { bone }; skin.rootBone = bone; skin.sharedMaterial = floor.GetComponent<MeshRenderer>().sharedMaterial;
+            var sun = NewLight("Sun"); sun.type = LightType.Directional; sun.lightmapBakeType = LightmapBakeType.Baked; sun.shadows = LightShadows.Hard; sun.color = Color.white; sun.intensity = 1; sun.transform.eulerAngles = new Vector3(90, 0, 0);
+            EditorSceneManager.SaveScene(scene, "Assets/AnyBakeTest/Skins.unity");
+            var s = new BakeSettings { texelsPerUnit = 8, atlasSize = 256, samples = 1, bounces = 0, denoise = false, lightProbes = false };
+            Func<Texture2D[], Renderer, float, float> read = (maps, r, x) => { var o = r.lightmapScaleOffset; return maps[r.lightmapIndex].GetPixelBilinear(x * o.x + o.z, 0.5f * o.y + o.w).r; };
+            var ground = floor.GetComponent<MeshRenderer>();
+            var moving = Baker.Bake(s);
+            float full = read(moving, ground, 0.8f); // 1, in HDRP in its own unit
+            bool left = skin.lightmapIndex < 0 && full > 0.1f; // not marked static: as any object that moves
+            GameObjectUtility.SetStaticEditorFlags(body, StaticEditorFlags.ContributeGI);
+            var still = Baker.Bake(s);
+            float under = read(still, ground, 0.8f) / full, rest = read(still, ground, 0.5f) / full, top = read(still, skin, 0.5f) / full;
+            Check(left && under < 0.02f && rest > 0.9f && top > 0.9f, "a skinned mesh marked Contribute GI is baked in its pose (shadow " + under + ", at its rest pose " + rest + ", its own lightmap " + top + ", moving one left out " + left + ")");
+            // The same shape without bones, from a mesh scripts cannot read (as models are by default); then one an animation moves.
+            var closed = UnityEngine.Object.Instantiate(quad); closed.bindposes = new Matrix4x4[0]; closed.boneWeights = new BoneWeight[0]; closed.UploadMeshData(true);
+            skin.sharedMesh = closed; skin.bones = new Transform[0]; skin.rootBone = null; skin.localBounds = new Bounds(Vector3.zero, Vector3.one * 2);
+            var loose = Baker.Bake(s); float right = read(loose, ground, 0.8f) / full, below = read(loose, ground, 0.5f) / full;
+            Check(right > 0.9f && below < 0.02f && skin.lightmapIndex >= 0, "a skinned mesh without bones, not readable, is baked where it is drawn (" + right + ", " + below + ")");
+            var moves = body.AddComponent<Animation>(); moves.clip = new AnimationClip { legacy = true };
+            var animated = Baker.Bake(s);
+            Check(skin.lightmapIndex < 0 && read(animated, ground, 0.5f) > full * 0.9f, "a skinned mesh that an animation moves is left out, static or not");
+            UnityEngine.Object.DestroyImmediate(moves); skin.sharedMesh = quad; skin.bones = new[] { bone }; skin.rootBone = bone;
+            int count; float share; var plan = Baker.Plan(s, out count, out share);
+            Check(plan.Count == 2 && count == 1 && plan.Any(t => t.posed && Mathf.Abs(t.detail - 8) < 0.5f), "the texel view counts a skinned mesh");
+            foreach (var t in plan) if (t.posed) UnityEngine.Object.DestroyImmediate(t.mesh);
+            RenderSettings.ambientMode = mode; RenderSettings.ambientLight = color;
+        }
+
+        // Glowing frames and dark tiles, all of one lightmap: the tiles go in the holes of the frames, and keep their own light there.
+        internal static void Shapes()
+        {
+            Directory.CreateDirectory("Assets/AnyBakeTest");
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var mode = RenderSettings.ambientMode; var color = RenderSettings.ambientLight; RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat; RenderSettings.ambientLight = Color.black;
+            var sun = NewLight("Sun"); sun.type = LightType.Directional; sun.lightmapBakeType = LightmapBakeType.Baked; sun.color = Color.white; sun.intensity = 1; sun.transform.eulerAngles = new Vector3(90, 0, 0);
+            Func<string, float, float, MeshRenderer> make = (name, side, hole) =>
+            {
+                // A square ring facing up, its lightmap UVs laid out as it is. Without a hole: a tile, facing down, in the dark.
+                var corners = new[] { new Vector2(0, 0), new Vector2(1, 0), new Vector2(1, 1), new Vector2(0, 1) };
+                var uv = corners.Concat(corners.Select(c => (c - Vector2.one * 0.5f) * hole + Vector2.one * 0.5f)).ToArray();
+                var tris = new System.Collections.Generic.List<int>();
+                for (int i = 0; i < 4; i++) { int n = (i + 1) % 4; tris.AddRange(new[] { i, i + 4, n, n, i + 4, n + 4 }); }
+                var mesh = new Mesh { vertices = uv.Select(c => new Vector3((c.x - 0.5f) * side, 0, (c.y - 0.5f) * side)).ToArray(), uv = uv, uv2 = uv, triangles = hole > 0 ? tris.ToArray() : new[] { 0, 1, 2, 0, 2, 3 } };
+                mesh.RecalculateNormals();
+                var g = new GameObject(name, typeof(MeshFilter), typeof(MeshRenderer)); g.GetComponent<MeshFilter>().sharedMesh = mesh;
+                var r = g.GetComponent<MeshRenderer>(); r.sharedMaterial = AssetDatabase.GetBuiltinExtraResource<Material>("Default-Diffuse.mat");
+                GameObjectUtility.SetStaticEditorFlags(g, StaticEditorFlags.ContributeGI); return r;
+            };
+            var frames = Enumerable.Range(0, 2).Select(i => { var r = make("Frame", 12, 0.8f); r.transform.position = new Vector3(i * 40, 0, 0); return r; }).ToArray();
+            var tiles = Enumerable.Range(0, 18).Select(i => { var r = make("Tile", 2, 0); r.transform.position = new Vector3(i * 40, 0, 40); return r; }).ToArray();
+            EditorSceneManager.SaveScene(scene, "Assets/AnyBakeTest/Shapes.unity");
+            var s = new BakeSettings { texelsPerUnit = 10, atlasSize = 256, samples = 16, bounces = 1, lightProbes = false };
+            foreach (bool again in new[] { false, true })
+            {
+                // Then one frame alone, in the dark now: the tiles in its hole and the other frame keep their light.
+                if (again) { frames[0].transform.eulerAngles = new Vector3(180, 0, 0); Baker.BakeSelected(s, new[] { frames[0].gameObject }); }
+                else Baker.Bake(s);
+                var maps = LightmapSettings.lightmaps.Select(m => m.lightmapColor).ToArray();
+                Func<MeshRenderer, float, float, float> at = (r, u, v) =>
+                {
+                    var o = r.lightmapScaleOffset; var m = maps[r.lightmapIndex]; var target = RenderTexture.GetTemporary(m.width, m.height, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear);
+                    Graphics.Blit(m, target); RenderTexture.active = target; var read = new Texture2D(m.width, m.height, TextureFormat.RGBAFloat, false, true); read.ReadPixels(new Rect(0, 0, m.width, m.height), 0, 0); RenderTexture.active = null; RenderTexture.ReleaseTemporary(target);
+                    float light = read.GetPixelBilinear(u * o.x + o.z, v * o.y + o.w).r; UnityEngine.Object.DestroyImmediate(read); return light;
+                };
+                var edge = new[] { 0f, 0.05f, 0.5f, 0.95f, 1f };
+                float dark = tiles.Max(r => edge.Max(u => edge.Max(v => at(r, u, v)))), lit = frames.Skip(again ? 1 : 0).Min(r => edge.Min(u => Mathf.Min(at(r, u, 0), at(r, u, 1)))), turned = at(frames[0], 0.5f, 0.05f);
+                // As rectangles, the frames alone take 124 x 124 texels each, the tiles 24 x 24: more than 256 x 128 together.
+                Check(maps.Length == 1 && maps[0].width == 256 && maps[0].height == 128 && dark < lit * 0.05f && lit > 0.2f && (!again || turned < lit * 0.05f),
+                    (again ? "Selected Only leaves the objects in the holes of another alone" : "small objects go in the holes of bigger ones and keep their own light, in a lightmap half as high as wide")
+                    + " (" + maps.Length + " of " + maps[0].width + " x " + maps[0].height + ", dark " + dark + ", lit " + lit + ", turned " + turned + ")");
+            }
+            RenderSettings.ambientMode = mode; RenderSettings.ambientLight = color;
+        }
+
+        // Four floors, two of them in groups of one name: these share a lightmap of the size asked, alone, and are lit as the others.
+        internal static void Groups()
+        {
+            Directory.CreateDirectory("Assets/AnyBakeTest");
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var mode = RenderSettings.ambientMode; var color = RenderSettings.ambientLight; RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat; RenderSettings.ambientLight = Color.white * 0.5f;
+            var floors = Enumerable.Range(0, 4).Select(i =>
+            {
+                var room = new GameObject("Room"); var g = GameObject.CreatePrimitive(PrimitiveType.Quad); g.transform.SetParent(room.transform, false);
+                room.transform.position = new Vector3(i * 9, 0, 0); g.transform.eulerAngles = new Vector3(90, 0, 0); g.transform.localScale = Vector3.one * 4;
+                GameObjectUtility.SetStaticEditorFlags(g, StaticEditorFlags.ContributeGI); return g.GetComponent<MeshRenderer>();
+            }).ToArray();
+            var sun = NewLight("Sun"); sun.type = LightType.Directional; sun.lightmapBakeType = LightmapBakeType.Baked; sun.color = Color.white; sun.intensity = 1; sun.transform.eulerAngles = new Vector3(60, 0, 0);
+            EditorSceneManager.SaveScene(scene, "Assets/AnyBakeTest/Groups.unity");
+            var s = new BakeSettings { texelsPerUnit = 16, atlasSize = 256, samples = 16, bounces = 1, denoise = false, lightProbes = false };
+            Baker.Bake(s);
+            bool together = floors.All(r => r.lightmapIndex == floors[0].lightmapIndex);
+            foreach (int i in new[] { 1, 3 }) { var g = floors[i].transform.parent.gameObject.AddComponent<AnyBakeLightmapGroup>(); g.group = "Upstairs"; g.lightmapSize = AnyBakeLightmapGroup.Size._64; g.mostLightmaps = 1; }
+            var maps = Baker.Bake(s);
+            bool apart = floors[0].lightmapIndex == floors[2].lightmapIndex && floors[1].lightmapIndex == floors[3].lightmapIndex && floors[0].lightmapIndex != floors[1].lightmapIndex && maps.Length == 2;
+            var light = floors.Select(r => { var o = r.lightmapScaleOffset; return maps[r.lightmapIndex].GetPixelBilinear(0.5f * o.x + o.z, 0.5f * o.y + o.w).r; }).ToArray();
+            int size = maps[floors[1].lightmapIndex].width;
+            int count; float share; Baker.Plan(s, out count, out share);
+            Check(together && apart && size == 64 && light.Max() - light.Min() < light.Max() * 0.03f && light[0] > 0.1f && count == 2 && share < 0.6f, "a lightmap group gets lightmaps of its own, of its size (" + together + ", " + apart + ", " + size + "px, light " + string.Join(" ", light) + ", planned " + count + ", detail " + share + ")");
+            foreach (int i in new[] { 1, 3 }) floors[i].GetComponentInParent<AnyBakeLightmapGroup>().group = "";
+            maps = Baker.Bake(s);
+            Check(maps.Length == 3 && floors[1].lightmapIndex != floors[3].lightmapIndex, "lightmap groups without a name share with nobody");
+            var ran = floors[1].lightmapScaleOffset; Baker.BakeSelected(s, new[] { floors[1].gameObject });
+            Check(floors[1].lightmapScaleOffset == ran && maps.Length == 3, "an object of a group bakes again in its place");
+            RenderSettings.ambientMode = mode; RenderSettings.ambientLight = color;
+        }
+
+        // A volume turned by 30 degrees reads, everywhere in it, like one along the axes; only what is in its turned box is inside.
+        internal static void TurnedVolume()
+        {
+            Directory.CreateDirectory("Assets/AnyBakeTest");
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var mode = RenderSettings.ambientMode; var color = RenderSettings.ambientLight; RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat; RenderSettings.ambientLight = Color.black;
+            var floor = GameObject.CreatePrimitive(PrimitiveType.Quad); floor.transform.eulerAngles = new Vector3(90, 0, 0); floor.transform.localScale = Vector3.one * 12; GameObjectUtility.SetStaticEditorFlags(floor, StaticEditorFlags.ContributeGI);
+            var lamp = NewLight("Lamp"); lamp.type = LightType.Point; lamp.lightmapBakeType = LightmapBakeType.Baked; lamp.range = 12; lamp.color = Color.white; lamp.intensity = 4; lamp.shadows = LightShadows.None; lamp.transform.position = new Vector3(3, 4, 2);
+            var v = new GameObject("Volume").AddComponent<AnyBakeVolume>(); v.transform.position = new Vector3(0.5f, 1, 0.3f); v.size = new Vector3(8, 2, 3); v.voxelsPerUnit = 3;
+            EditorSceneManager.SaveScene(scene, "Assets/AnyBakeTest/Turned.unity");
+            var mat = new Material(Shader.Find("Hidden/AnyBake/VolumeProbe")); var held = new Material(Shader.Find("Hidden/AnyBake/VolumeProbeMaterial"));
+            var one = new RenderTexture(1, 1, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear); var px = new Texture2D(1, 1, TextureFormat.RGBAFloat, false, true);
+            Func<Material, float[]> read = m => new[] { -3f, -1.5f, 0, 1.5f, 3f }.SelectMany(along => new[] { -0.8f, 0.8f }.SelectMany(across => new[] { Vector3.up, Vector3.right, Vector3.back }.Select(n =>
+            {
+                m.SetVector("_Pos", new Vector3(0.5f, 1.2f, 0.3f) + Quaternion.Euler(0, 30, 0) * new Vector3(along, 0, across)); m.SetVector("_Nrm", n);
+                Graphics.Blit(null, one, m); RenderTexture.active = one; px.ReadPixels(new Rect(0, 0, 1, 1), 0, 0); px.Apply(); RenderTexture.active = null;
+                return px.GetPixel(0, 0).r;
+            }))).ToArray();
+            var s = new BakeSettings { texelsPerUnit = 2, atlasSize = 256, samples = 64, bounces = 0, denoise = false, lightProbes = false };
+            v.size = new Vector3(8, 2, 8); Baker.Bake(s); var straight = read(mat);
+            v.size = new Vector3(8, 2, 3); v.transform.eulerAngles = new Vector3(0, 30, 0); v.rotateAroundY = true; Baker.Bake(s); var turned = read(mat);
+            var holder = GameObject.CreatePrimitive(PrimitiveType.Cube); holder.transform.position = v.transform.position; holder.GetComponent<MeshRenderer>().sharedMaterial = held;
+            Baker.AssignVolumeToMaterials(v, false); Shader.SetGlobalTexture("_Volume0", null); Shader.SetGlobalVector("_GlobalVolumeInvSize", Vector4.zero); var own = read(held);
+            float worst = Enumerable.Range(0, straight.Length).Max(i => Mathf.Abs(straight[i] - turned[i])), most = straight.Max(), apart = Enumerable.Range(0, own.Length).Max(i => Mathf.Abs(own[i] - turned[i]));
+            var end = v.transform.position + Quaternion.Euler(0, 30, 0) * new Vector3(3.8f, 0, 0);
+            Check(most > 0.01f && worst < most * 0.05f && apart < most * 0.001f, "a turned volume reads like one along the axes (off by " + worst + " at most, of " + most + ", from a material " + apart + ")");
+            Check(v.Contains(end) && !v.Contains(v.transform.position + new Vector3(3.8f, 0, 0)), "only what is in a turned volume's own box is inside");
+            foreach (var o in new UnityEngine.Object[] { mat, held, px }) UnityEngine.Object.DestroyImmediate(o); one.Release();
+            RenderSettings.ambientMode = mode; RenderSettings.ambientLight = color;
+        }
+
+        // Light probes moved and added after a bake: placed without Unity's bake, they light every place as those it places.
+        internal static void MovedProbes()
+        {
+            Directory.CreateDirectory("Assets/AnyBakeTest");
+            var random = new System.Random(3); Func<float> r = () => (float)random.NextDouble();
+            var flat = Enumerable.Range(0, 30).Select(i => new Vector3(i % 5 * 2, 0, i / 5 * 2)); // its open cells have parallel sides
+            var wanted = flat.Concat(Enumerable.Range(0, 25).Select(i => new Vector3(r() * 8, 1 + r() * 3, r() * 10))).ToArray();
+            var spots = Enumerable.Range(0, 1000).Select(i => new Vector3(4, 2, 5) + Vector3.Scale(new Vector3(8, 4, 10), new Vector3(r() - 0.5f, r() - 0.5f, r() - 0.5f)) * (i % 3 == 0 ? 2 : 1)).ToArray();
+            Func<LightProbes, float[]> read = set =>
+            {
+                set.bakedProbes = set.positions.Select(q => { var one = new UnityEngine.Rendering.SphericalHarmonicsL2(); one.AddAmbientLight(Color.white * (3 + Mathf.Sin(q.x) + Mathf.Cos(q.y + q.z))); return one; }).ToArray();
+                return spots.Select(q => { UnityEngine.Rendering.SphericalHarmonicsL2 there; LightProbes.GetInterpolatedProbe(q, null, out there); return there[0, 0]; }).ToArray();
+            };
+            Func<Vector3[], LightProbeGroup> start = places =>
+            {
+                var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                var cube = GameObject.CreatePrimitive(PrimitiveType.Cube); cube.transform.position = Vector3.down * 3; GameObjectUtility.SetStaticEditorFlags(cube, StaticEditorFlags.ContributeGI);
+                var group = new GameObject("Probes").AddComponent<LightProbeGroup>(); group.probePositions = places;
+                EditorSceneManager.SaveScene(scene, "Assets/AnyBakeTest/Moved.unity"); AssetDatabase.DeleteAsset("Assets/AnyBakeTest/Moved");
+                return group;
+            };
+            var s = new BakeSettings { texelsPerUnit = 1, atlasSize = 256, samples = 1, bounces = 0, probeDirections = 16 };
+            start(wanted);
+            // Unity's first bake, for the probes alone, does not see the objects, and they come out of it as they were.
+            var source = GameObject.CreatePrimitive(PrimitiveType.Cube); GameObjectUtility.SetStaticEditorFlags(source, StaticEditorFlags.ContributeGI);
+            var mirror = new GameObject("Mirror").AddComponent<ReflectionProbe>(); mirror.resolution = 16; mirror.transform.parent = source.transform;
+            var prefab = PrefabUtility.SaveAsPrefabAsset(source, "Assets/AnyBakeTest/Moved.prefab"); source.GetComponent<Renderer>().enabled = false;
+            var instance = (GameObject)PrefabUtility.InstantiatePrefab(prefab); instance.transform.position = Vector3.down * 6;
+            int unityMaps = -1; Action look = () => unityMaps = LightmapSettings.lightmaps.Length; Lightmapping.bakeCompleted += look;
+            try { Baker.Bake(s); } finally { Lightmapping.bakeCompleted -= look; }
+            EditorSceneManager.SaveScene(EditorSceneManager.GetActiveScene());
+            bool overridden = PrefabUtility.GetPropertyModifications(instance).Any(m => m.propertyPath == "m_Enabled");
+            if (!UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline || LightmapSettings.lightProbes && LightmapSettings.lightProbes.count > 0)
+                Check(unityMaps == 0 && instance.GetComponent<Renderer>().enabled && instance.GetComponentInChildren<ReflectionProbe>().enabled && !overridden && !source.GetComponent<Renderer>().enabled && GameObject.Find("Cube").GetComponent<Renderer>().lightmapIndex >= 0,
+                    "light probes are placed without the scene's objects, which stay as they were (" + unityMaps + " lightmaps by Unity, " + overridden + ")");
+            if (UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline && (!LightmapSettings.lightProbes || LightmapSettings.lightProbes.count == 0)) return; // the project uses Adaptive Probe Volumes
+            var byUnity = LightmapSettings.lightProbes; var placed = byUnity.positions; int cells = byUnity.cellCount; var right = read(byUnity);
+            bool again = Baker.ProbesMoved(placed, wanted);
+            var moved = start(new[] { 0, 1, 2, 3, 4, 5, 6, 7 }.Select(i => new Vector3(i & 1, i >> 1 & 1, i >> 2) * 3).ToArray());
+            var more = new GameObject("More").AddComponent<LightProbeGroup>(); more.probePositions = new[] { Vector3.one * 5 }; Baker.Bake(s); // Unity keeps each group's probes apart
+            int bakes = 0; Action count = () => bakes++; Lightmapping.bakeCompleted += count;
+            moved.probePositions = placed.Take(20).ToArray(); more.probePositions = placed.Skip(20).ToArray(); Baker.Bake(s); Lightmapping.bakeCompleted -= count;
+            var ours = LightmapSettings.lightProbes; int made = ours.cellCount; var light = read(ours);
+            EditorSceneManager.SaveScene(EditorSceneManager.GetActiveScene()); EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single); EditorUtility.UnloadUnusedAssetsImmediate(true);
+            EditorSceneManager.OpenScene("Assets/AnyBakeTest/Moved.unity"); var kept = LightmapSettings.lightProbes;
+            var off = right.Zip(light, (a, b) => Mathf.Abs(a - b)).OrderBy(x => x).ToArray();
+            Check(bakes == 0 && made == cells && off[990] < 0.001f && kept && kept.count == placed.Length && kept.cellCount == cells, "moved and added light probes are placed without Unity's bake, as it places them (" + bakes + " bakes, " + made + " cells of " + cells + ", off by " + off[990] + ", reopened " + (kept ? kept.cellCount : 0) + ")");
+            UnityEngine.Object.DestroyImmediate(GameObject.Find("More"));
+            // Moved, then canceled: the last bake stays on show. And a copy of the scene, which uses the same lighting data, leaves it alone.
+            var cube2 = GameObject.Find("Cube").GetComponent<Renderer>(); Func<string> shown = () => cube2.lightmapIndex < 0 ? "none" : AssetDatabase.GetAssetPath(LightmapSettings.lightmaps[cube2.lightmapIndex].lightmapColor) + cube2.lightmapScaleOffset;
+            var was = shown(); var probes = UnityEngine.Object.FindObjectOfType<LightProbeGroup>(); probes.probePositions = flat.Concat(new[] { Vector3.up * 2, Vector3.up * 2 }).ToArray();
+            Baker.CancelNow = true; try { Baker.Bake(s); } catch (OperationCanceledException) { } finally { Baker.CancelNow = false; }
+            int placedNow = LightmapSettings.lightProbes.count; Lightmapping.bakeCompleted += count; Baker.Bake(s); Lightmapping.bakeCompleted -= count;
+            Check(was != "none" && was == shown() && placedNow == 31 && bakes == 0, "a canceled bake that placed light probes leaves the last lightmaps on show (" + was + ", " + shown() + ", " + placedNow + " probes)");
+            EditorSceneManager.SaveScene(EditorSceneManager.GetActiveScene()); AssetDatabase.CopyAsset("Assets/AnyBakeTest/Moved.unity", "Assets/AnyBakeTest/MovedCopy.unity");
+            EditorSceneManager.OpenScene("Assets/AnyBakeTest/MovedCopy.unity"); UnityEngine.Object.FindObjectOfType<LightProbeGroup>().probePositions = placed; Baker.Bake(s); int copied = LightmapSettings.lightProbes.count;
+            EditorSceneManager.SaveScene(EditorSceneManager.GetActiveScene()); EditorSceneManager.OpenScene("Assets/AnyBakeTest/Moved.unity");
+            Check(copied == placed.Length && LightmapSettings.lightProbes.count == 31, "moving the light probes of a copied scene leaves the first one's alone (" + copied + ", " + LightmapSettings.lightProbes.count + ")");
+            var both = EditorSceneManager.OpenScene("Assets/AnyBakeTest/MovedCopy.unity", OpenSceneMode.Additive); LightProbes.Tetrahedralize(); int together = LightmapSettings.lightProbes.count;
+            EditorSceneManager.CloseScene(both, true); LightProbes.Tetrahedralize(); int alone = LightmapSettings.lightProbes.count;
+            Check(together > 31 && alone == 31, "placed light probes join those of a scene opened beside, and part from them (" + together + ", " + alone + ")");
+            Check(!again, "light probes Unity shifts a little when it places them do not count as moved");
+        }
+
+        // Two pieces of floor side by side, one turned: along the edge they share, the lightmap and the direction map must read the same through both.
+        internal static void Joints()
+        {
+            Directory.CreateDirectory("Assets/AnyBakeTest");
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            var mode = RenderSettings.ambientMode; var color = RenderSettings.ambientLight; RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat; RenderSettings.ambientLight = Color.white * 0.5f;
+            var pieces = new[] { 0f, 1f }.Select(x =>
+            {
+                var g = GameObject.CreatePrimitive(PrimitiveType.Quad); g.transform.position = new Vector3(x, 0, 0); g.transform.eulerAngles = new Vector3(90, x * 90, 0);
+                GameObjectUtility.SetStaticEditorFlags(g, StaticEditorFlags.ContributeGI); return g.GetComponent<MeshRenderer>();
+            }).ToArray();
+            var lamp = NewLight("Lamp"); lamp.type = LightType.Point; lamp.lightmapBakeType = LightmapBakeType.Baked; lamp.range = 5; lamp.color = Color.white; lamp.shadows = LightShadows.None; lamp.transform.position = new Vector3(0.6f, 0.4f, 0.1f);
+            EditorSceneManager.SaveScene(scene, "Assets/AnyBakeTest/Joints.unity");
+            var s = new BakeSettings { texelsPerUnit = 8, atlasSize = 256, samples = 64, bounces = 1, denoise = false, lightProbes = false }; s.Format = 2;
+            Func<Vector2> gaps = () =>
+            {
+                var light = Baker.Bake(s)[0]; var dir = new Texture2D(2, 2, TextureFormat.RGBA32, false, true); dir.LoadImage(File.ReadAllBytes(Baker.OutputFolder(scene) + "/Lightmap-0_dir.png"));
+                var sum = Vector2.zero;
+                for (float z = -0.45f; z < 0.46f; z += 0.05f)
+                {
+                    var seen = pieces.Select(r =>
+                    {
+                        Vector2 at = (Vector2)r.transform.InverseTransformPoint(new Vector3(0.5f, 0, z)) + Vector2.one / 2; var o = r.lightmapScaleOffset;
+                        at = new Vector2(at.x * o.x + o.z, at.y * o.y + o.w) - Vector2.one * 0.5f / light.width; // read like the GPU
+                        return new[] { light.GetPixelBilinear(at.x, at.y), dir.GetPixelBilinear(at.x, at.y) };
+                    }).ToArray();
+                    sum += new Vector2(Mathf.Abs(seen[0][0].r - seen[1][0].r), Mathf.Abs(seen[0][1].r - seen[1][1].r));
+                }
+                UnityEngine.Object.DestroyImmediate(dir); return sum;
+            };
+            s.fixSeams = false; var off = gaps(); s.fixSeams = true; var on = gaps();
+            Check(on.x < off.x * 0.3f && on.y < off.y * 0.4f, "two objects side by side read the same light and direction where they meet (light " + off.x + " -> " + on.x + ", direction " + off.y + " -> " + on.y + ")");
+            RenderSettings.ambientMode = mode; RenderSettings.ambientLight = color;
+        }
+
         public static void Run()
         {
             try
             {
                 failed = 0;
-                if (!Baker.Hdrp) { WallFoot(); LampRings(); } // HDRP has no flat sky, and other units
+                if (!Baker.Hdrp) { WallFoot(); LampRings(); RoundShapes(); Joints(); OwnShaders(); SecondUnity(); } // HDRP has no flat sky, and other units
+                Skins(); Groups(); Shapes(); TurnedVolume(); MovedProbes();
                 var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
                 Directory.CreateDirectory("Assets/AnyBakeTest");
 
@@ -197,6 +661,8 @@ namespace AnyBake
                     int most;
                     var quota = Baker.Quota(sums, 256, 64, ref spare, out most);
                     Check(most >= 64 * 8 && quota.Count(q => q == most) == 5 && quota[0] == most && quota[128] == most && quota.Count(q => q == 64) == quota.Length - 5 && spare < 1000, "extra samples go to noise only, even next to a bright surface, not to empty or black parts (" + most + ", " + spare + " spare)");
+                    double one = Baker.Spare(new[] { 4096 }, 256), fine = Baker.Spare(new[] { 4096 }, 1024), many = Baker.Spare(Enumerable.Repeat(2048, 27).ToArray(), 256);
+                    Check(one == 16384 && fine == 4096 && many == 65536, "the reserve of extra samples goes with the size of the bake (" + one + ", " + fine + ", " + many + ")");
                     float android = Baker.EncodingLimit(BuildTarget.Android);
                     Check(android > 4 && (android < 5 || android > 34), "the brightest value the lightmap encoding keeps on Android is known (" + android + ")");
                 }
@@ -341,7 +807,7 @@ namespace AnyBake
                     var raw = Baker.Bake(s);
                     if (reflBall) { UnityEngine.Object.DestroyImmediate(reflBall); UnityEngine.Object.DestroyImmediate(reflBox); }
                     Check((Baker.LastBackend == "hardware ray tracing") == hw, "backend is " + Baker.LastBackend);
-                    if (!Baker.Hdrp) Check(refl.bakedTexture && AssetDatabase.GetAssetPath(refl.bakedTexture).Contains("/ReflectionProbe-0"), "baked reflection probe is rendered with the new lightmaps");
+                    if (!Baker.Hdrp) Check(refl.bakedTexture && AssetDatabase.GetAssetPath(refl.bakedTexture).Contains("/ReflectionProbe-0") && refl.bakedTexture.width == refl.resolution, "baked reflection probe is rendered with the new lightmaps, in its own size");
                     else
                     {
                         var hdBaked = hdProbe ? (Texture)hdProbe.GetType().GetProperty("bakedTexture").GetValue(hdProbe) : null;
@@ -362,9 +828,8 @@ namespace AnyBake
                         Check(AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(refl.bakedTexture)) == guid && !File.Exists(stalePath),
                             "a re-bake keeps the reflection probe texture's GUID and removes stale ones");
                     }
-                    Vector4 so = floorR.lightmapScaleOffset;
-                    Func<Texture2D[], float, float, float> at = (maps, x, z) =>
-                        maps[floorR.lightmapIndex].GetPixelBilinear((x / 10 + 0.5f) * so.x + so.z, (z / 10 + 0.5f) * so.y + so.w).r;
+                    Func<Texture2D[], float, float, float> at = (maps, x, z) => // where the last bake put the floor: Unity 7 moves it
+                        maps[floorR.lightmapIndex].GetPixelBilinear((x / 10 + 0.5f) * floorR.lightmapScaleOffset.x + floorR.lightmapScaleOffset.z, (z / 10 + 0.5f) * floorR.lightmapScaleOffset.y + floorR.lightmapScaleOffset.w).r;
                     Check(Mathf.Abs(at(raw, -3, -2) - 1) < 0.01f, "open floor gets full sun (" + at(raw, -3, -2) + ")");
                     Check(at(raw, 3, 1.6f) > 0.99f, "texels under the cube are dropped, also with 0 bounces (" + at(raw, 3, 1.6f) + ")");
                     Check(at(raw, 3, -2) > 0.99f && at(raw, -3, 2) > 0.99f, "lightmap is not mirrored");
@@ -637,7 +1102,7 @@ namespace AnyBake
                     s.directional = false;
                     var dirMap = new Texture2D(2, 2, TextureFormat.RGBA32, false, true);
                     dirMap.LoadImage(File.ReadAllBytes("Assets/AnyBakeTest/Test_AnyBake/Lightmap-0_dir.png"));
-                    Color dc = dirMap.GetPixelBilinear((-3 / 10f + 0.5f) * so.x + so.z, (-2 / 10f + 0.5f) * so.y + so.w);
+                    Color dc = dirMap.GetPixelBilinear((-3 / 10f + 0.5f) * floorR.lightmapScaleOffset.x + floorR.lightmapScaleOffset.z, (-2 / 10f + 0.5f) * floorR.lightmapScaleOffset.y + floorR.lightmapScaleOffset.w);
                     Vector3 toSun = -light.transform.forward, baked = new Vector3(dc.r, dc.g, dc.b) * 2 - Vector3.one;
                     Check((baked - toSun).magnitude < 0.03f && Mathf.Abs(dc.a - (toSun.y * 0.5f + 0.5f)) < 0.02f && LightmapSettings.lightmapsMode == LightmapsMode.CombinedDirectional,
                         "direction map points at the sun (" + baked + ", a " + dc.a + ")");
@@ -646,7 +1111,7 @@ namespace AnyBake
                     var sh = Baker.Bake(s);
                     s.directional = s.monoSH = false;
                     dirMap.LoadImage(File.ReadAllBytes("Assets/AnyBakeTest/Test_AnyBake/Lightmap-0_dir.png"));
-                    dc = dirMap.GetPixelBilinear((-3 / 10f + 0.5f) * so.x + so.z, (-2 / 10f + 0.5f) * so.y + so.w);
+                    dc = dirMap.GetPixelBilinear((-3 / 10f + 0.5f) * floorR.lightmapScaleOffset.x + floorR.lightmapScaleOffset.z, (-2 / 10f + 0.5f) * floorR.lightmapScaleOffset.y + floorR.lightmapScaleOffset.w);
                     baked = new Vector3(dc.r, dc.g, dc.b) * 2 - Vector3.one;
                     float l0 = at(sh, -3, -2), readByUnity = l0 * (baked.y * 0.5f + 0.5f) / dc.a;
                     Check(Mathf.Abs(l0 - 0.25f) < 0.01f && (baked - toSun).magnitude < 0.03f && Mathf.Abs(readByUnity - 0.62f) < 0.03f, "MonoSH holds the sun's average light and direction (" + l0 + ", " + baked + ", as Unity reads it " + readByUnity + ")");
@@ -665,7 +1130,7 @@ namespace AnyBake
                     for (int i = 0; i < 3; i++)
                     {
                         dirMap.LoadImage(File.ReadAllBytes("Assets/AnyBakeTest/Test_AnyBake/Lightmap-0_L1" + "xyz"[i] + ".png"));
-                        dc = dirMap.GetPixelBilinear((-3 / 10f + 0.5f) * so.x + so.z, (-2 / 10f + 0.5f) * so.y + so.w);
+                        dc = dirMap.GetPixelBilinear((-3 / 10f + 0.5f) * floorR.lightmapScaleOffset.x + floorR.lightmapScaleOffset.z, (-2 / 10f + 0.5f) * floorR.lightmapScaleOffset.y + floorR.lightmapScaleOffset.w);
                         axis[i] = dc.g * 2 - 1; gray = Mathf.Max(gray, Mathf.Abs(dc.r - dc.b));
                     }
                     l0 = at(sh, -3, -2);
@@ -1027,7 +1492,7 @@ namespace AnyBake
                     var redMat = new Material(Shader.Find("Standard")) { mainTexture = red };
                     cube.GetComponent<MeshRenderer>().sharedMaterial = redMat;
                     s.bounces = 2;
-                    var tinted = Baker.Bake(s)[floorR.lightmapIndex].GetPixelBilinear((3 / 10f + 0.5f) * so.x + so.z, (1.2f / 10 + 0.5f) * so.y + so.w);
+                    var tinted = Baker.Bake(s)[floorR.lightmapIndex].GetPixelBilinear((3 / 10f + 0.5f) * floorR.lightmapScaleOffset.x + floorR.lightmapScaleOffset.z, (1.2f / 10 + 0.5f) * floorR.lightmapScaleOffset.y + floorR.lightmapScaleOffset.w);
                     Check(tinted.r > tinted.g + 0.05f && Mathf.Abs(tinted.g - 0.707f) < 0.03f, "albedo texture tints bounced light (r " + tinted.r + ", g " + tinted.g + ")");
                     cube.GetComponent<MeshRenderer>().sharedMaterial = white;
 
@@ -1035,7 +1500,7 @@ namespace AnyBake
                     Func<Texture2D[], Texture2D[], float> rough = (m, direct) =>
                     {
                         Color[] p = m[floorR.lightmapIndex].GetPixels(), d = direct[floorR.lightmapIndex].GetPixels();
-                        int W = m[floorR.lightmapIndex].width, x0 = (int)(so.z * W) + 2, y0 = (int)(so.w * W) + 2, n = (int)(so.x * W) - 4;
+                        int W = m[floorR.lightmapIndex].width, x0 = (int)(floorR.lightmapScaleOffset.z * W) + 2, y0 = (int)(floorR.lightmapScaleOffset.w * m[floorR.lightmapIndex].height) + 2, n = (int)(floorR.lightmapScaleOffset.x * W) - 4;
                         float sum = 0;
                         for (int y = y0; y < y0 + n; y++)
                             for (int x = x0; x < x0 + n - 1; x++)
@@ -1045,7 +1510,7 @@ namespace AnyBake
                     Func<Texture2D[], Texture2D[], bool, float> total = (m, direct, far) =>
                     {
                         Color[] p = m[floorR.lightmapIndex].GetPixels(), d = direct[floorR.lightmapIndex].GetPixels();
-                        int W = m[floorR.lightmapIndex].width, x0 = (int)(so.z * W) + 2, y0 = (int)(so.w * W) + 2, n = (int)(so.x * W) - 4;
+                        int W = m[floorR.lightmapIndex].width, x0 = (int)(floorR.lightmapScaleOffset.z * W) + 2, y0 = (int)(floorR.lightmapScaleOffset.w * m[floorR.lightmapIndex].height) + 2, n = (int)(floorR.lightmapScaleOffset.x * W) - 4;
                         float sum = 0;
                         for (int y = y0; y < y0 + n; y++)
                             for (int x = x0; x < x0 + (far ? n / 2 : n); x++) sum += p[y * W + x].r - d[y * W + x].r; // far: only the half away from the cube
@@ -1239,6 +1704,36 @@ namespace AnyBake
                     GameObjectUtility.SetStaticEditorFlags(patch, StaticEditorFlags.ContributeGI);
                     EditorSceneManager.SaveScene(second, "Assets/AnyBakeTest/Second.unity");
                     EditorSceneManager.SetActiveScene(scene);
+                    // First with lightmaps of their own: none in common, and an object of the second scene can be baked again alone, in the right file.
+                    foreach (int format in new[] { 2, 3 })
+                    {
+                        var each = new BakeSettings { texelsPerUnit = 4, atlasSize = 256, samples = 1, bounces = 0, splitByScene = true, lightProbes = false }; each.Format = format;
+                        int planned; float all; Baker.Plan(each, out planned, out all); Baker.Bake(each);
+                        AnyBakeStorage here = Baker.Stores().First(x => x.gameObject.scene == scene), there = Baker.Stores().First(x => x.gameObject.scene == second);
+                        var patchR = patch.GetComponent<MeshRenderer>();
+                        Func<Texture2D> shown = () => LightmapSettings.lightmaps[patchR.lightmapIndex].lightmapColor;
+                        bool own = there.lightmaps.Length == 1 && here.lightmaps.Length > 0 && !here.lightmaps.Contains(there.lightmaps[0]) && shown() == there.lightmaps[0] && here.lightmaps.Contains(LightmapSettings.lightmaps[floorR.lightmapIndex].lightmapColor)
+                            && planned == here.lightmaps.Length + 1 && (format == 2 ? there.directions.Length == 1 && LightmapSettings.lightmaps[patchR.lightmapIndex].lightmapDir == there.directions[0] : there.harmonics.Length == 3);
+                        string file = AssetDatabase.GetAssetPath(there.lightmaps[0]), floorFile = AssetDatabase.GetAssetPath(here.lightmaps[0]);
+                        byte[] was = File.ReadAllBytes(file), floorWas = File.ReadAllBytes(floorFile); light.intensity *= 0.5f;
+                        Baker.BakeSelected(each, new[] { patch }); light.intensity *= 2;
+                        bool again = !was.SequenceEqual(File.ReadAllBytes(file)) && floorWas.SequenceEqual(File.ReadAllBytes(floorFile)) && shown() == there.lightmaps[0];
+                        Check(own && again, "each open scene can have lightmaps of its own, format " + format + " (" + here.lightmaps.Length + " and " + there.lightmaps.Length + ", " + own + ", " + again + ")");
+                    }
+                    {
+                        // The active scene was baked again without the second one, which still holds the old list.
+                        var plain = new BakeSettings { texelsPerUnit = 4, atlasSize = 256, samples = 1, bounces = 0, lightProbes = false };
+                        Baker.Bake(plain);
+                        var old = Baker.Stores().First(x => x.gameObject.scene == second); var list = old.lightmaps;
+                        foreach (var stale in new[] { list.Concat(new Texture2D[] { null }), list.Concat(list) })
+                        {
+                            old.lightmaps = stale.ToArray();
+                            string mineError = null, oldError = null;
+                            try { Baker.BakeSelected(plain, new[] { floorR.gameObject }); } catch (Exception e) { mineError = e.Message; }
+                            try { Baker.BakeSelected(plain, new[] { patch }); } catch (InvalidOperationException e) { oldError = e.Message; }
+                            Check(mineError == null && oldError != null, "a scene left from an earlier bake neither stops nor joins a bake of selected objects (" + mineError + " / " + oldError + ")");
+                        }
+                    }
                     Baker.Bake(new BakeSettings { texelsPerUnit = 4, atlasSize = 256, samples = 1, bounces = 0 });
                     var kept = Baker.All<AnyBakeStorage>();
                     EditorSceneManager.SaveScene(second);
@@ -1258,7 +1753,7 @@ namespace AnyBake
                         normals = Enumerable.Repeat(Vector3.up, 4).ToArray(), uv = new[] { new Vector2(0, 0), new Vector2(0, 0.1f), new Vector2(1, 0.1f), new Vector2(1, 0) } };
                     var stripR = strip.GetComponent<MeshRenderer>(); stripR.sharedMaterial = white; GameObjectUtility.SetStaticEditorFlags(strip, StaticEditorFlags.ContributeGI);
                     Baker.Bake(new BakeSettings { texelsPerUnit = 4, atlasSize = 256, samples = 1, bounces = 0 });
-                    var stripSt = stripR.lightmapScaleOffset * LightmapSettings.lightmaps[stripR.lightmapIndex].lightmapColor.width;
+                    var stripMap = LightmapSettings.lightmaps[stripR.lightmapIndex].lightmapColor; var stripSt = Vector4.Scale(stripR.lightmapScaleOffset, new Vector4(stripMap.width, stripMap.height));
                     Check(Mathf.Abs(stripSt.x - 252) < 1 && Mathf.Abs(stripSt.y - 600) < 1, "an object too long for a lightmap gets the detail it loses along its length across it, up to half as much again (" + stripSt.x + ", " + stripSt.y + ")");
                     UnityEngine.Object.DestroyImmediate(strip);
                     AssetDatabase.DeleteAsset("Assets/AnyBakeTest/Second.unity");
@@ -1267,6 +1762,17 @@ namespace AnyBake
                 Baker.Clear();
                 Check(Baker.All<AnyBakeStorage>().Length == 0 && floorR.lightmapIndex == -1 && LightmapSettings.lightmaps.Length == 0
                     && !light.bakingOutput.isBaked && !AssetDatabase.IsValidFolder(Baker.OutputFolder(scene)), "Clear removes the baked lighting");
+                // The warning before a long bake: a real one of 5 lightmaps took 38 min, and what it offers instead is never heavier.
+                {
+                    var heavy = new BakeSettings { samples = 900, bounces = 6, texelsPerUnit = 30, atlasSize = 4096 }; var eased = BakeWindow.Lighter(heavy); var low = BakeWindow.Lighter(new BakeSettings { samples = 64, bounces = 2, texelsPerUnit = 5, atlasSize = 1024 });
+                    double known = Baker.Speed(false), texels = 5 * 4096.0 * 4096 * 0.72; Baker.ForgetSpeed(false);
+                    double minutes = Baker.Minutes(texels, heavy, false); int maps; float part; var one = Baker.Plan(new BakeSettings { texelsPerUnit = 4, atlasSize = 256 }, out maps, out part).Sum(t => t.count);
+                    Check(minutes > 25 && minutes < 50 && eased.samples == 256 && eased.bounces == 3 && eased.texelsPerUnit == 20 && eased.atlasSize == 2048 && low.samples == 64 && low.texelsPerUnit == 5 && low.atlasSize == 1024 && one > 0 && one <= maps * 65536.0,
+                        "a long bake is told, with lighter settings (" + minutes + " min, " + one + " texels in " + maps + " lightmaps)");
+                    Baker.Learn(texels / 100, heavy, false, 5); double tooShort = Baker.Speed(false); Baker.Learn(texels / 100, heavy, false, 60); double learned = Baker.Minutes(texels, heavy, false);
+                    Baker.ForgetSpeed(false); if (known > 0) Baker.Learn(known, new BakeSettings { samples = 10, bounces = 0 }, false, 10);
+                    Check(tooShort == 0 && Math.Abs(learned - 100) < 0.01 && Math.Abs(Baker.Speed(false) - known) <= known * 1e-9, "the next bakes are estimated from a bake of 10 s or more here (" + tooShort + ", " + learned + " min)");
+                }
                 // Switched from Bakery, a scene keeps its settings before its first bake, and they are not another scene's.
                 {
                     BakeryImport.Switch(new BakeSettings { samples = 77 }, new System.Collections.Generic.List<string>());
@@ -1275,7 +1781,11 @@ namespace AnyBake
                     bool leaks = Baker.SettingsOf(next).bakeryScene;
                     EditorSceneManager.CloseScene(next, true);
                     Check(switched.bakeryScene && switched.samples == 77 && !leaks, "a switched scene keeps its settings, for itself (" + switched.bakeryScene + ", " + switched.samples + ", " + leaks + ")");
-                    foreach (var store in Baker.Stores()) UnityEngine.Object.DestroyImmediate(store.gameObject);
+                    // Clear keeps them, and going back leaves nothing behind. shortcut: without Bakery here, its lights and lightmaps are only tested on real maps.
+                    Baker.Clear(); bool kept = Baker.SettingsOf(scene).bakeryScene, record = Baker.All<AnyBakeSwitchRecord>().Length == 1;
+                    BakeryImport.GoBack(new System.Collections.Generic.List<string>());
+                    Check(kept && record && Baker.Stores().Length == 0 && Baker.All<AnyBakeSwitchRecord>().Length == 0 && !Baker.SettingsOf(scene).bakeryScene && AssetDatabase.FindAssets("Bakery lighting", new[] { "Assets/AnyBakeTest" }).Length == 0,
+                        "going back to Bakery leaves nothing of the switch (" + kept + ", " + record + ")");
                 }
 
                 // META pass render (custom shaders' bounce color): a texture black below, white above, tinted orange.
@@ -1495,6 +2005,7 @@ namespace AnyBake
                     EditorSceneManager.SaveOpenScenes();
                     Check(Baker.BakeScenes(new[] { "Assets/AnyBakeTest/UnityThenAnyBake.unity" }) && Baker.Stores().Length == 1 && !EditorSceneManager.GetActiveScene().isDirty, "scenes bake one after the other from a script and are saved");
                 }
+                Check(Baker.WentBack < 0.0001f, "the progress bar never goes back (" + Baker.WentBack + ")");
                 if (failed > 0) throw new Exception(failed + " checks failed");
             }
             catch (Exception e)
